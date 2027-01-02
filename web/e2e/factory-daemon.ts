@@ -3,7 +3,7 @@ import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, r
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { advancing, FactoryClock, stateOf, turns, twoFurtherPasses } from "./factory-clock";
+import { advancing, FactoryClock, PER_PASS, stateOf, turns, twoFurtherPasses } from "./factory-clock";
 import { FakeGithub, serve } from "./fake-github";
 import { bin, Fatal, freePort, hasExited, stop, until, web, withoutSessionVars } from "./global-setup";
 
@@ -66,8 +66,18 @@ export interface FactoryDaemon {
   stop: () => Promise<void>;
 }
 
+export interface Started {
+  port: number;
+  pid?: number;
+}
+
+interface Watched {
+  temp?: string;
+  started?: (what: Started) => void;
+}
+
 const PROOF = 9000;
-const TWO_PASSES_WITHIN = 90_000;
+const TWO_PASSES_WITHIN = 150_000;
 
 const run = promisify(execFile);
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
@@ -192,8 +202,7 @@ sys.stdout.write(told.get("out", ""))
 raise SystemExit(told.get("code", 0))
 `;
 
-export async function startFactory(repos: string[], files: Record<string, string>, playing: (github: FakeGithub) => Played): Promise<FactoryDaemon> {
-  const temp = process.platform === "darwin" ? "/tmp" : tmpdir();
+export async function startFactory(repos: string[], files: Record<string, string>, playing: (github: FakeGithub) => Played, { temp = process.platform === "darwin" ? "/tmp" : tmpdir(), started: tell }: Watched = {}): Promise<FactoryDaemon> {
   const data = mkdtempSync(path.join(temp, "fdf"));
   chmodSync(data, 0o700);
   const home = mkdtempSync(path.join(temp, "fdf-home-"));
@@ -258,6 +267,7 @@ export async function startFactory(repos: string[], files: Record<string, string
     });
     server = served.server;
     const { url } = served;
+    tell?.({ port: Number(new URL(url).port) });
 
     program("gh", ghProgram(url));
     program("claude", claudeProgram(url, bin("foundry-fake-agent"), steps));
@@ -316,6 +326,7 @@ export async function startFactory(repos: string[], files: Record<string, string
       closeSync(fd);
       daemon = started;
       children.push(started);
+      tell?.({ port, pid: started.pid });
       return until("this machine in the machine list", async () => {
         if (hasExited(started)) throw new Fatal(`the daemon exited: ${started.exitCode ?? started.signalCode}`);
         const { me: id, machines } = (await api("/api/machines")) as { me: string; machines: { id: string }[] };
@@ -330,7 +341,7 @@ export async function startFactory(repos: string[], files: Record<string, string
 
     await api(`/api/machines/${me}/limits`, { max_sessions: 100 });
     await api("/api/director/settings", { ...DIRECTOR_SETTINGS, loaded: { ...DIRECTOR_SETTINGS, disputed_finding: "off" } });
-    await api("/api/factory/settings", { paused: false, poll_seconds: 10, feedback_seconds: 30, max_runs: 16, max_gates: 16, model: "opus", effort: "high" });
+    await api("/api/factory/settings", { paused: false, poll_seconds: PER_PASS, feedback_seconds: 30, max_runs: 16, max_gates: 16, model: "opus", effort: "high" });
     for (const repo of repos) await api("/api/projects", { name: repo.split("/")[1], repo: `https://github.com/${repo}` });
     const { projects } = (await api("/api/factory")) as { projects: { id: string; name: string }[] };
     for (const { id } of projects) {

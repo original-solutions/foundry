@@ -1,3 +1,5 @@
+import type { FactoryOverview } from "../src/generated/rest";
+
 export const STEP = 2;
 export const PACE = 200;
 export const PER_PASS = 10;
@@ -10,24 +12,23 @@ export interface PassState {
   generation: number;
   pass: number;
   titles: string[];
-}
-
-interface Answer {
-  projects: { id: string; writer: string | null; status: { holds: boolean; generation: number; pass: number; foreign: { title: string }[] } | null }[];
+  busy: string[];
 }
 
 export function stateOf(answer: unknown, project: string): PassState | null {
-  const found = (answer as Answer).projects.find(({ id }) => id === project);
+  const found = (answer as FactoryOverview).projects.find(({ id }) => id === project);
   if (!found?.status) return null;
-  const { holds, generation, pass, foreign } = found.status;
-  return { project, writer: found.writer, holds, generation, pass, titles: foreign.map(({ title }) => title) };
+  const { holds, generation, pass, foreign, ready, runs } = found.status;
+  const working = runs.filter(({ step, holds_slot, holds_gate, relaunching }) => step !== "pr-open" || holds_slot || holds_gate || relaunching);
+  const busy = [...ready.map(({ issue }) => `${issue} ready`), ...working.map(({ run, step }) => `${run} ${step}`)];
+  return { project, writer: found.writer, holds, generation, pass, titles: foreign.map(({ title }) => title), busy };
 }
 
 export function turns() {
   let last: PassState[] = [];
   let turn = 0;
   return (answer: unknown): string | null => {
-    const states = (answer as Answer).projects.map(({ id }) => stateOf(answer, id));
+    const states = (answer as FactoryOverview).projects.map(({ id }) => stateOf(answer, id));
     if (states.length === 0 || !states.every((state) => state !== null)) return null;
     if (states.every(({ project, pass }) => last.find((at) => at.project === project)?.pass !== pass)) {
       last = states;
@@ -119,14 +120,18 @@ export async function twoFurtherPasses({ project, within, read, change, between,
       before = state;
       proven = 0;
       next();
-    } else if (state.pass > before.pass && state.titles.includes(title)) {
-      before = state;
-      proven += 1;
-      if (proven === 2) return state;
-      between?.();
-      next();
+    } else {
+      if (proven < 2 && state.pass > before.pass && state.titles.includes(title)) {
+        before = state;
+        proven += 1;
+        if (proven === 1) {
+          between?.();
+          next();
+        }
+      }
+      if (proven === 2 && state.busy.length === 0) return state;
     }
     await sleep(PACE);
   }
-  throw new Error(`two further factory passes were not seen in ${within} ms: ${proven} read a new change, and the last state was ${JSON.stringify(last)}`);
+  throw new Error(`two further factory passes with no work left going on were not seen in ${within} ms: ${proven} read a new change, and the last state was ${JSON.stringify(last)}`);
 }

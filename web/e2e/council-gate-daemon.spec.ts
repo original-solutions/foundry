@@ -1,9 +1,12 @@
-import { appendFileSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
-import { BUILDER, type FactoryDaemon, type GitHere, OWNER, type Played, type Reviewed, type ReviewStep, startFactory, type Turn } from "./factory-daemon";
+import { PER_PASS } from "./factory-clock";
+import { BUILDER, type FactoryDaemon, type GitHere, OWNER, type Played, type Reviewed, type ReviewStep, type Started, startFactory, type Turn } from "./factory-daemon";
 import type { FakeGithub } from "./fake-github";
+import type { FactoryOverview } from "../src/generated/rest";
 
 const REPO = "original-solutions/foundry";
 const CRITERION = "The change does what the issue says.";
@@ -160,7 +163,7 @@ test("a factory whose clock is left alone goes on in real time, whatever another
   const other = await startFactory([REPO], { "README.md": "The first text.\n" }, played);
   try {
     const passes = async () => {
-      const { projects } = (await other.api("/api/factory")) as { projects: { status: { holds: boolean; pass: number } | null }[] };
+      const { projects } = (await other.api("/api/factory")) as FactoryOverview;
       return projects[0].status?.holds ? projects[0].status.pass : 0;
     };
     await expect.poll(passes).toBeGreaterThan(0);
@@ -168,7 +171,7 @@ test("a factory whose clock is left alone goes on in real time, whatever another
     const began = performance.now();
     await factory.twoPasses(REPO);
     await expect.poll(passes).toBeGreaterThan(before);
-    expect((await passes()) - before).toBeLessThanOrEqual(Math.ceil((performance.now() - began) / 10_000));
+    expect((await passes()) - before).toBeLessThanOrEqual(Math.ceil((performance.now() - began) / (PER_PASS * 1000)));
     expect(other.clock.ahead).toBe(0);
   } finally {
     await other.stop();
@@ -176,12 +179,37 @@ test("a factory whose clock is left alone goes on in real time, whatever another
 });
 
 test("a setup that fails leaves nothing behind, before and after its daemon starts", async () => {
-  const left = () => readdirSync(process.platform === "darwin" ? "/tmp" : tmpdir()).filter((name) => name.startsWith("fdf")).sort();
-  const before = left();
-  const refused = startFactory([REPO], {}, () => {
-    throw new Error("this part cannot be played");
-  });
-  await expect(refused).rejects.toThrow("this part cannot be played");
-  await expect(startFactory([`original-solutions/${"a".repeat(101)}`], {}, played)).rejects.toThrow("/api/projects answered");
-  expect(left()).toEqual(before);
+  const temp = mkdtempSync(path.join(process.platform === "darwin" ? "/tmp" : tmpdir(), "fds"));
+  const began: Started[] = [];
+  const watched = { temp, started: (what: Started) => void began.push(what) };
+  const refused = (port: number) =>
+    new Promise<string>((resolve) => {
+      const socket = connect(port, "127.0.0.1", () => {
+        socket.destroy();
+        resolve("connected");
+      });
+      socket.on("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? error.message));
+    });
+  try {
+    const unplayed = startFactory(
+      [REPO],
+      {},
+      () => {
+        throw new Error("this part cannot be played");
+      },
+      watched,
+    );
+    await expect(unplayed).rejects.toThrow("this part cannot be played");
+    expect(began).toEqual([]);
+    expect(readdirSync(temp)).toEqual([]);
+
+    await expect(startFactory([`original-solutions/${"a".repeat(101)}`], {}, played, watched)).rejects.toThrow("/api/projects answered");
+    expect(began).toEqual([{ port: expect.any(Number) }, { port: expect.any(Number), pid: expect.any(Number) }]);
+    const [server, daemon] = began;
+    expect(() => process.kill(daemon.pid!, 0)).toThrow("ESRCH");
+    expect(await Promise.all([server, daemon].map(({ port }) => refused(port)))).toEqual(["ECONNREFUSED", "ECONNREFUSED"]);
+    expect(readdirSync(temp)).toEqual([]);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
 });

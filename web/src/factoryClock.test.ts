@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { advancing, AT_MOST, FactoryClock, PACE, type PassState, PER_PASS, stateOf, STEP, turns, twoFurtherPasses } from "../e2e/factory-clock";
 
 const PROJECT = "the-project";
-const START: PassState = { project: PROJECT, writer: "me", holds: true, generation: 4, pass: 10, titles: ["left from an earlier check"] };
+const START: PassState = { project: PROJECT, writer: "me", holds: true, generation: 4, pass: 10, titles: ["left from an earlier check"], busy: [] };
 
 type Turn = (world: World) => void;
 
@@ -102,6 +102,35 @@ describe("two further factory passes", () => {
     expect(builds).toBe(2);
   });
 
+  it("are not over while work they started still runs", async () => {
+    const { state, changes, unused } = await watched([passes, becomes({ busy: ["a/b#1 building"] }), passes, stays, passes, becomes({ busy: [] })]);
+    expect(unused).toBe(0);
+    expect(state?.busy).toEqual([]);
+    expect(changes).toHaveLength(2);
+  });
+
+  it("are not over while the second one shows work it started", async () => {
+    const starts: Turn = (world) => {
+      passes(world);
+      becomes({ busy: ["a/b#1 claimed"] })(world);
+    };
+    const { state, unused } = await watched([passes, starts, stays, stays, becomes({ busy: [] })]);
+    expect(unused).toBe(0);
+    expect(state?.pass).toBe(12);
+  });
+
+  it("are counted again when the lease is lost while work still runs", async () => {
+    const { state, unused } = await watched([passes, becomes({ busy: ["a/b#1 building"] }), passes, becomes({ holds: false, busy: [] }), becomes({ holds: true }), passes, passes]);
+    expect(unused).toBe(0);
+    expect(state?.pass).toBe(14);
+  });
+
+  it("name the work that never ended in the error", async () => {
+    const { state, error } = await watched([passes, becomes({ busy: ["a/b#1 building"] }), passes]);
+    expect(state).toBeNull();
+    expect(error).toContain("a/b#1 building");
+  });
+
   it("stop being waited for at the limit, with the last state in the error", async () => {
     const { error, time } = await watched([passes, fails, becomes({ holds: false })]);
     expect(time).toBeLessThanOrEqual(5_000 + PACE);
@@ -124,11 +153,23 @@ describe("two further factory passes", () => {
 });
 
 describe("the state read from /api/factory", () => {
-  const status = { holds: true, generation: 4, pass: 10, foreign: [{ issue: "a/b#9000", title: "seen", state: "building" }] };
+  const status = { holds: true, generation: 4, pass: 10, foreign: [{ issue: "a/b#9000", title: "seen", state: "building" }], ready: [] as unknown[], runs: [] as unknown[] };
+  const open = { run: "a/b#1", step: "pr-open", holds_slot: false, holds_gate: false, relaunching: false };
 
   it("is the named project's own", () => {
     const answer = { projects: [{ id: "another", writer: "you", status: { ...status, pass: 99 } }, { id: PROJECT, writer: "me", status }] };
-    expect(stateOf(answer, PROJECT)).toEqual({ project: PROJECT, writer: "me", holds: true, generation: 4, pass: 10, titles: ["seen"] });
+    expect(stateOf(answer, PROJECT)).toEqual({ project: PROJECT, writer: "me", holds: true, generation: 4, pass: 10, titles: ["seen"], busy: [] });
+  });
+
+  it.each<[string, { ready?: unknown[]; runs?: unknown[] }, string[]]>([
+    ["nothing for a run that only waits at its open pull request", { runs: [open] }, []],
+    ["an issue that waits to be claimed", { ready: [{ issue: "a/b#2" }] }, ["a/b#2 ready"]],
+    ["a run that is being built", { runs: [open, { ...open, run: "a/b#3", step: "building" }] }, ["a/b#3 building"]],
+    ["a run whose session holds a slot", { runs: [{ ...open, holds_slot: true }] }, ["a/b#1 pr-open"]],
+    ["a run whose gate or review is going on", { runs: [{ ...open, holds_gate: true }] }, ["a/b#1 pr-open"]],
+    ["a run that is about to be started again", { runs: [{ ...open, relaunching: true }] }, ["a/b#1 pr-open"]],
+  ])("names as work going on %s", (_, change, busy) => {
+    expect(stateOf({ projects: [{ id: PROJECT, writer: "me", status: { ...status, ...change } }] }, PROJECT)?.busy).toEqual(busy);
   });
 
   it("is nothing for a project with no status or not listed", () => {
@@ -228,7 +269,7 @@ describe("a wait the clock is driven through", () => {
 
 describe("the turns of several projects", () => {
   const answer = (passes: Record<string, number | null>) => ({
-    projects: Object.entries(passes).map(([id, pass]) => ({ id, writer: "a", status: pass === null ? null : { holds: true, generation: 1, pass, foreign: [] } })),
+    projects: Object.entries(passes).map(([id, pass]) => ({ id, writer: "a", status: pass === null ? null : { holds: true, generation: 1, pass, foreign: [], ready: [], runs: [] } })),
   });
 
   it("a turn ends only when every project has a new pass", () => {
