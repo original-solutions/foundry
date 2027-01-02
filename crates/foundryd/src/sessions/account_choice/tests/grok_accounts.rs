@@ -219,33 +219,9 @@ mod grok_seat {
     fn picks(rig: &Rig) -> Result<AccountId, String> {
         let store = rig.store.lock().unwrap();
         let (records, settings) = (store.accounts().unwrap(), store.settings().unwrap());
-        grok_seat_account(&records, &settings, rig.me, None)
+        grok_seat_account(&records, &settings, rig.me)
             .map(|record| record.id)
             .map_err(|(refusal, email)| refusal.sentence(&email, "this machine"))
-    }
-
-    #[test]
-    fn a_seat_that_names_an_account_takes_that_one_and_not_the_lowest() {
-        let rig = Rig::new();
-        let mut accounts: Vec<_> = (0..2)
-            .map(|_| rig.account(AccountStatus::Ready, Some(SIGNED_IN)))
-            .collect();
-        accounts.sort_by(|a, b| a.identity.cmp(&b.identity));
-        let store = rig.store.lock().unwrap();
-        let (records, settings) = (store.accounts().unwrap(), store.settings().unwrap());
-
-        let picked = |account| {
-            grok_seat_account(&records, &settings, rig.me, Some(account)).map(|record| record.id)
-        };
-
-        assert_eq!(picked(&accounts[1].identity), Ok(accounts[1].id));
-        assert!(
-            picked(&foundry_proto::factory::IdentityKey::new(
-                "xai",
-                "elsewhere@example.com"
-            ))
-            .is_err()
-        );
     }
 
     #[test]

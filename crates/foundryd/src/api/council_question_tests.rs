@@ -1,6 +1,5 @@
 use super::*;
 use crate::seats::{FailedTurn, Unsent};
-use foundry_proto::factory::IdentityKey;
 use foundry_proto::ids::ProjectId;
 use futures::future::BoxFuture;
 
@@ -22,7 +21,7 @@ struct Seen {
     started: Vec<(CouncilStart, Message)>,
     sent: Vec<(SessionId, Message)>,
     ended: Vec<SessionId>,
-    asked: Vec<(Provider, Option<IdentityKey>)>,
+    asked: Vec<Provider>,
 }
 
 #[derive(Clone, Default)]
@@ -83,12 +82,8 @@ impl CouncilHost for Fake {
         })
     }
 
-    fn provider_ready(
-        &self,
-        provider: Provider,
-        account: Option<IdentityKey>,
-    ) -> BoxFuture<'static, Result<(), Refused>> {
-        lock(&self.seen).asked.push((provider, account));
+    fn provider_ready(&self, provider: Provider) -> BoxFuture<'static, Result<(), Refused>> {
+        lock(&self.seen).asked.push(provider);
         let unready = self.unready == Some(provider);
         Box::pin(async move {
             if unready {
@@ -150,7 +145,6 @@ fn member(at: usize, provider: Provider) -> QuestionMember {
         provider,
         model: format!("model-{at}"),
         effort: "high".to_owned(),
-        account: None,
     }
 }
 

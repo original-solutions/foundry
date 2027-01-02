@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use foundry_proto::director_thread::CouncilVote;
-use foundry_proto::factory::{IdentityKey, Provider};
+use foundry_proto::factory::Provider;
 use foundry_proto::ids::ProjectId;
 use serde::{Deserialize, Serialize};
 
@@ -22,8 +22,6 @@ pub struct QuestionMember {
     pub provider: Provider,
     pub model: String,
     pub effort: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account: Option<IdentityKey>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,7 +199,6 @@ mod tests {
                     provider: Provider::Claude,
                     model: "opus".to_owned(),
                     effort: "high".to_owned(),
-                    account: None,
                 };
                 2
             ],
@@ -293,5 +290,16 @@ mod tests {
         let body = follow_up(&answers, 0, 2);
         assert!(body.len() <= BODY_LIMIT, "{}", body.len());
         assert_eq!(body.matches("CHOICE: 1\nWHY: a").count(), 4);
+    }
+
+    #[test]
+    fn a_member_start_that_still_sends_an_account_is_taken_and_the_account_is_ignored() {
+        let plain = serde_json::json!({
+            "name": "Member 01", "provider": "grok", "model": "grok-4.5", "effort": "high"
+        });
+        let mut sent = plain.clone();
+        sent["account"] = serde_json::json!("org/one@example.com");
+        let member: QuestionMember = serde_json::from_value(sent).unwrap();
+        assert_eq!(serde_json::to_value(&member).unwrap(), plain);
     }
 }

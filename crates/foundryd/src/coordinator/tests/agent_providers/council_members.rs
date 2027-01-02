@@ -53,14 +53,6 @@ fn seats(model: &str) -> CouncilSettings {
     CouncilSettings::default().with(CouncilLens::Intent, member(model))
 }
 
-fn on_account(model: &str, account: &str) -> CouncilSettings {
-    let seat = CouncilSeat {
-        account: Some(IdentityKey::new("acme", account)),
-        ..member(model)
-    };
-    CouncilSettings::default().with(CouncilLens::Intent, seat)
-}
-
 fn gated(gate: CouncilGate) -> CouncilSettings {
     let mut council = CouncilSettings::default();
     council.gate = gate;
@@ -209,8 +201,8 @@ async fn a_change_to_the_members_lenses_or_gate_is_not_passed_to_an_older_acting
         .held_back(&edit, id(B), BELOW_GATE, false, held)
         .to_string();
     let expected = format!(
-        "cannot pass the council's gate, a seat on an added lens or an account on to {}, the \
-         acting coordinator, which speaks protocol {BELOW_GATE}: they need protocol \
+        "cannot pass the council's gate or a seat on an added lens on to {}, the acting \
+         coordinator, which speaks protocol {BELOW_GATE}: they need protocol \
          {COUNCIL_GATE_SINCE}",
         id(B)
     );
@@ -285,7 +277,7 @@ fn full() -> CouncilSettings {
 
 fn without_extras(settings: &SharedSettings) -> SharedSettings {
     let mut copy = settings.for_protocol(BELOW_MEMBERS);
-    copy.council = CouncilSettings::of(copy.council.seats().to_vec()).without_accounts();
+    copy.council = CouncilSettings::of(copy.council.seats().to_vec());
     copy
 }
 
@@ -312,7 +304,7 @@ fn a_council_a_newer_machine_changed_waits_for_it_when_an_older_one_passes_it_on
     let mut changed = members(&["haiku"]);
     changed.gate = CouncilGate::Advises;
     let speaks = BTreeMap::from([(id(A), COUNCIL_MEMBERS_SINCE)]);
-    for council in [seats("opus"), changed, on_account("opus", "tom")] {
+    for council in [seats("opus"), changed] {
         let newer = numbered(&stale, &set(council.clone()), id(A));
         let (at_c, refused) =
             with_copy_among(&stale, BELOW_MEMBERS, without_extras(&newer), &speaks);
@@ -333,13 +325,11 @@ fn a_council_a_newer_machine_changed_waits_for_it_when_an_older_one_passes_it_on
 
 #[test]
 fn a_council_changed_by_a_machine_of_unknown_protocol_is_refused_while_extras_are_held() {
-    for council in [full(), on_account("opus", "tom")] {
-        let held = numbered(&base(), &set(council.clone()), id(A));
-        let relayed = numbered(&without_extras(&held), &set(seats("haiku")), id(B));
-        let (out, refused) = with_copy_among(&held, BELOW_MEMBERS, relayed, &BTreeMap::new());
-        assert_eq!(refused, BTreeSet::from([SettingKey::Council]));
-        assert_eq!(out.council, council);
-    }
+    let held = numbered(&base(), &set(full()), id(A));
+    let relayed = numbered(&without_extras(&held), &set(seats("haiku")), id(B));
+    let (out, refused) = with_copy_among(&held, BELOW_MEMBERS, relayed, &BTreeMap::new());
+    assert_eq!(refused, BTreeSet::from([SettingKey::Council]));
+    assert_eq!(out.council, held.council);
 }
 
 #[test]
@@ -372,55 +362,12 @@ fn an_overwritten_side_of_unknown_protocol_refuses_the_whole_council() {
     assert!(out.overwritten.is_empty(), "{:?}", out.overwritten);
 }
 
-#[test]
-fn a_seat_an_older_machine_did_not_change_keeps_its_account() {
-    let council = on_account("opus", "tom").with(CouncilLens::Correctness, member("sonnet"));
-    let held = numbered(&base(), &set(council.clone()), id(A));
-    let speaks = BTreeMap::from([(id(A), COUNCIL_MEMBERS_SINCE), (id(B), BELOW_MEMBERS)]);
-    let plain = council.clone().without_accounts();
-    for (edited, expected) in [
-        (
-            plain
-                .clone()
-                .with(CouncilLens::Correctness, member("haiku")),
-            council
-                .clone()
-                .with(CouncilLens::Correctness, member("haiku")),
-        ),
-        (
-            plain.clone().with(CouncilLens::Intent, member("haiku")),
-            plain.with(CouncilLens::Intent, member("haiku")),
-        ),
-    ] {
-        let older = numbered(&without_extras(&held), &set(edited), id(B));
-        let (out, refused) = with_copy_among(&held, BELOW_MEMBERS, older, &speaks);
-        assert!(refused.is_empty(), "{refused:?}");
-        assert_eq!(out.council, expected);
-    }
-}
-
 #[tokio::test]
-async fn an_older_machines_save_keeps_the_account_of_a_seat_it_did_not_change() {
-    let held = on_account("opus", "tom");
-    let (_dir, coordinator) = acting_here(stored(held.clone()), Some(BELOW_MEMBERS));
-    lock(&coordinator.speaks).insert(id(B), BELOW_MEMBERS);
-    let sent = seats("opus").with(CouncilLens::Correctness, member("haiku"));
-    made(&coordinator, Some(id(B)), set(sent)).await.unwrap();
-    let expected = held.with(CouncilLens::Correctness, member("haiku"));
-    assert_eq!(council_of(&coordinator).await, expected);
-}
-
-#[tokio::test]
-async fn an_account_or_a_set_gate_is_refused_while_a_listed_machine_is_too_old_for_it() {
+async fn an_added_lens_or_a_set_gate_is_refused_while_a_listed_machine_is_too_old_for_it() {
     let project = super::super::director_login_older::portal();
     let with_project = SharedSettings {
         projects: vec![project],
         ..base()
-    };
-    let member_on = {
-        let mut council = members(&["opus", "sonnet"]);
-        council.members[0].account = Some(IdentityKey::new("acme", "tom"));
-        council
     };
     let added = lenses();
     let on_added = added.clone().with_seats(vec![LensSeat {
@@ -429,19 +376,9 @@ async fn an_account_or_a_set_gate_is_refused_while_a_listed_machine_is_too_old_f
     }]);
     for (edit, cleared, what) in [
         (
-            set(member_on),
-            set(CouncilSettings::default()),
-            "a council with an account on a member",
-        ),
-        (
             set(on_added),
             set(CouncilSettings::default()),
             "a council with a seat on an added lens",
-        ),
-        (
-            set(on_account("opus", "tom")),
-            set(seats("opus")),
-            "a council with an account on a seat",
         ),
         (
             set(gated(CouncilGate::Advises)),
@@ -482,31 +419,6 @@ async fn an_account_or_a_set_gate_is_refused_while_a_listed_machine_is_too_old_f
 }
 
 #[tokio::test]
-async fn a_change_to_a_seats_account_is_not_passed_to_an_older_acting_machine() {
-    let settings = stored(on_account("opus", "tom"));
-    let (_dir, coordinator) = acting_here(settings.clone(), None);
-    let ask = |edit: &Edit, speaks: u16| {
-        lock(&coordinator.speaks).insert(id(B), speaks);
-        coordinator.uncarried(id(B), edit, Held::of(&settings, edit))
-    };
-    for (council, needs) in [
-        (on_account("opus", "sam"), COUNCIL_GATE_SINCE),
-        (seats("opus"), COUNCIL_MEMBERS_SINCE),
-    ] {
-        let edit = set(council.clone());
-        assert_eq!(ask(&edit, needs - 1), Some(needs - 1), "{edit:?}");
-        assert_eq!(ask(&edit, needs), None, "{edit:?}");
-        let keeps = KeptCouncil {
-            seats: true,
-            ..KeptCouncil::default()
-        };
-        assert_eq!(ask(&keeping(council, keeps), BELOW_MEMBERS), None);
-    }
-    let elsewhere = on_account("opus", "tom").with(CouncilLens::Correctness, member("haiku"));
-    assert_eq!(ask(&set(elsewhere), BELOW_MEMBERS), None);
-}
-
-#[tokio::test]
 async fn saving_members_alone_keeps_the_seats_held_now() {
     let (_dir, coordinator) = acting_here(stored(seats("haiku")), Some(COUNCIL_MEMBERS_SINCE));
     let mut stale = seats("opus");
@@ -532,7 +444,6 @@ fn extras_lost_on_the_way_through_an_older_machine_come_back_with_the_same_chang
         members(&["opus"]),
         lenses(),
         gated(CouncilGate::Advises),
-        on_account("opus", "tom"),
     ] {
         let at_a = numbered(&base(), &set(council.clone()), id(A));
         let sent = without_extras(&at_a);
@@ -587,10 +498,10 @@ fn each_side_of_an_overwritten_council_from_an_older_machine_takes_the_held_extr
 
 #[test]
 fn an_overwritten_item_an_older_machine_passes_back_gets_each_sides_own_extras() {
-    let mut held = numbered(&base(), &set(on_account("opus", "tom")), id(A));
+    let mut held = numbered(&base(), &set(seats("opus")), id(A));
     held.council.members = members(&["opus"]).members;
     held.council.lenses = lenses().lenses;
-    let mut lost = on_account("sonnet", "ann");
+    let mut lost = seats("sonnet");
     lost.members = members(&["haiku", "sonnet"]).members;
     lost.lenses = lenses().lenses;
     lost.gate = CouncilGate::Advises;
@@ -617,7 +528,7 @@ fn an_overwritten_item_an_older_machine_passes_back_gets_each_sides_own_extras()
         let Some(SettingValue::Council(council)) = side else {
             panic!("not a council: {side:?}");
         };
-        *council = CouncilSettings::of(council.seats().to_vec()).without_accounts();
+        *council = CouncilSettings::of(council.seats().to_vec());
     }
     let speaks = BTreeMap::from([(id(A), COUNCIL_MEMBERS_SINCE), (id(B), BELOW_MEMBERS)]);
     let (out, refused) = with_copy_among(&held, BELOW_MEMBERS, older, &speaks);

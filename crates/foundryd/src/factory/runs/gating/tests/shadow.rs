@@ -51,6 +51,7 @@ struct Side {
     live: Vec<Live>,
     gone: Option<Duration>,
     accounts: Vec<AccountRecord>,
+    held: Option<MachineHeld>,
 }
 
 impl Side {
@@ -64,6 +65,7 @@ impl Side {
             live: Vec::new(),
             gone: None,
             accounts: Vec::new(),
+            held: None,
         };
         side.asks();
         side
@@ -100,6 +102,9 @@ impl Side {
             record.body.base = live.head.clone();
             record.body.branch = String::new();
             view = view.workspace(record);
+        }
+        if let Some(held) = &self.held {
+            view = view.held(machine(), held.clone());
         }
         for account in &self.accounts {
             view = view.account(account.clone());
@@ -242,22 +247,21 @@ impl Side {
             .collect()
     }
 
-    fn seat_names_an_account(&mut self) -> AccountRecord {
+    fn lists_an_account(&mut self) -> AccountRecord {
         let account = AccountRecord {
             provider: Provider::Claude,
             identity: IdentityKey::new("key", "person@example.com"),
             email: "person@example.com".into(),
             ..super::council::start::openai_key()
         };
-        self.flow.settings.council = self.flow.settings.council.clone().with(
-            foundry_proto::settings::CouncilLens::Intent,
-            foundry_proto::settings::CouncilSeat {
-                account: Some(account.identity.clone()),
-                ..foundry_proto::settings::CouncilSeat::default()
-            },
-        );
         self.accounts = vec![account.clone()];
         account
+    }
+
+    fn has_a_codex_seat(&mut self) {
+        super::council::start::put_a_seat_on_codex(&mut self.flow);
+        self.held = Some(super::council::start::with_a_codex_seat());
+        self.accounts = vec![super::council::start::openai_key()];
     }
 
     fn finishes_run(&self, merged: bool) {
@@ -907,22 +911,19 @@ mod placed {
     #[test]
     fn a_shadow_whose_seats_no_machine_can_run_could_not_run_at_once_and_names_no_account() {
         let mut side = Side::asked();
-        side.seat_names_an_account();
+        side.has_a_codex_seat();
         side.accounts.clear();
         side.drives();
         side.incomplete(NOT_READY);
         assert!(side.created().is_empty());
         let full = side.kept_in_full();
-        assert!(
-            full.contains("person@example.com is not signed in"),
-            "{full}"
-        );
+        assert!(full.contains("no Codex account"), "{full}");
     }
 
     #[test]
     fn a_shadow_whose_seat_signs_out_before_its_start_is_sent_could_not_run() {
         let mut side = Side::asked();
-        side.seat_names_an_account();
+        side.has_a_codex_seat();
         side.flow.rig.worker.on_create(unreachable());
         side.drives();
         assert_eq!(side.created().len(), 1);
@@ -934,7 +935,7 @@ mod placed {
         assert!(side.flow.starts().is_empty());
         let full = side.kept_in_full();
         assert!(
-            full.contains("cannot run the council's seats: person@example.com is not signed in"),
+            full.contains("cannot run the council's seats: no Codex account"),
             "{full}"
         );
     }
@@ -966,38 +967,13 @@ mod placed {
     #[test]
     fn a_shadow_whose_worker_names_an_account_says_so_only_in_the_ledger_and_the_log() {
         let mut side = Side::asked();
-        side.seat_names_an_account();
+        side.lists_an_account();
         side.starts();
-        its_worker_names_the_account(side);
-    }
-
-    #[test]
-    fn an_account_only_the_fleet_lists_is_kept_out_of_the_comment() {
-        let mut side = Side::asked();
-        let none_named = side.flow.settings.council.clone();
-        side.seat_names_an_account();
-        side.flow.settings.council = none_named;
-        side.starts();
-        assert!(
-            side.flow.starts()[0]
-                .seats
-                .iter()
-                .all(|seat| seat.account.is_none())
-        );
-        its_worker_names_the_account(side);
-    }
-
-    #[test]
-    fn an_account_only_a_seat_names_is_kept_out_of_the_comment() {
-        let mut side = Side::asked();
-        side.seat_names_an_account();
-        side.starts();
-        side.accounts.clear();
         its_worker_names_the_account(side);
     }
 
     fn labelled(side: &mut Side, labels: &[&str]) {
-        let account = side.seat_names_an_account();
+        let account = side.lists_an_account();
         side.accounts
             .extend(labels.iter().map(|label| AccountRecord {
                 identity: IdentityKey::new("key", label),
@@ -1153,7 +1129,7 @@ mod placed {
                 ),
             ] {
                 let mut side = Side::asked();
-                side.seat_names_an_account();
+                side.lists_an_account();
                 side.flow.settings.machines[0].name = "studio".into();
                 refuses.drives(&mut side, said);
                 side.incomplete(public);
@@ -1250,7 +1226,7 @@ mod placed {
             ),
         ] {
             let mut side = Side::asked();
-            side.seat_names_an_account();
+            side.lists_an_account();
             side.flow.settings.machines[0].name = "studio".into();
             side.starts();
             let whole = format!("seat 2 was not sent its turn 2: {said}");
@@ -3111,7 +3087,6 @@ mod council_list {
                 }),
                 model: None,
                 effort: None,
-                account: None,
             },
         }]);
     }
@@ -3207,6 +3182,7 @@ mod the_council_gate {
             live: Vec::new(),
             gone: None,
             accounts: Vec::new(),
+            held: None,
         };
         side.drives();
         assert!(side.created().is_empty());

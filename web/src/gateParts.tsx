@@ -1,11 +1,12 @@
 import type { ReactNode } from "react";
 import { CheckCircleIcon, TriangleAlertIcon } from "./accountIcons";
 import { focusRing, outlined } from "./AccountDialog";
+import { providerLabel } from "./accounts";
 import { FindingsIcon, GateInfoIcon, LensChevronIcon, ListChecksIcon, PullRequestIcon, TargetIcon, TrashIcon, UndoIcon } from "./councilIcons";
 import type { AddedLens, CouncilLens } from "./generated/wire";
 import { plural } from "./labels";
 import type { SeatDraft } from "./gateSeats";
-import { memberName, ordinal } from "./memberFields";
+import { ordinal } from "./memberFields";
 import { AgentField, Alert, card, EffortField, factorys, ModelField, narrowHeading, small, type Fleet } from "./memberParts";
 import { allLenses, councilLenses, lensNamed, type Lens } from "./settingSpots";
 import { SettingSelect } from "./SettingSelect";
@@ -160,7 +161,7 @@ export function SeatTableRow({ view, fleet, lenses, disabled, onChange, onRemove
         <SettingSelect member="row" aria-label={`${label} lens`} value={draft.lens} disabled={disabled} options={choices.map((l) => ({ value: l.lens, label: l.label }))} onChange={(event) => onChange({ ...draft, lens: event.target.value as CouncilLens })} />
       </div>
       <div className="pr-[19px]">
-        <AgentField {...on} aria-label={`${label} agent and account`} data-land={spotOf(view, "agent")} />
+        <AgentField {...on} aria-label={`${label} agent`} data-land={spotOf(view, "agent")} lineLook="mt-px text-[11px] leading-3" />
       </div>
       <div className="pr-[21px]">
         <ModelField {...on} factoryModel={factoryModel} aria-label={`${label} model`} data-land={spotOf(view, "model")} />
@@ -171,7 +172,7 @@ export function SeatTableRow({ view, fleet, lenses, disabled, onChange, onRemove
       <button type="button" aria-label={`Remove ${label}`} disabled={disabled || !onRemove} onClick={onRemove} className={`mt-px -ml-2 size-8 rounded-md p-2 text-(--set-muted) hover:text-(--set-text) disabled:opacity-50 ${focusRing}`}>
         <TrashIcon size={16} />
       </button>
-      <div className={`col-start-2 col-end-7 mt-[13px] ${added ? "pr-[126px]" : "pr-6"}`}>
+      <div className={`col-start-2 col-end-7 ${added ? "pr-[126px]" : "pr-6"}`}>
         <p className="text-[13px] leading-4 break-words text-(--set-muted)">{lens.help}</p>
         {view.missing && <p className="mt-1.5 text-[13px] leading-[18px] text-(--set-warn)">{view.missing}</p>}
         {view.problem && <Alert className="mt-1.5">{view.problem}</Alert>}
@@ -204,7 +205,7 @@ export function SeatNarrowRow({ view, fleet, lenses, disabled, onOpen }: { view:
               )}
             </span>
           </span>
-          <span className="mt-px max-w-[45%] self-start truncate text-[14px] leading-[17px] text-(--set-accent-text)">{memberName(texts, fleet.state.accounts)}</span>
+          <span className="mt-px max-w-[45%] self-start truncate text-[14px] leading-[17px] text-(--set-accent-text)">{providerLabel(texts.provider)}</span>
           <ChevronRightIcon className="mt-[5px] shrink-0 text-(--set-muted)" />
         </span>
       </button>

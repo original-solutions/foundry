@@ -687,7 +687,7 @@ mod seats {
         }
     }
 
-    fn starts(account: Option<IdentityKey>) -> CouncilStart {
+    fn starts() -> CouncilStart {
         CouncilStart {
             provider: Provider::Codex,
             project: ProjectId::random(),
@@ -695,13 +695,12 @@ mod seats {
             label: "correctness".into(),
             model: MODEL.into(),
             effort: "high".into(),
-            account,
             added: None,
         }
     }
 
     async fn start_seat(c: &Codex, first: Message) -> Result<SessionId, SessionError> {
-        start_as(c, starts(None), first).await
+        start_as(c, starts(), first).await
     }
 
     async fn start_as(
@@ -715,23 +714,22 @@ mod seats {
     }
 
     #[tokio::test]
-    async fn each_seat_runs_on_the_account_it_names_with_that_accounts_login() {
+    async fn each_seat_runs_on_the_first_account_in_the_order_with_that_accounts_login() {
         let mut f = Fixture::new(SCRIPT).await;
         held_codex(&mut f, None);
         served(&mut f).await;
         let plan = codex_account(&f, "plan", AccountKind::Subscription, AccountStatus::Ready);
         let key = codex_account(&f, "ours", AccountKind::ApiKey, AccountStatus::Ready);
-        put_first(&f, &plan);
         assert_ne!(plan.directory, key.directory);
 
         for (named, given) in [
             (&key, "FOUNDRY_PROVIDER_KEY=a-stored-key"),
             (&plan, "FOUNDRY_PROVIDER_KEY unset"),
         ] {
-            let start = starts(Some(named.identity.clone()));
+            put_first(&f, named);
             let id = f
                 .sessions
-                .start_council_session(WorkspaceId::random(), f.worktree.path(), start, brief())
+                .start_council_session(WorkspaceId::random(), f.worktree.path(), starts(), brief())
                 .await
                 .unwrap();
 
@@ -840,7 +838,7 @@ mod seats {
         let member = CouncilStart {
             lens: None,
             label: "Member 01".into(),
-            ..starts(None)
+            ..starts()
         };
 
         let id = start_as(&c, member, brief()).await.unwrap();

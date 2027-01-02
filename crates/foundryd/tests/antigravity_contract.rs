@@ -2392,7 +2392,6 @@ mod seat {
                 label: "correctness".into(),
                 model: rig.model.clone(),
                 effort: String::new(),
-                account: None,
                 added: None,
             };
             let first = format!("Read the file {BODY_PATH} and do what it says.");

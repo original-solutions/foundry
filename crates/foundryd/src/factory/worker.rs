@@ -11,8 +11,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    AccountRecord, HostKind, HostWorkspace, IdentityKey, IssueKey, MachineHeld, OnHost, Power,
-    Provider, ResumeFailure, RunId, SessionTurn, TurnMode,
+    AccountRecord, HostKind, HostWorkspace, IssueKey, MachineHeld, OnHost, Power, Provider,
+    ResumeFailure, RunId, SessionTurn, TurnMode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::PROTOCOL;
@@ -302,7 +302,7 @@ pub struct RulingStopRead {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "SentSeatStart")]
 pub struct CouncilSeatStart {
     pub lens: foundry_proto::settings::CouncilLens,
     #[serde(default, skip_serializing_if = "Provider::is_claude")]
@@ -310,9 +310,33 @@ pub struct CouncilSeatStart {
     pub model: String,
     pub effort: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account: Option<IdentityKey>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added: Option<AddedLens>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SentSeatStart {
+    lens: CouncilLens,
+    #[serde(default)]
+    provider: Provider,
+    model: String,
+    effort: String,
+    #[serde(default)]
+    added: Option<AddedLens>,
+    #[serde(default, rename = "account")]
+    _account: serde::de::IgnoredAny,
+}
+
+impl From<SentSeatStart> for CouncilSeatStart {
+    fn from(sent: SentSeatStart) -> Self {
+        Self {
+            lens: sent.lens,
+            provider: sent.provider,
+            model: sent.model,
+            effort: sent.effort,
+            added: sent.added,
+        }
+    }
 }
 
 impl CouncilSeatStart {
@@ -6607,7 +6631,6 @@ mod tests {
                         lens,
                         model: "opus".to_owned(),
                         effort: "high".to_owned(),
-                        account: None,
                         added: None,
                     })
                     .collect(),
@@ -6933,5 +6956,34 @@ mod agent_providers {
             ..seat
         };
         assert_eq!(serde_json::to_value(&codex).unwrap()["provider"], "codex");
+    }
+
+    #[test]
+    fn a_seat_start_that_still_sends_an_account_is_taken_and_the_account_is_ignored() {
+        let plain = serde_json::json!({
+            "lens": "intent", "provider": "grok", "model": "grok-4.5", "effort": "high"
+        });
+        for account in [
+            serde_json::json!("org/one@example.com"),
+            serde_json::json!("not a key"),
+        ] {
+            let mut sent = plain.clone();
+            sent["account"] = account;
+            let seat: CouncilSeatStart = serde_json::from_value(sent.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&seat).unwrap(), plain, "{sent}");
+        }
+    }
+
+    #[test]
+    fn a_seat_start_with_any_other_unknown_key_is_refused() {
+        let sent = serde_json::json!({
+            "lens": "intent", "provider": "grok", "model": "grok-4.5", "effort": "high",
+            "efort": "low"
+        });
+        let refused = serde_json::from_value::<CouncilSeatStart>(sent).unwrap_err();
+        assert!(
+            refused.to_string().contains("unknown field `efort`"),
+            "{refused}"
+        );
     }
 }

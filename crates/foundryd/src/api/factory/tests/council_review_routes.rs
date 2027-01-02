@@ -178,7 +178,6 @@ mod council_seat_agents {
             provider,
             model: "a-model".into(),
             effort: effort.into(),
-            account: None,
             added: None,
         };
         match check_seat(&seat, open) {
@@ -700,7 +699,6 @@ mod added_lens {
             provider: Default::default(),
             model: "opus".into(),
             effort: "high".into(),
-            account: None,
             added,
         };
         let taken = |added| check_seat(&seat(added), SeatsOpen::BUILT).is_ok();

@@ -433,10 +433,7 @@ async fn agent_ready(
     if provider != Provider::Codex {
         return Ok(());
     }
-    sessions
-        .codex_factory_ready(None)
-        .await
-        .map_err(start_refused)
+    sessions.codex_factory_ready().await.map_err(start_refused)
 }
 
 async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {

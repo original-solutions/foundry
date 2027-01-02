@@ -17,18 +17,16 @@ afterEach(() => {
 
 const READY = "Ready for questions";
 const VOTES = "Council can already vote on questions.";
-const THIS_ACCOUNT = "Only models available on this account are listed.";
-const MACHINE_WIDE = "Models offered by the Grok accounts on this account's machines are listed.";
 const overview: FactoryOverview = { settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" }, projects: [] };
-const account = (provider: "claude" | "codex", identity: string, email: string, owner = ME): AccountRecord => ({ id: `${owner}-${identity}`, owner, provider, identity, email, directory: "/d", status: "ok", kind: "api_key" }) as unknown as AccountRecord;
+const account = (provider: "claude" | "codex", identity: string, email: string, owner = ME): AccountRecord => ({ id: `${owner}-${identity}`, owner, provider, identity, email, directory: "/d", status: "ready", kind: "api_key" }) as unknown as AccountRecord;
 const accounts = [account("claude", "c-work", "work@example.com"), account("codex", "x-work", "codex@example.com"), account("codex", "x-home", "home@example.com", "other")];
 const held = {
   [ME]: { agents: [{ provider: "codex", models: [{ model: "gpt-5.4", efforts: ["medium", "high"] }] }] },
   other: { agents: [{ provider: "codex", models: [{ model: "gpt-6-mini", efforts: ["low"] }] }] },
 } as unknown as FleetState["held"];
 
-const claude: CouncilSeat = { account: "c-work" };
-const codex: CouncilSeat = { account: "x-work", codex: { model: "gpt-5.4", effort: "high" } };
+const claude: CouncilSeat = {};
+const codex: CouncilSeat = { codex: { model: "gpt-5.4", effort: "high" } };
 
 async function show(council: CouncilSettings, routes: Record<string, Reply> = {}, more: Partial<FleetState> = {}, machines: MachineView[] = []) {
   let stored = council;
@@ -66,13 +64,13 @@ const openAdd = async () => {
 const example = () => screen.queryByText("Should the demo seed keep the original bill amounts?");
 
 describe("the council's members", () => {
-  it("lists each member with its agent and account, model and effort, and no review seats", async () => {
+  it("lists each member with its agent, model and effort, and no review seats", async () => {
     await show({ members: [claude, codex] });
     expect(members()).toHaveLength(2);
-    expect(shownIn(pick(member(1), "Agent & account"))).toBe("Claude · work@example.com");
+    expect(shownIn(pick(member(1), "Agent"))).toBe("Claude");
     await waitFor(() => expect(member(1).getByLabelText("Model").textContent).toBe("Factory (opus)"));
     expect(shownIn(pick(member(1), "Effort"))).toBe("Factory (high)");
-    expect(shownIn(pick(member(2), "Agent & account"))).toBe("Codex · codex@example.com");
+    expect(shownIn(pick(member(2), "Agent"))).toBe("Codex");
     expect(pick(member(2), "Model").value).toBe("gpt-5.4");
     expect(pick(member(2), "Effort").value).toBe("high");
     expect(screen.getByText("2 voting members · 2 providers")).toBeDefined();
@@ -154,15 +152,15 @@ describe("the council's members", () => {
     expect(example()).not.toBeNull();
     const dialog = await openAdd();
     expect(dialog.getByText("This member votes on every question sent to Council.")).toBeDefined();
-    await choose(pick(dialog, "Agent & connected account"), "codex|x-work");
-    expect(dialog.getByText("Model on Codex · codex@example.com")).toBeDefined();
-    await choose(pick(dialog, "Model on Codex · codex@example.com"), "gpt-5.4");
+    await choose(pick(dialog, "Agent"), "codex");
+    expect(dialog.getByText("Model on Codex")).toBeDefined();
+    await choose(pick(dialog, "Model on Codex"), "gpt-5.4");
     await choose(pick(dialog, "Effort"), "high");
     await click(dialog.getByRole("button", { name: "Add member" }));
-    expect(posts()).toEqual([{ members: [{ account: "" }, { account: "x-work", codex: { model: "gpt-5.4", effort: "high" } }] }]);
+    expect(posts()).toEqual([{ members: [{}, { codex: { model: "gpt-5.4", effort: "high" } }] }]);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(members()).toHaveLength(2);
-    expect(screen.getByRole("status").textContent).toBe("Codex · codex@example.com will vote on the next question sent to Council.");
+    expect(screen.getByRole("status").textContent).toBe("Codex will vote on the next question sent to Council.");
     expect(example()).toBeNull();
   });
 
@@ -176,55 +174,49 @@ describe("the council's members", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  it("lists only the models the chosen account's machines report", async () => {
+  it("lists every model the listed machines report for the agent", async () => {
     await show({});
     const dialog = await openAdd();
-    await choose(pick(dialog, "Agent & connected account"), "codex|x-home");
-    const models = [...pick(dialog, "Model on Codex · home@example.com").options].map((o) => o.textContent);
-    expect(models).toEqual(["Choose a model", "gpt-6-mini"]);
+    await choose(pick(dialog, "Agent"), "codex");
+    const models = [...pick(dialog, "Model on Codex").options].map((o) => o.textContent);
+    expect(models).toEqual(["Choose a model", "gpt-5.4", "gpt-6-mini"]);
   });
 
   it.each([
-    ["codex|x-work", "Choose a Codex model and an effort for this member."],
-    ["grok|", "Choose a Grok model and an effort for this member."],
+    ["codex", "Choose a Codex model and an effort for this member."],
+    ["grok", "Choose a Grok model and an effort for this member."],
   ])("refuses %s with no model or effort, and sends nothing", async (value, message) => {
     const { posts } = await show({});
     const dialog = await openAdd();
-    await choose(pick(dialog, "Agent & connected account"), value);
+    await choose(pick(dialog, "Agent"), value);
     await click(dialog.getByRole("button", { name: "Add member" }));
     expect(dialog.getByRole("alert").textContent).toBe(message);
     expect(posts()).toEqual([]);
   });
 
   it("keeps the dialog open with the daemon's refusal", async () => {
-    await show({}, { "POST /api/council/settings": () => json(422, { error: "No such account.", field: "members_0_account" }) });
+    await show({}, { "POST /api/council/settings": () => json(422, { error: "No such model.", field: "members_0_model" }) });
     const dialog = await openAdd();
     await click(dialog.getByRole("button", { name: "Add member" }));
-    expect(dialog.getByRole("alert").textContent).toBe("No such account.");
+    expect(dialog.getByRole("alert").textContent).toBe("No such model.");
     expect(members()).toHaveLength(0);
   });
 
   it("saves an edited row, leaving the others as they were", async () => {
     const { posts } = await show({ members: [claude, { ...codex, agent: undefined }] });
     await choose(pick(member(2), "Effort"), "medium");
-    expect(posts()).toEqual([{ members: [claude, { account: "x-work", codex: { model: "gpt-5.4", effort: "medium" } }] }]);
-    expect(screen.getByRole("status").textContent).toBe("Codex · codex@example.com will vote on the next question sent to Council.");
+    expect(posts()).toEqual([{ members: [claude, { codex: { model: "gpt-5.4", effort: "medium" } }] }]);
+    expect(screen.getByRole("status").textContent).toBe("Codex will vote on the next question sent to Council.");
   });
 
-  it("clears the account when the agent changes, and waits for a model and an effort before it saves", async () => {
+  it("waits for a model and an effort before it saves", async () => {
     const { posts } = await show({ members: [claude] });
-    await choose(pick(member(1), "Agent & account"), "codex|");
+    await choose(pick(member(1), "Agent"), "codex");
     expect(member(1).getByText("Choose a Codex model and an effort for this member.")).toBeDefined();
     await choose(pick(member(1), "Model"), "gpt-5.4");
     expect(posts()).toEqual([]);
     await choose(pick(member(1), "Effort"), "high");
-    expect(posts()).toEqual([{ members: [{ account: "", codex: { model: "gpt-5.4", effort: "high" } }] }]);
-  });
-
-  it("keeps the model and effort when only the account changes", async () => {
-    const { posts } = await show({ members: [codex] });
-    await choose(pick(member(1), "Agent & account"), "codex|");
-    expect(posts()).toEqual([{ members: [{ account: "", codex: { model: "gpt-5.4", effort: "high" } }] }]);
+    expect(posts()).toEqual([{ members: [{ codex: { model: "gpt-5.4", effort: "high" } }] }]);
   });
 
   it("asks for an effort again when the new model does not offer the one it had", async () => {
@@ -234,41 +226,41 @@ describe("the council's members", () => {
     expect(pick(member(1), "Effort").value).toBe("");
     expect(posts()).toEqual([]);
     await choose(pick(member(1), "Effort"), "low");
-    expect(posts()).toEqual([{ members: [{ account: "x-work", codex: { model: "gpt-6-mini", effort: "low" } }] }]);
+    expect(posts()).toEqual([{ members: [{ codex: { model: "gpt-6-mini", effort: "low" } }] }]);
   });
 
   it("gives a Claude member a model of its own, and the factory's again", async () => {
     const { posts } = await show({ members: [claude] });
     await click(member(1).getByLabelText("Model"));
     await click(within(screen.getByTestId("model-picker-popover")).getByRole("button", { name: "sonnet" }));
-    expect(posts()).toEqual([{ members: [{ account: "c-work", model: "sonnet" }] }]);
+    expect(posts()).toEqual([{ members: [{ model: "sonnet" }] }]);
     await click(member(1).getByLabelText("Model"));
     await click(within(screen.getByTestId("model-picker-popover")).getByRole("button", { name: "Factory (opus)" }));
-    expect(posts()[1]).toEqual({ members: [{ account: "c-work" }] });
+    expect(posts()[1]).toEqual({ members: [{}] });
     expect(screen.queryByTestId("model-picker-popover")).toBeNull();
   });
 
   it("removes a member, and the saved notice goes", async () => {
     const { posts } = await show({ members: [claude, codex] });
     await choose(pick(member(1), "Effort"), "low");
-    await click(member(2).getByRole("button", { name: "Remove Codex · codex@example.com" }));
-    expect(posts()[1]).toEqual({ members: [{ account: "c-work", effort: "low" }] });
+    await click(member(2).getByRole("button", { name: "Remove Codex" }));
+    expect(posts()[1]).toEqual({ members: [{ effort: "low" }] });
     expect(members()).toHaveLength(1);
     expect(example()).not.toBeNull();
   });
 
   it("keeps an unfinished edit with its member when one above it is removed", async () => {
     await show({ members: [claude, codex, { model: "sonnet" }] });
-    await choose(pick(member(2), "Agent & account"), "grok|");
-    await click(member(1).getByRole("button", { name: "Remove Claude · work@example.com" }));
+    await choose(pick(member(2), "Agent"), "grok");
+    await click(member(1).getByRole("button", { name: "Remove Claude" }));
     expect(members()).toHaveLength(2);
-    expect(pick(member(1), "Agent & account").value).toBe("grok|");
-    expect(pick(member(2), "Agent & account").value).toBe("claude|");
+    expect(pick(member(1), "Agent").value).toBe("grok");
+    expect(pick(member(2), "Agent").value).toBe("claude");
   });
 
   it("shows a refused edit under its row", async () => {
     await show({ members: [claude, codex] }, { "POST /api/council/settings": () => json(422, { error: "These members changed in a newer version of this page. Reload it.", field: "members" }) });
-    await click(member(1).getByRole("button", { name: "Remove Claude · work@example.com" }));
+    await click(member(1).getByRole("button", { name: "Remove Claude" }));
     expect(member(1).getByRole("alert").textContent).toBe("These members changed in a newer version of this page. Reload it.");
     expect(members()).toHaveLength(2);
   });
@@ -286,13 +278,13 @@ describe("the council's members", () => {
     await choose(pick(member(1), "Effort"), "low");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(pick(member(2), "Effort").value).toBe("high");
-    expect(posts()[1]).toEqual({ members: [{ account: "c-work", effort: "low" }, codex] });
+    expect(posts()[1]).toEqual({ members: [{ effort: "low" }, codex] });
   });
 
   it("adds a Grok member on a model typed by hand", async () => {
     const { posts } = await show({});
     const dialog = await openAdd();
-    await choose(pick(dialog, "Agent & connected account"), "grok|");
+    await choose(pick(dialog, "Agent"), "grok");
     const model = dialog.getByLabelText("Model on Grok");
     await act(async () => {
       fireEvent.change(model, { target: { value: " grok-4.5 " } });
@@ -300,8 +292,8 @@ describe("the council's members", () => {
     });
     await choose(pick(dialog, "Effort"), "high");
     await click(dialog.getByRole("button", { name: "Add member" }));
-    expect(posts()).toEqual([{ members: [{ account: "", agent: { provider: "grok", model: "grok-4.5", effort: "high" } }] }]);
-    expect(shownIn(pick(member(1), "Agent & account"))).toBe("Grok");
+    expect(posts()).toEqual([{ members: [{ agent: { provider: "grok", model: "grok-4.5", effort: "high" } }] }]);
+    expect(shownIn(pick(member(1), "Agent"))).toBe("Grok");
     expect((member(1).getByLabelText("Model") as HTMLInputElement).value).toBe("grok-4.5");
   });
 
@@ -316,48 +308,25 @@ describe("the council's members", () => {
     };
     const offered = (select: HTMLSelectElement) => [...select.options].map((o) => o.textContent);
 
-    it("says the listed models are of the Grok accounts on the account's machines, not of this account", async () => {
-      await show({}, {}, { accounts: [...more.accounts, ...accounts], held: { ...more.held, other: held.other! } });
-      const dialog = await openAdd();
-      await choose(pick(dialog, "Agent & connected account"), "grok|g-work");
-      expect(dialog.getByText(MACHINE_WIDE)).toBeDefined();
-      expect(dialog.queryByText(THIS_ACCOUNT)).toBeNull();
-      await choose(pick(dialog, "Agent & connected account"), "codex|x-home");
-      expect(dialog.getByText(THIS_ACCOUNT)).toBeDefined();
-      expect(dialog.queryByText(MACHINE_WIDE)).toBeNull();
-    });
-
-    it("offers the models of the machine that holds the account, and every effort", async () => {
+    it("offers the models of every machine, and every effort", async () => {
       const { posts } = await show({}, {}, more);
       const dialog = await openAdd();
-      await choose(pick(dialog, "Agent & connected account"), "grok|g-lab");
-      expect(offered(pick(dialog, "Model on Grok · g-lab"))).toEqual(["Choose a model", "grok-4.6"]);
-      await choose(pick(dialog, "Agent & connected account"), "grok|g-work");
-      expect(offered(pick(dialog, "Model on Grok · g-work"))).toEqual(["Choose a model", "grok-4.7", "grok-4.5"]);
-      await choose(pick(dialog, "Model on Grok · g-work"), "grok-4.5");
+      await choose(pick(dialog, "Agent"), "grok");
+      expect(offered(pick(dialog, "Model on Grok"))).toEqual(["Choose a model", "grok-4.7", "grok-4.5", "grok-4.6"]);
+      await choose(pick(dialog, "Model on Grok"), "grok-4.5");
       expect([...pick(dialog, "Effort").options].map((o) => o.value).filter(Boolean)).toEqual([...EFFORTS]);
       await choose(pick(dialog, "Effort"), "max");
       await click(dialog.getByRole("button", { name: "Add member" }));
-      expect(posts()).toEqual([{ members: [{ account: "g-work", agent: { provider: "grok", model: "grok-4.5", effort: "max" } }] }]);
+      expect(posts()).toEqual([{ members: [{ agent: { provider: "grok", model: "grok-4.5", effort: "max" } }] }]);
     });
 
     it("keeps a stored model that is not in the list, also on save", async () => {
-      const { posts } = await show({ members: [{ account: "g-work", agent: { provider: "grok", model: "grok-next", effort: "high" } }] }, {}, more);
+      const { posts } = await show({ members: [{ agent: { provider: "grok", model: "grok-next", effort: "high" } }] }, {}, more);
       expect(pick(member(1), "Model").value).toBe("grok-next");
-      expect(offered(pick(member(1), "Model"))).toEqual(["Choose a model", "grok-4.7", "grok-4.5", "grok-next"]);
+      expect(offered(pick(member(1), "Model"))).toEqual(["Choose a model", "grok-4.7", "grok-4.5", "grok-4.6", "grok-next"]);
       await choose(pick(member(1), "Effort"), "low");
-      expect(posts()).toEqual([{ members: [{ account: "g-work", agent: { provider: "grok", model: "grok-next", effort: "low" } }] }]);
+      expect(posts()).toEqual([{ members: [{ agent: { provider: "grok", model: "grok-next", effort: "low" } }] }]);
     });
-  });
-
-  it("clears the model and effort when the new account's machines lack the model", async () => {
-    const { posts } = await show({ members: [codex] });
-    await choose(pick(member(1), "Agent & account"), "codex|x-home");
-    expect(pick(member(1), "Agent & account").value).toBe("codex|x-home");
-    expect(pick(member(1), "Model").value).toBe("");
-    expect(pick(member(1), "Effort").value).toBe("");
-    expect(member(1).getByText("Choose a Codex model and an effort for this member.")).toBeDefined();
-    expect(posts()).toEqual([]);
   });
 
   it("holds every other edit while a save is on its way, then builds the next one on it", async () => {
@@ -372,7 +341,7 @@ describe("the council's members", () => {
         },
       },
     );
-    const controls = () => [pick(member(2), "Agent & account"), pick(member(2), "Model"), pick(member(2), "Effort"), ...screen.getAllByRole("button", { name: /^Remove (Claude|Codex) · / }), screen.getByRole("button", { name: "Add member" })];
+    const controls = () => [pick(member(2), "Agent"), pick(member(2), "Model"), pick(member(2), "Effort"), ...screen.getAllByRole("button", { name: /^Remove (Claude|Codex)$/ }), screen.getByRole("button", { name: "Add member" })];
     await choose(pick(member(1), "Effort"), "low");
     expect(controls()).toHaveLength(6);
     expect(controls().every((control) => control.matches(":disabled"))).toBe(true);
@@ -381,18 +350,18 @@ describe("the council's members", () => {
     await act(async () => answer());
     expect(controls().some((control) => control.matches(":disabled"))).toBe(false);
     await choose(pick(member(2), "Effort"), "medium");
-    expect(posts()[1]).toEqual({ members: [{ account: "c-work", effort: "low" }, { account: "x-work", codex: { model: "gpt-5.4", effort: "medium" } }] });
+    expect(posts()[1]).toEqual({ members: [{ effort: "low" }, { codex: { model: "gpt-5.4", effort: "medium" } }] });
   });
 
   it("drops a row's unfinished edit when its member changes elsewhere, and keeps one whose member did not", async () => {
     const { posts, savedElsewhere } = await show({ members: [claude, codex] });
-    await choose(pick(member(1), "Agent & account"), "codex|");
-    await choose(pick(member(2), "Agent & account"), "grok|");
+    await choose(pick(member(1), "Agent"), "codex");
+    await choose(pick(member(2), "Agent"), "grok");
     await savedElsewhere({ members: [{ model: "sonnet" }, codex] });
-    expect(pick(member(1), "Agent & account").value).toBe("claude|");
+    expect(pick(member(1), "Agent").value).toBe("claude");
     expect(member(1).getByLabelText("Model").textContent).toBe("sonnet");
     expect(member(1).queryByText("Choose a Codex model and an effort for this member.")).toBeNull();
-    expect(pick(member(2), "Agent & account").value).toBe("grok|");
+    expect(pick(member(2), "Agent").value).toBe("grok");
     expect(member(2).getByText("Choose a Grok model and an effort for this member.")).toBeDefined();
     expect(posts()).toEqual([]);
   });
@@ -402,21 +371,21 @@ describe("the council's members", () => {
     const dialog = await openAdd();
     await click(dialog.getByRole("button", { name: "Add member" }));
     expect(dialog.getByRole("alert").textContent).toBe("The coordinator did not answer.");
-    await savedElsewhere({ members: [codex, { account: "" }] });
+    await savedElsewhere({ members: [codex, {}] });
     await click(dialog.getByRole("button", { name: "Add member" }));
     expect(dialog.getByRole("alert").textContent).toBe("The members changed since you opened this. Close it and check the list.");
     expect(posts()).toHaveLength(1);
     await click(dialog.getByRole("button", { name: "Cancel" }));
     await click((await openAdd()).getByRole("button", { name: "Add member" }));
-    expect(posts()[1]).toEqual({ members: [codex, { account: "" }, { account: "" }] });
+    expect(posts()[1]).toEqual({ members: [codex, {}, {}] });
   });
 
   it("does not put a failed removal under the member that took the removed one's row", async () => {
     const { savedElsewhere } = await show({ members: [claude, codex, { model: "sonnet" }] }, { "POST /api/council/settings": () => json(504, { error: "The coordinator did not answer." }) });
-    await click(member(2).getByRole("button", { name: "Remove Codex · codex@example.com" }));
+    await click(member(2).getByRole("button", { name: "Remove Codex" }));
     expect(member(2).getByRole("alert").textContent).toBe("The coordinator did not answer.");
     await savedElsewhere({ members: [claude, { model: "sonnet" }] });
-    expect(pick(member(2), "Agent & account").value).toBe("claude|");
+    expect(pick(member(2), "Agent").value).toBe("claude");
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -450,24 +419,9 @@ describe("the council's members", () => {
     await waitFor(() => expect(asked()).toBe(before + 1));
   });
 
-  it("offers no account that is turned off, and still names one a member holds", async () => {
-    const off = { providers: { codex: { disabled: ["x-home"] } } } as unknown as FleetState["settings"]["accounts"];
-    const council = { members: [{ account: "x-home", codex: { model: "gpt-6-mini", effort: "low" } } satisfies CouncilSeat] };
-    await show(council, {}, { settings: settings({ council, accounts: off }) });
-    expect(shownIn(pick(member(1), "Agent & account"))).toBe("Codex · home@example.com");
-    const offered = [...pick(await openAdd(), "Agent & connected account").options].map((o) => o.value);
-    expect(offered).toContain("codex|x-work");
-    expect(offered).not.toContain("codex|x-home");
-  });
-
   it("says when a stored effort is not one the agent has", async () => {
-    await show({ members: [{ account: "x-work", codex: { model: "gpt-5.4", effort: "huge" as "high" } }] });
+    await show({ members: [{ codex: { model: "gpt-5.4", effort: "huge" as "high" } }] });
     expect(shownIn(pick(member(1), "Effort"))).toBe("huge (not a known effort)");
-  });
-
-  it("still names an account the fleet no longer holds", async () => {
-    await show({ members: [{ account: "gone" }] });
-    expect(shownIn(pick(member(1), "Agent & account"))).toBe("Claude · gone");
   });
 
   it("locks the members while the coordinator cannot hold them", async () => {
@@ -483,7 +437,7 @@ describe("the council's members", () => {
     await screen.findByRole("heading", { name: READY });
     const asked = () => reads.filter((c) => c.url === "/api/council/members").length;
     const before = asked();
-    await click(member(2).getByRole("button", { name: "Remove Codex · codex@example.com" }));
+    await click(member(2).getByRole("button", { name: "Remove Codex" }));
     await waitFor(() => expect(asked()).toBe(before + 1));
   });
 
@@ -502,15 +456,15 @@ describe("the council's members", () => {
     it("lists the members as rows that open the same dialog to edit and remove", async () => {
       narrow();
       const { posts } = await show({ members: [claude, codex] });
-      expect(screen.queryByLabelText("Agent & account")).toBeNull();
-      await click(screen.getByRole("button", { name: /^Edit Codex · codex@example.com/ }));
+      expect(screen.queryByLabelText("Agent")).toBeNull();
+      await click(screen.getByRole("button", { name: /^Edit Codex/ }));
       const dialog = within(screen.getByRole("dialog", { name: "Edit member" }));
       await choose(pick(dialog, "Effort"), "medium");
       await click(dialog.getByRole("button", { name: "Save member" }));
-      expect(posts()).toEqual([{ members: [claude, { account: "x-work", codex: { model: "gpt-5.4", effort: "medium" } }] }]);
+      expect(posts()).toEqual([{ members: [claude, { codex: { model: "gpt-5.4", effort: "medium" } }] }]);
       await click(screen.getByRole("button", { name: /^Edit Claude/ }));
       await click(screen.getByRole("button", { name: "Remove member" }));
-      expect(posts()[1]).toEqual({ members: [{ account: "x-work", codex: { model: "gpt-5.4", effort: "medium" } }] });
+      expect(posts()[1]).toEqual({ members: [{ codex: { model: "gpt-5.4", effort: "medium" } }] });
       expect(screen.queryByRole("dialog")).toBeNull();
     });
 
@@ -545,6 +499,61 @@ describe("the council's members", () => {
       }
       expect(posts()).toEqual([]);
     });
+  });
+});
+
+describe("a member's agent, with no account", () => {
+  const machineNames = ["ant", "bee", "cat", "dog", "elk", "fox"];
+  const machines = machineNames.map((name) => ({ id: name, name, listed: true, status: "online", workspaces: [] })) as unknown as MachineView[];
+  const grok = machineNames.map((owner, n) => ({ ...account("codex", `work-${n}`, "Work", owner), provider: "grok", status: "ready" }) as AccountRecord);
+  const runs = (provider: string) => ({ provider, models: [{ model: `${provider}-1` }], seat: { can: true } });
+  const on = (facts: Record<string, object>) => facts as unknown as FleetState["held"];
+  const fleet = { accounts: grok, held: on(Object.fromEntries(machineNames.map((name) => [name, { sandbox: true, agents: [runs("grok")] }]))) };
+  const member0: CouncilSeat = { agent: { provider: "grok", model: "grok-4.7", effort: "high" } };
+  const listed = (select: HTMLSelectElement) => [...select.options].map((o) => o.textContent);
+
+  it("lists Grok once for six accounts of the same label on six machines", async () => {
+    await show({ members: [member0] }, {}, fleet, machines);
+    expect(listed(pick(member(1), "Agent"))).toEqual(["Claude", "Codex", "Grok"]);
+    expect(listed(pick(await openAdd(), "Agent"))).toEqual(["Claude", "Codex", "Grok"]);
+  });
+
+  it("says under the field which machines can run the agent", async () => {
+    const held = on({ ant: { sandbox: true, agents: [runs("grok")] }, bee: { sandbox: true, agents: [runs("grok")] }, cat: { sandbox: true, agents: [runs("codex")] } });
+    await show({ members: [member0] }, {}, { ...fleet, held }, machines);
+    expect(member(1).getByText("Runs on ant, bee.")).toBeDefined();
+    const dialog = await openAdd();
+    await choose(pick(dialog, "Agent"), "grok");
+    expect(dialog.getByText("Runs on ant, bee.")).toBeDefined();
+    await choose(pick(dialog, "Agent"), "codex");
+    expect(dialog.getByText("No machine can run Codex now.")).toBeDefined();
+  });
+
+  it("gives each agent field the line under it as its description", async () => {
+    await show({ members: [member0, member0] }, {}, fleet, machines);
+    const described = (within: ReturnType<typeof member>) => document.getElementById(pick(within, "Agent").getAttribute("aria-describedby")!);
+    expect(described(member(1))).toBe(member(1).getByTestId("runs-on"));
+    expect(described(member(2))).toBe(member(2).getByTestId("runs-on"));
+    const dialog = await openAdd();
+    expect(described(dialog)).toBe(dialog.getByTestId("runs-on"));
+  });
+
+  it("saves a member on an agent no machine can run", async () => {
+    const { posts } = await show({}, {}, { accounts: [], held: {} }, machines);
+    const dialog = await openAdd();
+    expect(dialog.getByText("No machine can run Claude now.")).toBeDefined();
+    await click(dialog.getByRole("button", { name: "Add member" }));
+    expect(posts()).toEqual([{ members: [{}] }]);
+    expect(member(1).getByText("No machine can run Claude now.")).toBeDefined();
+  });
+
+  it("names the agent, and no account, over the models", async () => {
+    await show({}, {}, { ...fleet, accounts: grok.map((r) => ({ ...r, email: "work@example.com" })) }, machines);
+    const dialog = await openAdd();
+    await choose(pick(dialog, "Agent"), "grok");
+    expect(dialog.getByLabelText("Model on Grok")).toBeDefined();
+    expect(dialog.getByText("Only models available on Grok are listed.")).toBeDefined();
+    expect(screen.getByRole("dialog").textContent).not.toMatch(/this account|work@example/);
   });
 });
 

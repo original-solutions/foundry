@@ -1,10 +1,12 @@
 import { Popover } from "radix-ui";
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { outlined } from "./AccountDialog";
-import type { CouncilGate, CouncilSeat } from "./generated/wire";
-import { agentChoices, agentValue, offeredEfforts, offeredModels, withAgent, withModel, type MemberTexts } from "./memberFields";
+import type { SessionProvider } from "./accounts";
+import type { CouncilGate } from "./generated/wire";
+import { agentChoices, offeredEfforts, offeredModels, withAgent, withModel, type MemberTexts } from "./memberFields";
 import { ModelPicker } from "./ModelPicker";
 import { SettingEffort, SettingInput, SettingPick, SettingSelect, type MemberLook } from "./SettingSelect";
+import { runsOn } from "./runsOn";
 import { CHOOSE_MODEL } from "./SettingsFactory";
 import type { PageProps } from "./SettingsRow";
 
@@ -19,7 +21,6 @@ export const providerBar: Record<MemberTexts["provider"], string> = { claude: "b
 const GATES = { off: "is off", advises: "advises", decides: "decides" } as const;
 export const gateWords = (gate: CouncilGate) => GATES[gate] ?? "is on";
 export const factorys = (value: string | undefined) => (value ? `Factory (${value})` : "Factory");
-export const kept = (member: CouncilSeat): CouncilSeat => ({ ...member, account: member.account ?? "" });
 
 interface Labelled {
   "aria-label"?: string;
@@ -40,8 +41,16 @@ interface Part extends Fleet, Labelled {
   member: MemberLook;
 }
 
-export function AgentField({ texts, state, machines, onChange, ...control }: Omit<Part, "factoryModel" | "factoryEffort">) {
-  return <SettingSelect {...control} value={agentValue(texts)} options={agentChoices(state, texts)} onChange={(event) => onChange(withAgent(texts, event.target.value, (on) => offeredModels(on, state, machines)))} />;
+export function AgentField({ texts, onChange, state, machines, lineLook, ...control }: Omit<Part, "factoryModel" | "factoryEffort"> & { lineLook: string }) {
+  const line = useId();
+  return (
+    <>
+      <SettingSelect {...control} aria-describedby={line} value={texts.provider} options={agentChoices(texts)} onChange={(event) => onChange(withAgent(texts, event.target.value as SessionProvider))} />
+      <p id={line} data-testid="runs-on" className={`break-words text-(--set-muted) ${lineLook}`}>
+        {runsOn(texts.provider, state, machines)}
+      </p>
+    </>
+  );
 }
 
 export function ModelField({ texts, state, machines, factoryModel, onChange, ...control }: Omit<Part, "factoryEffort">) {

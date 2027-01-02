@@ -37,7 +37,7 @@ In:
 - Projects as a repo URL and a name.
 - Workspaces: a git worktree and branch on one machine, with setup commands.
 - Terminals: PTYs that outlive the UI and the daemon.
-- Agent sessions: Claude Code or Codex in a terminal. A Claude session has the gateway address and key set when the machine has a gateway, and runs on the account its start chose otherwise ([ai-accounts.md](ai-accounts.md), A6). A council seat that names an account runs on that account and not through the gateway ([council.md](council.md), CN2). A Codex session always runs on the account its start chose ([agent-providers.md](agent-providers.md), AP23).
+- Agent sessions: Claude Code or Codex in a terminal. A Claude session has the gateway address and key set when the machine has a gateway, and runs on the account its start chose otherwise ([ai-accounts.md](ai-accounts.md), A6). A Codex session always runs on the account its start chose ([agent-providers.md](agent-providers.md), AP23).
 - Session state from the hooks of the session's own agent, Claude Code or Codex.
 - Load, memory, disk and session counts per machine, with limits.
 - Placement by headroom, with a visible wait queue.
@@ -119,7 +119,7 @@ Units, each with one job:
 
 ### Sessions
 
-- A session is a terminal whose child is `claude` or `codex`, started in the workspace's worktree. A Claude session has the gateway variables set when the machine has a gateway, unless it is a council seat that names an account ([council.md](council.md), CN2).
+- A session is a terminal whose child is `claude` or `codex`, started in the workspace's worktree. A Claude session has the gateway variables set when the machine has a gateway.
 - `foundryd` passes Claude Code a settings file that registers hooks, and Codex a profile that does ([agent-providers.md](agent-providers.md)). Each hook calls the local daemon with the session's id.
 - States a session can show:
 

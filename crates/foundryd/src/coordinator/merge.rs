@@ -730,7 +730,6 @@ impl<'a> Relayed<'a> {
 
 fn fill_council(theirs: &mut CouncilSettings, ours: &CouncilSettings) {
     KeptCouncil::EXTRAS.fill(theirs, ours);
-    theirs.keep_accounts(ours);
 }
 
 fn keep_council_extras(
@@ -785,7 +784,6 @@ fn restore_council_extras(merged: &mut SharedSettings, side: &SharedSettings) {
         ..KeptCouncil::default()
     };
     lost.fill(&mut merged.council, &side.council);
-    merged.council.keep_accounts(&side.council);
 }
 
 fn restore_gates(merged: &mut SharedSettings, side: &SharedSettings) {

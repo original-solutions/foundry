@@ -1,11 +1,12 @@
 import { Dialog } from "radix-ui";
 import { useId, useState } from "react";
 import { BackTo, compactCancelButton, compactPrimaryButton, focusRing, Foot, Shell } from "./AccountDialog";
+import { providerLabel } from "./accounts";
 import { UsersIcon } from "./councilIcons";
 import type { SeatDraft } from "./gateSeats";
 import { MD, useMediaQuery } from "./media";
-import { memberName, ordinal } from "./memberFields";
-import { Alert, card, type Fleet } from "./memberParts";
+import { ordinal } from "./memberFields";
+import { Alert, card } from "./memberParts";
 import { useReturnFocus } from "./Modal";
 import type { Lens } from "./settingSpots";
 import { ChevronRightIcon } from "./workflowIcons";
@@ -17,7 +18,6 @@ interface LensDialogProps {
   lens?: Lens;
   builtIn: boolean;
   seats: SeatDraft[];
-  fleet: Fleet;
   disabled: boolean;
   problem?: string;
   onEdit: () => void;
@@ -28,7 +28,7 @@ interface LensDialogProps {
   onAddSeat: () => void;
 }
 
-export function LensDialog({ lens, builtIn, seats, fleet, disabled, problem, onEdit, onClose, onSubmit, onRemove, onSeat, onAddSeat }: LensDialogProps) {
+export function LensDialog({ lens, builtIn, seats, disabled, problem, onEdit, onClose, onSubmit, onRemove, onSeat, onAddSeat }: LensDialogProps) {
   const id = useId();
   const roomy = useMediaQuery(MD, true);
   const returnFocus = useReturnFocus();
@@ -108,7 +108,7 @@ export function LensDialog({ lens, builtIn, seats, fleet, disabled, problem, onE
                           <li key={at} className="border-t border-(--set-border) first:border-t-0">
                             <button type="button" disabled={disabled} onClick={() => onSeat(at)} className={`flex h-11 w-full items-center gap-3 px-3 text-left text-[13px] font-medium text-(--set-text) disabled:opacity-50 ${focusRing}`}>
                               <span className="font-semibold text-(--set-muted)">Seat {ordinal(at)}</span>
-                              <span className="min-w-0 flex-1 truncate">{memberName(seat.texts, fleet.state.accounts)}</span>
+                              <span className="min-w-0 flex-1 truncate">{providerLabel(seat.texts.provider)}</span>
                               <ChevronRightIcon className="shrink-0 text-(--set-muted)" />
                             </button>
                           </li>

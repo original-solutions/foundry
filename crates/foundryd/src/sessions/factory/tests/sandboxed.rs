@@ -97,7 +97,6 @@ async fn start(f: &Fx, kind: Start) -> Result<SessionId, SessionError> {
                 label: "correctness".into(),
                 model: MODEL.into(),
                 effort: EFFORT.into(),
-                account: None,
                 added: None,
             };
             sessions

@@ -33,7 +33,6 @@ pub(super) fn council(project: ProjectId) -> CouncilStart {
         label: "intent".into(),
         model: MODEL.into(),
         effort: EFFORT.into(),
-        account: None,
         added: None,
     }
 }

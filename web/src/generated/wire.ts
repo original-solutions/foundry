@@ -58,7 +58,7 @@ export type CouncilLens = "correctness" | "shipping_risk" | "intent" | "unknown"
 
 export type CouncilPlace = { reply: Stamp, index: number, };
 
-export type CouncilSeat = { model?: string, effort?: string, codex?: AgentModel, agent?: SeatAgent, account?: IdentityKey, };
+export type CouncilSeat = { model?: string, effort?: string, codex?: AgentModel, agent?: SeatAgent, };
 
 export type CouncilSettings = { correctness?: CouncilSeat, shipping_risk?: CouncilSeat, intent?: CouncilSeat, seats?: Array<LensSeat>, members?: Array<CouncilSeat>, lenses?: Array<AddedLens>, gate?: CouncilGate, };
 
@@ -170,7 +170,7 @@ export type Learning = { text: string, };
 
 export type LensId = string;
 
-export type LensSeat = { lens: CouncilLens, model?: string, effort?: string, codex?: AgentModel, agent?: SeatAgent, account?: IdentityKey, };
+export type LensSeat = { lens: CouncilLens, model?: string, effort?: string, codex?: AgentModel, agent?: SeatAgent, };
 
 export type Lesson = { id: LessonId, skill: string, text: string, session: SessionId, project: ProjectId | null, at: number, exported: boolean, };
 

@@ -3500,7 +3500,6 @@ mod tests {
                             provider: Provider::Claude,
                             model: "opus".into(),
                             effort: "high".into(),
-                            account: None,
                             added: None,
                         },
                         crate::factory::worker::CouncilSeatStart {
@@ -3508,7 +3507,6 @@ mod tests {
                             provider: Provider::Codex,
                             model: "gpt-6".into(),
                             effort: String::new(),
-                            account: None,
                             added: None,
                         },
                     ],
@@ -4899,12 +4897,12 @@ mod tests {
 
             fn asks(id: &str, question: &str) -> String {
                 format!(
-                    r#"council-seats review 2 [{{"lens":"{LENS}","model":"opus","effort":"high","account":"org/seat@example.com","added":{{"id":"{id}","name":"Security","question":"{question}"}}}}]"#
+                    r#"council-seats review 2 [{{"lens":"{LENS}","model":"opus","effort":"high","added":{{"id":"{id}","name":"Security","question":"{question}"}}}}]"#
                 )
             }
 
             #[test]
-            fn a_seats_added_lens_keeps_its_id_name_and_question_and_its_account() {
+            fn a_seats_added_lens_keeps_its_id_name_and_question() {
                 let text = asks(LENS, "Can a stranger reach this?");
                 let step = Step::parse(&text);
                 let Step::CouncilSeats { seats, .. } = &step else {
@@ -4913,7 +4911,6 @@ mod tests {
                 let added = seats[0].added.as_ref().unwrap();
                 assert_eq!(added.name, "Security");
                 assert_eq!(added.question, "Can a stranger reach this?");
-                assert!(seats[0].account.is_some());
                 assert_eq!(step.to_string(), text);
             }
 

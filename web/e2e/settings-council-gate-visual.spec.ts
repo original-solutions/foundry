@@ -20,7 +20,7 @@ interface Fixture {
 
 const fixture = JSON.parse(readFileSync(path.join(import.meta.dirname, "fixtures/council.json"), "utf8")) as Fixture;
 const references = path.resolve(import.meta.dirname, "../../docs/specs/council-decisions");
-const WIDE = ["gate-setup", "gate-off", "gate-on", "unassigned-lens", "pending-seat", "four-seats", "council", "add-seat", "accounts-menu", "models-menu", "seat-chosen", "add-lens"];
+const WIDE = ["gate-setup", "gate-off", "gate-on", "unassigned-lens", "pending-seat", "four-seats", "council", "add-seat", "models-menu", "seat-chosen", "add-lens"];
 const renders = path.resolve(import.meta.dirname, "../test-results/settings-visual");
 const GATE = "/settings/council-gate";
 
@@ -34,12 +34,11 @@ const SIGNED_IN: [provider: string, identity: string, label: string, machines: s
 ];
 const ordered = (provider: string) => ({ order: SIGNED_IN.flatMap(([on, identity]) => (on === provider ? [identity] : [])) });
 const DRAWN_ORDER = { providers: { claude: ordered("claude"), codex: ordered("codex") } };
-const DRAWN_ACCOUNTS = 38 + 40 * SIGNED_IN.length;
 
 const LENSES = ["correctness", "shipping_risk", "intent"];
 const ACCESSIBILITY = { id: "accessibility", name: "Accessibility", question: "Can someone complete the changed flow using only a keyboard and a screen reader?" };
-const threeSeats = LENSES.map((lens) => ({ lens, account: "claude-work" }));
-const codexSeat = { lens: "correctness", account: "codex-work", codex: { model: "gpt-5.4", effort: "high" } };
+const threeSeats = LENSES.map((lens) => ({ lens }));
+const codexSeat = { lens: "correctness", codex: { model: "gpt-5.4", effort: "high" } };
 
 const { snapshot, api } = fixture;
 const first = snapshot.settings.machines[0]!;
@@ -77,27 +76,18 @@ async function openAddSeat(page: Page, guard: Guard, theme: Theme): Promise<Loca
   return seatDialog(page);
 }
 
-const MENU_CSS = "[data-radix-popper-content-wrapper] { position: absolute !important; will-change: auto !important; } [data-testid=accounts-menu] { box-shadow: none !important; border-radius: 0 !important; }";
+const MENU_CSS = "[data-radix-popper-content-wrapper] { position: absolute !important; will-change: auto !important; }";
 
-async function openAccounts(page: Page): Promise<Locator> {
-  await page.addStyleTag({ content: MENU_CSS });
-  await seatDialog(page).getByRole("button", { name: /Agent & connected account/ }).click();
-  return page.getByTestId("accounts-menu");
-}
-
-async function chooseCodexWork(page: Page) {
-  const menu = await openAccounts(page);
-  await menu.getByRole("button", { name: /Codex.*Work/ }).click();
-  await expect(menu).toHaveCount(0);
-}
+const chooseCodex = (page: Page) => seatDialog(page).getByRole("combobox", { name: "Agent" }).selectOption({ label: "Codex" });
 
 async function openModels(page: Page): Promise<Locator> {
+  await page.addStyleTag({ content: MENU_CSS });
   await seatDialog(page).getByRole("button", { name: /Model on Codex/ }).click();
   return page.getByTestId("models-menu");
 }
 
 async function chooseSeat(page: Page) {
-  await chooseCodexWork(page);
+  await chooseCodex(page);
   await (await openModels(page)).getByRole("menuitemradio", { name: "gpt-5.4", exact: true }).click();
   await seatDialog(page).getByRole("combobox", { name: "Effort" }).selectOption("high");
   await blur(page);
@@ -111,6 +101,36 @@ async function addCodexSeat(page: Page, guard: Guard, theme: Theme): Promise<Loc
   await blur(page);
   return page.getByTestId("settings-content");
 }
+
+const everyOf = (within: Locator, count: number) => Array.from({ length: count }, (_, at) => within.nth(at));
+
+const inSeats = (count: number) => ({
+  drawn: ["Seat table/Agent", ...Array.from({ length: count }, (_, at) => `Seat ${at + 1}/Claude selector/Claude`)],
+  app: (pane: Locator) => [pane.getByTestId("seat-table").getByText("Agent", { exact: true }), ...everyOf(pane.getByRole("combobox", { name: / agent$/, includeHidden: true }), count), ...everyOf(pane.getByTestId("runs-on"), count)],
+});
+
+const inMembers = {
+  drawn: ["Voting roster/Agent & account", ...["Claude · Work", "Codex · Work", "Claude · Team"].map((account, at) => `Member ${at + 1}/${account} selector/${account}`)],
+  app: (pane: Locator) => [pane.getByTestId("voting-roster").getByText("Agent", { exact: true }), ...everyOf(pane.getByRole("combobox", { name: "Agent" }), 3), ...everyOf(pane.getByTestId("runs-on"), 3)],
+};
+
+const EFFORT = "Add seat dialog/Factory (high) selector/Factory (high)";
+const ADVICE = "Seat 01 already checks correctness with Claude. A different agent could catch issues both seats would miss.";
+
+const ADDED = "Pending changes/Added a second Correctness seat. The saved Council still has 3 seats.";
+
+const behind = {
+  drawn: inSeats(3).drawn,
+  app: (dialog: Locator) => inSeats(3).app(dialog.page().getByTestId("settings-content")),
+};
+
+const inDialog = (agent: string) => ({
+  drawn: { unlabel: ["Add seat dialog/Agent", "Add seat dialog/Model", ...behind.drawn], blank: ["Connected account selector"] },
+  app: (dialog: Locator) => ({
+    unlabel: [dialog.getByText("Agent", { exact: true }), dialog.getByText(`Model on ${agent}`, { exact: true }), ...behind.app(dialog)],
+    blank: [dialog.getByRole("combobox", { name: "Agent", includeHidden: true }).locator(".."), dialog.getByTestId("runs-on")],
+  }),
+});
 
 const fourthEffort = (pane: Locator) => pane.getByRole("combobox", { name: "Correctness 2 effort" });
 
@@ -131,22 +151,22 @@ for (const theme of themes) {
           theme,
           frame: "council",
           open: "/settings/council",
-          reference: { unlabel: ["Member 2/Factory (high)"] },
+          reference: { unlabel: ["Member 2/Factory (high)", ...inMembers.drawn] },
           app: (pane) => ({
-            unlabel: [pane.getByRole("combobox", { name: "Effort" }).nth(1)],
+            unlabel: [pane.getByRole("combobox", { name: "Effort" }).nth(1), ...inMembers.app(pane)],
           }),
         }));
     });
 
-    test("the page matches gate-on", ({ page, guard }) => comparePage(page, guard, { theme, frame: "gate-on", open: GATE }));
+    test("the page matches gate-on", ({ page, guard }) => comparePage(page, guard, { theme, frame: "gate-on", open: GATE, reference: { unlabel: inSeats(3).drawn }, app: (pane) => ({ unlabel: inSeats(3).app(pane) }) }));
 
     test.describe("with a lens no seat uses", () => {
       test.use({ snapshot: council({ ...gate, lenses: [ACCESSIBILITY] }) });
-      test("the page matches unassigned-lens", ({ page, guard }) => comparePage(page, guard, { theme, frame: "unassigned-lens", open: GATE }));
+      test("the page matches unassigned-lens", ({ page, guard }) => comparePage(page, guard, { theme, frame: "unassigned-lens", open: GATE, reference: { unlabel: inSeats(3).drawn }, app: (pane) => ({ unlabel: inSeats(3).app(pane) }) }));
     });
 
     test("a seat not yet saved matches pending-seat", ({ page, guard }) =>
-      comparePage(page, guard, { theme, frame: "pending-seat", open: addCodexSeat, reference: { unlabel: ["Seat 4/Factory (high)"] }, app: (pane) => ({ unlabel: [fourthEffort(pane)] }) }));
+      comparePage(page, guard, { theme, frame: "pending-seat", open: addCodexSeat, reference: { unlabel: ["Seat 4/Factory (high)", ADDED, ...inSeats(4).drawn] }, app: (pane) => ({ unlabel: [fourthEffort(pane), pane.getByText(/^Added a Correctness seat using /), ...inSeats(4).app(pane)] }) }));
 
     test.describe("with a save the daemon answers", () => {
       test.use({ api: saves({ ...gate, seats: [...threeSeats, codexSeat] }) });
@@ -161,47 +181,34 @@ for (const theme of themes) {
             await blur(page);
             return pane;
           },
-          reference: { unlabel: ["Seat 4/Factory (high)"], unfill: ["Seat 4"] },
-          app: (pane) => ({ unlabel: [fourthEffort(pane)] }),
+          reference: { unlabel: ["Seat 4/Factory (high)", ...inSeats(4).drawn], unfill: ["Seat 4"] },
+          app: (pane) => ({ unlabel: [fourthEffort(pane), ...inSeats(4).app(pane)] }),
         }));
     });
 
-    test("the Add seat dialog matches add-seat", ({ page, guard }) => compareSettings(page, guard, { theme, frame: "add-seat", layer: "Add seat dialog", open: openAddSeat }));
+    test("the Add seat dialog matches add-seat", ({ page, guard }) => compareSettings(page, guard, { theme, frame: "add-seat", layer: "Add seat dialog", open: openAddSeat, reference: { ...inDialog("Claude").drawn, unlabel: [...inDialog("Claude").drawn.unlabel, ADVICE] }, app: (dialog) => ({ ...inDialog("Claude").app(dialog), unlabel: [...inDialog("Claude").app(dialog).unlabel, dialog.getByText(/uses this agent and lens/)] }) }));
 
-    test("the accounts the council can run on match accounts-menu", ({ page, guard }) =>
-      compareSettings(page, guard, {
-        theme,
-        frame: "accounts-menu",
-        layer: "Connected AI accounts",
-        height: DRAWN_ACCOUNTS,
-        covers: true,
-        open: async (...opened) => {
-          await openAddSeat(...opened);
-          return openAccounts(page);
-        },
-        hover: (menu) => menu.getByRole("button", { name: /Codex.*Work/ }),
-        reference: { remove: ["Add seat dialog/+  Add lens"], unfill: ["Account 2", "Account 3", "Account 5"] },
-        app: (menu) => ({ remove: [menu.getByRole("button", { name: /^Grok/ })], blank: [seatDialog(page).getByRole("button", { name: "Add lens" })] }),
-      }));
-
-    test("the models an account offers match models-menu", ({ page, guard }) =>
+    test("the models an agent offers match models-menu", ({ page, guard }) =>
       compareSettings(page, guard, {
         theme,
         frame: "models-menu",
         layer: "Add seat dialog",
         open: async (...opened) => {
           const dialog = await openAddSeat(...opened);
-          await chooseCodexWork(page);
+          await chooseCodex(page);
           await openModels(page);
           return dialog;
         },
-        reference: { unlabel: ["Add seat dialog/Factory (high) selector/Factory (high)"] },
-        app: (dialog) => ({ unlabel: [dialog.getByRole("combobox", { name: "Effort", includeHidden: true })] }),
+        reference: { ...inDialog("Codex").drawn, unlabel: [...inDialog("Codex").drawn.unlabel, EFFORT, ADVICE, "Models available on Codex Work/Available on Codex · Work"] },
+        app: (dialog) => ({
+          ...inDialog("Codex").app(dialog),
+          unlabel: [...inDialog("Codex").app(dialog).unlabel, dialog.getByRole("combobox", { name: "Effort", includeHidden: true }), dialog.getByText(/isn’t available on Codex/), page.getByText("Available on Codex", { exact: true })],
+        }),
       }));
 
     test("the model menu rings the option the keyboard is on", async ({ page, guard }) => {
       await openAddSeat(page, guard, theme);
-      await chooseCodexWork(page);
+      await chooseCodex(page);
       await seatDialog(page).getByRole("button", { name: /Model on Codex/ }).focus();
       await page.keyboard.press("Enter");
       const options = page.getByTestId("models-menu").getByRole("menuitemradio");
@@ -227,8 +234,8 @@ for (const theme of themes) {
           await chooseSeat(page);
           return dialog;
         },
-        reference: { unlabel: ["Add seat dialog/Factory (high) selector/Factory (high)"] },
-        app: (dialog) => ({ unlabel: [dialog.getByRole("combobox", { name: "Effort" })] }),
+        reference: { ...inDialog("Codex").drawn, unlabel: [...inDialog("Codex").drawn.unlabel, EFFORT, ADVICE] },
+        app: (dialog) => ({ ...inDialog("Codex").app(dialog), unlabel: [...inDialog("Codex").app(dialog).unlabel, dialog.getByRole("combobox", { name: "Effort" })] }),
       }));
 
     test("the Add lens dialog matches add-lens", ({ page, guard }) =>
@@ -246,6 +253,8 @@ for (const theme of themes) {
           await settle(page, guard);
           return dialog;
         },
+        reference: { unlabel: behind.drawn },
+        app: (dialog) => ({ unlabel: behind.app(dialog) }),
       }));
   });
 }
@@ -326,9 +335,6 @@ test.describe("on a phone", () => {
         "02",
         "03",
         SEAT,
-        "Claude · Work",
-        "Claude · Work (2)",
-        "Claude · Work (3)",
         "Review lenses",
         "Add lens",
         "Add seat",

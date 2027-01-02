@@ -6,11 +6,12 @@ use foundry_proto::factory::{
 };
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE, ANTIGRAVITY_SINCE,
-    AWAY_SINCE, BUILDER_SINCE, COUNCIL_GATE_SINCE, COUNCIL_MEMBERS_SINCE, COUNCIL_SETTINGS_SINCE,
-    DETAILED_SESSIONS_SINCE, DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, FLEET_LIMITS_SINCE,
-    GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE, LEARNINGS_SINCE, LESSONS_SINCE,
-    MACHINE_PAUSE_SINCE, MIN_PROTOCOL, MULTI_PROVIDER_SEATS_SINCE, PROJECT_DEFAULTS_SINCE,
-    PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, REVIEW_PERSONAS_SINCE, STORAGE_SINCE,
+    AWAY_SINCE, BUILDER_SINCE, CODEX_PLANS_SINCE, COUNCIL_GATE_SINCE, COUNCIL_MEMBERS_SINCE,
+    COUNCIL_SETTINGS_SINCE, DETAILED_SESSIONS_SINCE, DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE,
+    FLEET_LIMITS_SINCE, GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE, LEARNINGS_SINCE,
+    LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, MULTI_PROVIDER_SEATS_SINCE,
+    PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, REVIEW_PERSONAS_SINCE,
+    STORAGE_SINCE,
 };
 use foundry_proto::settings::{
     CouncilLens, DirectorSettings, EFFORTS, KNOWN_MODELS, Limits, Schedule,
@@ -147,6 +148,11 @@ fn build() -> String {
             json!(crate::grok_auth::OLDEST_VERSION),
         ),
         (
+            "CLAUDE_OLDEST_VERSION",
+            None,
+            json!(crate::sessions::claude::OLDEST_PASSING.to_string()),
+        ),
+        (
             "MULTI_PROVIDER_SEATS_SINCE",
             None,
             json!(MULTI_PROVIDER_SEATS_SINCE),
@@ -158,6 +164,7 @@ fn build() -> String {
             json!(PROJECT_DEFAULTS_SINCE),
         ),
         ("BUILDER_SINCE", None, json!(BUILDER_SINCE)),
+        ("CODEX_PLANS_SINCE", None, json!(CODEX_PLANS_SINCE)),
         ("COUNCIL_LENSES", None, json!(CouncilLens::ALL.len())),
         ("EFFORTS", None, json!(EFFORTS)),
         ("KNOWN_MODELS", None, json!(KNOWN_MODELS)),
@@ -623,6 +630,16 @@ mod grok {
     fn the_web_reads_the_protocol_grok_needs() {
         let written = build();
         let line = format!("export const GROK_SINCE = {GROK_SINCE};\n");
+        assert!(written.contains(&line), "{line} in {written}");
+    }
+
+    #[test]
+    fn the_web_reads_the_oldest_claude_code_version_the_daemon_takes() {
+        let written = build();
+        let line = format!(
+            "export const CLAUDE_OLDEST_VERSION = \"{}\";\n",
+            crate::sessions::claude::OLDEST_PASSING
+        );
         assert!(written.contains(&line), "{line} in {written}");
     }
 

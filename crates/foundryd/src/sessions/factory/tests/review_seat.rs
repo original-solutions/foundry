@@ -44,7 +44,7 @@ fn a_review_seat_is_told_from_a_council_seat_by_its_mark() {
 
     let review = GateKind::review_seat(project, of_a_review());
     let resumed = GateKind::review(project, of_a_review());
-    let council = GateKind::council(Provider::Claude, project, None);
+    let council = GateKind::council(Provider::Claude, project);
 
     assert_eq!(review.mark, Mark::of(project, MarkKind::ReviewSeat));
     assert_eq!(council.mark.kind, None);
@@ -72,7 +72,6 @@ async fn a_restart_ends_the_seats_of_a_built_in_review_and_leaves_a_council_seat
                 label: "correctness".into(),
                 model: MODEL.into(),
                 effort: EFFORT.into(),
-                account: None,
                 added: None,
             },
             f.line(),

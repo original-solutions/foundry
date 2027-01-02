@@ -61,7 +61,6 @@ mod on_codex {
                 model: Some("sonnet".into()),
                 effort: Some("low".into()),
                 codex,
-                account: None,
             },
         );
         settings
@@ -616,7 +615,6 @@ fn seat(project: ProjectId) -> CouncilStart {
         label: "correctness".into(),
         model: SEAT_MODEL.into(),
         effort: EFFORT.into(),
-        account: None,
         added: None,
     }
 }
@@ -1287,7 +1285,6 @@ fn a_seat_with_its_model_and_effort_set_runs_on_both() {
             codex: None,
             model: Some("sonnet".into()),
             effort: Some("low".into()),
-            account: None,
         },
     );
 
@@ -1314,7 +1311,6 @@ fn a_seat_with_only_a_model_takes_its_effort_from_the_factory() {
             codex: None,
             model: Some("sonnet".into()),
             effort: None,
-            account: None,
         },
     );
 
@@ -1340,7 +1336,6 @@ fn a_seat_with_neither_set_takes_both_from_the_factory_or_its_defaults() {
             codex: None,
             model: Some("sonnet".into()),
             effort: Some("low".into()),
-            account: None,
         },
     );
 
@@ -1356,28 +1351,23 @@ fn a_seat_with_neither_set_takes_both_from_the_factory_or_its_defaults() {
     );
 }
 
-mod named_accounts_and_added_lenses {
-    use foundry_proto::factory::IdentityKey;
+mod added_lenses {
     use foundry_proto::ids::LensId;
     use foundry_proto::settings::{AddedLens, CouncilSettings, LensSeat};
 
     use super::*;
 
     #[test]
-    fn a_seat_starts_with_its_account_and_its_added_lenss_question() {
+    fn a_seat_starts_with_its_added_lenss_question() {
         let added = AddedLens {
             id: LensId::random(),
             name: "Security".into(),
             question: "Can a stranger reach this?".into(),
         };
-        let account = IdentityKey::new("org", "seat@example.com");
         let mut council = CouncilSettings::of(vec![
             LensSeat {
                 lens: CouncilLens::Added(added.id),
-                seat: CouncilSeat {
-                    account: Some(account.clone()),
-                    ..CouncilSeat::default()
-                },
+                seat: CouncilSeat::default(),
             },
             LensSeat {
                 lens: CouncilLens::Intent,
@@ -1392,9 +1382,8 @@ mod named_accounts_and_added_lenses {
 
         let starts = CouncilStart::for_seats(ProjectId::random(), &settings);
 
-        assert_eq!(starts[0].account, Some(account));
         assert_eq!(starts[0].added, Some(added));
-        assert_eq!((&starts[1].account, &starts[1].added), (&None, &None));
+        assert_eq!(starts[1].added, None);
     }
 }
 

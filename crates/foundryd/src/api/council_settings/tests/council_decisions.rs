@@ -8,8 +8,6 @@ use serde_json::json;
 
 use super::*;
 
-const RELOAD: &str = "These seats changed in a newer version of this page. Reload it.";
-
 fn grok() -> Value {
     json!({ "agent": { "provider": "grok", "model": "grok-4.5", "effort": "high" } })
 }
@@ -43,17 +41,6 @@ fn on_claude(model: &str) -> CouncilSeat {
     CouncilSeat {
         model: Some(model.into()),
         ..CouncilSeat::default()
-    }
-}
-
-fn account() -> IdentityKey {
-    IdentityKey::new("org-1", "one@example.com")
-}
-
-fn with_account(seat: CouncilSeat) -> CouncilSeat {
-    CouncilSeat {
-        account: Some(account()),
-        ..seat
     }
 }
 
@@ -210,7 +197,7 @@ mod members {
             .await;
         assert_eq!(
             error,
-            "a council member takes model, effort, codex, agent and account only; members_0 \
+            "a council member takes model, effort, codex and agent only; members_0 \
              sends \"lens\""
         );
         let mut both = grok();
@@ -543,20 +530,14 @@ mod gate {
     #[tokio::test]
     async fn advises_is_refused_while_no_machine_can_run_the_seats() {
         let served = Served::new().await;
-        able(&served, &["one@example.com"]);
-        let other = IdentityKey::new("org-1", "two@example.com");
-        let mut council = whole_council().with(
-            CouncilLens::Intent,
-            CouncilSeat {
-                account: Some(other.clone()),
-                ..on_grok()
-            },
-        );
+        able(&served, &[]);
+        let mut council = whole_council().with(CouncilLens::Intent, on_grok());
+        council.members = vec![on_claude("opus"), on_claude("sonnet")];
         served.hold(council.clone());
         assert_eq!(
             served.refused(json!({ "gate": "advises" })).await,
             message(
-                "No machine can run the council's seats: two@example.com is not signed in.",
+                "No machine can run the council's seats: no Grok account is signed in.",
                 "gate"
             )
         );
@@ -591,111 +572,69 @@ mod gate {
     }
 }
 
-mod accounts {
+mod no_account {
     use super::*;
 
-    #[tokio::test]
-    async fn a_seat_and_a_member_keep_the_account_they_name() {
-        let served = Served::new().await;
-        let mut seat = grok();
-        seat["account"] = json!(account());
-        let member = seat.clone();
+    fn stored_with_accounts() -> CouncilSettings {
+        let mut member = grok();
+        member["account"] = json!("org-1/gone@example.com");
+        let mut seat = member.clone();
         seat["lens"] = json!("intent");
-        let mut each = whole();
-        each["intent"] = json!({ "account": account() });
-        assert_eq!(
-            saved(&served, each).await.seats()[2].seat,
-            with_account(CouncilSeat::default())
-        );
-        served.hold(CouncilSettings::default());
-        let council = saved(&served, json!({ "seats": [seat], "members": [member] })).await;
-        assert_eq!(council.seats()[0].seat, with_account(on_grok()));
-        assert_eq!(council.members, [with_account(on_grok())]);
-        let (_, field) = served
-            .refused(json!({ "members": [{ "account": 7 }] }))
-            .await;
-        assert_eq!(field, json!("members_0_account"));
+        serde_json::from_value(json!({ "seats": [seat], "members": [member] })).unwrap()
     }
 
     #[tokio::test]
-    async fn seats_that_leave_the_account_out_are_refused_while_a_stored_seat_has_one() {
-        let served = Served::new().await;
-        served.hold(CouncilSettings::default().with(CouncilLens::Intent, with_account(on_grok())));
-        let mut part = whole();
-        part["intent"] = json!({ "account": "" });
-        for body in [
-            whole(),
-            part,
-            json!({ "seats": [{ "lens": "intent" }] }),
-            json!({ "seats": [{ "lens": "intent", "account": "" }, { "lens": "correctness" }] }),
+    async fn a_body_that_still_sends_an_account_is_taken_and_the_account_is_ignored() {
+        for account in [
+            json!("org-1/one@example.com"),
+            json!("not a key"),
+            json!(""),
+            json!(null),
+            json!(7),
         ] {
-            assert_eq!(
-                served.refused(body.clone()).await,
-                message(RELOAD, "seats"),
-                "{body}"
-            );
-        }
-        let council = saved(&served, json!({ "members": [{}] })).await;
-        assert_eq!(council.seats()[2].seat, with_account(on_grok()));
-
-        for none in [json!(""), json!(null)] {
-            served.hold(
-                CouncilSettings::default().with(CouncilLens::Intent, with_account(on_grok())),
-            );
-            let mut seat = grok();
+            let served = Served::new().await;
+            let mut member = grok();
+            member["account"] = account.clone();
+            let mut seat = member.clone();
             seat["lens"] = json!("intent");
-            seat["account"] = none;
-            let council = saved(&served, json!({ "seats": [seat] })).await;
-            assert_eq!(council.seats()[0].seat, on_grok());
+            let council = saved(&served, json!({ "seats": [seat], "members": [member] })).await;
+            assert_eq!(council.seats()[0].seat, on_grok(), "{account}");
+            assert_eq!(council.members, [on_grok()], "{account}");
+
+            let served = Served::new().await;
+            let mut each = whole();
+            each["intent"] = json!({ "model": "opus", "account": account });
+            let council = saved(&served, each).await;
+            assert_eq!(council.seats()[2].seat, on_claude("opus"), "{account}");
         }
     }
 
     #[tokio::test]
-    async fn members_that_leave_the_account_out_are_refused_while_a_stored_member_has_one() {
-        let served = Served::new().await;
-        let mut held = CouncilSettings::default();
-        held.members = vec![with_account(on_grok())];
-        served.hold(held.clone());
-        assert_eq!(
-            served.refused(json!({ "members": [grok()] })).await,
-            message(
-                "These members changed in a newer version of this page. Reload it.",
-                "members"
-            )
-        );
-        assert_eq!(saved(&served, whole()).await.members, held.members);
-        assert_eq!(saved(&served, json!({ "members": [] })).await.members, []);
+    async fn a_save_over_a_stored_account_is_taken_and_drops_it() {
+        for body in [
+            json!({ "seats": [{ "lens": "intent" }] }),
+            json!({ "members": [grok()] }),
+            whole(),
+        ] {
+            let served = Served::new().await;
+            served.hold(stored_with_accounts());
+            let council = saved(&served, body.clone()).await;
+            let written = serde_json::to_string(&council).unwrap();
+            assert!(!written.contains("account"), "{body} stored {written}");
+        }
     }
 
     #[tokio::test]
-    async fn changing_an_agent_clears_the_account() {
+    async fn a_member_stored_with_an_account_no_machine_has_runs_where_its_agent_is_signed_in() {
         let served = Served::new().await;
-        let mut held =
-            CouncilSettings::default().with(CouncilLens::Intent, with_account(on_grok()));
-        held.members = vec![with_account(on_grok())];
-        served.hold(held.clone());
-        let mut moved = codex();
-        moved["account"] = json!(account());
-        let mut seat = moved.clone();
-        seat["lens"] = json!("intent");
-        let council = saved(&served, json!({ "seats": [seat], "members": [moved] })).await;
-        assert_eq!(council.seats()[0].seat, on_codex());
-        assert_eq!(council.members, [on_codex()]);
-
-        served.hold(held.clone());
-        let mut each = whole();
-        for lens in CouncilLens::ALL {
-            each[lens.as_str()] = json!({ "account": "" });
+        able(&served, &["two@example.com"]);
+        let mut held = stored_with_accounts();
+        held.members.push(on_claude("opus"));
+        served.hold(held);
+        for asked in ["GET /api/council/members", "GET /api/council/seats"] {
+            let (status, answer) = served.ask(asked, String::new()).await;
+            assert_eq!((status, answer), (200, json!({})), "{asked}");
         }
-        each["intent"] = json!({ "agent": null, "account": account() });
-        let council = saved(&served, each).await;
-        assert_eq!(council.seats()[2].seat, CouncilSeat::default());
-
-        served.hold(held.clone());
-        let mut same = grok();
-        same["account"] = json!(account());
-        let council = saved(&served, json!({ "members": [same] })).await;
-        assert_eq!(council.members, held.members);
     }
 }
 
@@ -844,7 +783,7 @@ mod what_the_members_lack {
     }
 
     #[tokio::test]
-    async fn the_agent_or_account_no_machine_has_is_named() {
+    async fn the_agent_no_machine_is_signed_in_to_is_named() {
         let served = Served::new().await;
         served.hold(whole_council());
         able(&served, &[]);
@@ -855,21 +794,14 @@ mod what_the_members_lack {
 
         able(&served, &["two@example.com"]);
         assert_eq!(lacks(&served).await, json!({}));
-
-        let mut council = whole_council();
-        council.members[1] = with_account(on_grok());
-        served.hold(council);
-        assert_eq!(
-            lacks(&served).await,
-            missing("one@example.com is not signed in")
-        );
     }
 
     #[tokio::test]
     async fn only_the_members_are_read_and_not_the_seats() {
         let served = Served::new().await;
-        able(&served, &["two@example.com"]);
-        let council = whole_council().with(CouncilLens::Intent, with_account(on_grok()));
+        able(&served, &[]);
+        let mut council = whole_council().with(CouncilLens::Intent, on_grok());
+        council.members = vec![on_claude("opus"), on_claude("sonnet")];
         served.hold(council);
         assert_eq!(lacks(&served).await, json!({}));
     }
@@ -1240,13 +1172,15 @@ mod what_the_review_seats_lack {
     }
 
     #[tokio::test]
-    async fn the_account_no_machine_has_is_named_though_the_members_are_ready() {
+    async fn the_agent_no_machine_is_signed_in_to_is_named_though_the_members_are_ready() {
         let served = Served::new().await;
-        able(&served, &["two@example.com"]);
-        served.hold(whole_council().with(CouncilLens::Intent, with_account(on_grok())));
+        able(&served, &[]);
+        let mut council = whole_council().with(CouncilLens::Intent, on_grok());
+        council.members = vec![on_claude("opus"), on_claude("sonnet")];
+        served.hold(council);
         assert_eq!(
             lacks(&served).await,
-            json!({ "missing": "No machine can run the council's seats: one@example.com is not signed in." })
+            json!({ "missing": "No machine can run the council's seats: no Grok account is signed in." })
         );
     }
 

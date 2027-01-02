@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -266,18 +266,8 @@ impl Asking {
 
     async fn ready(&self) -> Result<(), Refused> {
         for provider in [Provider::Codex, Provider::Grok, Provider::Antigravity] {
-            let named: BTreeSet<_> = self
-                .start
-                .members
-                .iter()
-                .filter(|member| member.provider == provider)
-                .map(|member| match provider {
-                    Provider::Antigravity => None,
-                    _ => member.account.clone(),
-                })
-                .collect();
-            for account in named {
-                self.host.provider_ready(provider, account).await?;
+            if self.start.members.iter().any(|m| m.provider == provider) {
+                self.host.provider_ready(provider).await?;
             }
         }
         Ok(())
@@ -305,7 +295,6 @@ impl Asking {
                 label: member.name.clone(),
                 model: member.model.clone(),
                 effort: member.effort.clone(),
-                account: member.account.clone(),
             };
             let brief = question::brief(&self.start, member.provider, &whole);
             let first = Message::new(question::first_line(), brief);

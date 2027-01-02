@@ -605,9 +605,6 @@ pub struct CouncilSeat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub agent: Option<SeatAgent>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
-    pub account: Option<IdentityKey>,
 }
 
 impl CouncilSeat {
@@ -616,7 +613,6 @@ impl CouncilSeat {
             && self.effort.is_none()
             && self.codex.is_none()
             && self.agent.is_none()
-            && self.account.is_none()
     }
 
     pub fn resolved_agent(&self) -> Option<(Provider, &str, Option<&str>)> {
@@ -822,43 +818,8 @@ impl CouncilSettings {
         one_per_lens(&self.seats)
     }
 
-    pub fn names_an_account(&self) -> bool {
-        self.seats.iter().any(|entry| entry.seat.account.is_some())
-    }
-
     pub fn has_extras(&self) -> bool {
-        !self.members.is_empty()
-            || !self.lenses.is_empty()
-            || !self.gate.is_off()
-            || self.names_an_account()
-    }
-
-    pub fn without_accounts(mut self) -> Self {
-        for entry in &mut self.seats {
-            entry.seat.account = None;
-        }
-        self
-    }
-
-    pub fn keep_accounts(&mut self, held: &Self) {
-        let mut left: Vec<LensSeat> = held.seats.clone();
-        for entry in &mut self.seats {
-            let same = |ours: &LensSeat| {
-                let account = entry.seat.account.clone();
-                let seat = CouncilSeat {
-                    account,
-                    ..ours.seat.clone()
-                };
-                ours.lens == entry.lens && seat == entry.seat
-            };
-            let Some(at) = left.iter().position(same) else {
-                continue;
-            };
-            let ours = left.remove(at);
-            if entry.seat.account.is_none() {
-                entry.seat.account = ours.seat.account;
-            }
-        }
+        !self.members.is_empty() || !self.lenses.is_empty() || !self.gate.is_off()
     }
 }
 
