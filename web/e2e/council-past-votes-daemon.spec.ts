@@ -7,6 +7,7 @@ import type { FakeGithub } from "./fake-github";
 const REPO = "original-solutions/foundry";
 const ISSUE = 41;
 const SEATS = "Read,Grep,Glob";
+const HEARD = "The council has answered.";
 
 interface Asked {
   question: string;
@@ -56,7 +57,7 @@ async function member({ session, prompt }: Turn): Promise<string> {
 function director(): string {
   const now = toAsk;
   toAsk = undefined;
-  if (!now) return "The council has answered.";
+  if (!now) return HEARD;
   const { question, choices } = now;
   const action = { do: "council", question, choices, leaning: 1, why: "I am not sure.", issues: [{ repo: REPO, issue: ISSUE }], runs: [] };
   return `I asked the council.\n\n\`\`\`actions\n${JSON.stringify([action])}\n\`\`\``;
@@ -89,6 +90,11 @@ async function ask(page: Page, question: Asked) {
   await factory.advancing(() => expect.poll(votes, { timeout: 150_000 }).toContain(question.question));
 }
 
+async function decisionHeard() {
+  const thread = async () => JSON.stringify(await factory.api("/api/director/thread"));
+  await factory.advancing(() => expect.poll(thread, { timeout: 150_000 }).toContain(HEARD));
+}
+
 test.describe.configure({ mode: "serial" });
 
 test.beforeAll(async () => {
@@ -108,8 +114,9 @@ test("the section is not on the page before the council has voted", async ({ pag
 });
 
 test("one unanimous and one split vote are listed, the newer first, and a reload shows the same", async ({ page }) => {
-  test.setTimeout(400_000);
+  test.setTimeout(540_000);
   await ask(page, UNANIMOUS);
+  await decisionHeard();
   await ask(page, SPLIT);
 
   await page.goto(`${factory.ui}/settings/council`);
