@@ -173,8 +173,8 @@ export function Select<T extends string>({ label, shown, empty = "", options, pi
         {label}
       </span>
       <DropdownMenu.Root modal={false}>
-        <DropdownMenu.Trigger disabled={disabled} aria-labelledby={`${id}-label ${id}-value`} className={`${box} relative flex pr-9 text-left disabled:opacity-50`}>
-          <span id={`${id}-value`} className={`min-w-0 flex-1 truncate ${shown === undefined ? "text-(--set-dim)" : ""}`}>
+        <DropdownMenu.Trigger disabled={disabled} aria-labelledby={`${id}-label ${id}-value`} className={`${box} relative flex pr-9 text-left enabled:cursor-pointer disabled:opacity-50 ${shown === undefined ? "enabled:bg-(--set-card)" : ""}`}>
+          <span id={`${id}-value`} className={`min-w-0 flex-1 truncate ${shown === undefined && disabled ? "text-(--set-dim)" : ""}`}>
             {shown ?? empty}
           </span>
           <span aria-hidden="true" className="absolute top-1.5 left-[calc(100%-26px)] text-[17px] leading-[normal] text-(--set-muted) max-md:hidden">
