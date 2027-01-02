@@ -1651,6 +1651,27 @@ mod lessons_switch {
     }
 
     #[test]
+    fn lessons_write_here_says_automatic_writing_is_on_or_off_and_what_that_means() {
+        let home = tempfile::tempdir().unwrap();
+        for (choice, says) in [
+            (
+                "on",
+                "foundryd lessons write-here: automatic writing is on. This machine now writes each new lesson to references/field-lessons.md in its skills source folders. It never commits. To turn it off, run: foundryd lessons write-here off\n",
+            ),
+            (
+                "off",
+                "foundryd lessons write-here: automatic writing is off. This machine no longer writes lessons.\n",
+            ),
+        ] {
+            let out = isolated(&["lessons", "write-here", choice], &home)
+                .output()
+                .expect("foundryd runs");
+            assert_eq!(out.status.code(), Some(0), "exit: {:?}", out.status);
+            assert_eq!(String::from_utf8_lossy(&out.stdout), says);
+        }
+    }
+
+    #[test]
     fn lessons_write_here_with_neither_on_nor_off_exits_2_and_stores_nothing() {
         let home = tempfile::tempdir().unwrap();
 
