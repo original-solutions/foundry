@@ -137,6 +137,18 @@ An edited prompt's text is never posted. Known secrets are hidden first, as ever
 
 What the old state block cannot hold (the last line of a site, a finding's personas, each round's counts) is in a second hidden block, `foundry-review:more`, just before it. It counts only while it names the same round and head as the state block ([ADR 215](../adr/0215-the-built-in-review-keeps-the-python-program-s-comment-form.md)).
 
+The comment, its hidden blocks included, is never longer than 65,536 characters, which is what GitHub takes. Characters are counted, not bytes, after known secrets are hidden. One that fits is posted as it is. One that does not loses old detail in this order, and stops at the first step after which it fits:
+
+1. the quotes and reasons under **Fixed** and **Left out**. Each entry keeps its id, severity and title;
+2. in the hidden blocks, the scenario, fix and sites of the findings that are fixed, and the other words a fixed finding was told in, one finding at a time, the one raised first before the others;
+3. the entries under **Left out**. Their count stays.
+
+A comment that lost detail says so under its verdict line: "Older detail was left out so this comment fits."
+
+These are never cut: the marker, the verdict line, the head, the round, the score, the status, every open and every settled finding in the text and in the state block, who settled it and why, and the id, title, severity and status of every fixed finding. So an id that was used is never given to a new finding.
+
+When the comment is still too long after the last step, the post answers that it does not fit, and a person takes over. An earlier review's comment is left as it is. Without an earlier one, a short comment says that a person takes over ([ADR 216](../adr/0216-a-review-comment-that-is-too-long-loses-old-detail-only.md)).
+
 ## Which machines can review
 
 Any machine that can run a Claude session and speaks `BUILT_IN_REVIEW_SINCE`, with a free gate slot and inside its limits. It need not be the one that built the pull request. A review by hand waits for a slot like any other, and goes before new issues are claimed. `MachineHeld.review` is not read. With the built-in review off, placement is as today.
