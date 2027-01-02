@@ -407,8 +407,11 @@ for (const theme of themes) {
     for (const property of ["color", "border-top-color"]) expect(await css(remove, property), property).not.toBe(await css(cancel, property));
     await cancel.hover();
     const neutral = await css(cancel, "background-color");
+    const resting = await css(remove, "background-color");
     await remove.hover();
-    expect(await css(remove, "background-color")).not.toBe(neutral);
+    const hovered = await css(remove, "background-color");
+    expect(hovered).not.toBe(resting);
+    expect(hovered).not.toBe(neutral);
   });
 }
 
