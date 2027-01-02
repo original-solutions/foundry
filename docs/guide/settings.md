@@ -567,7 +567,9 @@ A machine with an older Foundry shows `<machine> runs an older Foundry, which ca
 
 ## Credentials
 
-**Settings → Credentials** shows each GitHub login the fleet uses and which machines hold its token, and stores one token on many machines at once. Use it for a login every machine needs, such as one the coordinator posts under, since any machine can become the coordinator.
+**Settings → Credentials** shows each GitHub login the fleet uses and which machines hold its token, and stores one token on many machines at once. Use it for a login every machine needs, such as one the coordinator posts under, since any machine can become the coordinator. It also holds tokens for GitLab, Bitbucket and other git servers: see [Tokens for other services](#tokens-for-other-services).
+
+The menu above the accounts chooses the service: **GitHub**, **GitLab**, **Bitbucket** or **Other services**, each with its number of accounts. The page opens on **GitHub**, and what follows is about GitHub.
 
 On a phone the accounts come first and the chosen account's machines under them, with shorter labels: **Project logins** is **Project login settings →**, and **Add on 3 machines** is **Add token on 3 machines**. The default account reads **Default**, and the line that says an account is available for project overrides is not shown. The token form takes the whole page there, and **‹ Credentials** above it goes back to the accounts.
 
@@ -604,6 +606,26 @@ Each machine stores its own copy, one after another in the order shown. One mach
 A spelling that was held back was never sent, so its row keeps the status of the save that failed, `Save failed` if it was refused or `Not confirmed` if no answer came, through every report until the machine shows that spelling or you send the token again.
 
 Leaving or reloading the page stops the machines not yet reached. A machine that joins the fleet later needs the token entered again.
+
+### Tokens for other services
+
+A token stored under **GitLab**, **Bitbucket** or **Other services** is for cloning and fetching projects on that host. A machine that holds one uses it for each project whose repo is there ([Projects](getting-started.md#projects) says which token is used when there are several). Nothing else uses it: the factory, issues and pull requests work with GitHub only.
+
+| Service | What to type | The token |
+|---------|--------------|-----------|
+| **GitLab** | **GitLab login**, for gitlab.com | **Personal access token** |
+| **Bitbucket** | **Bitbucket account**, for bitbucket.org | **API token** |
+| **Other services** | **Service hostname**, such as `git.example.com` | **Access token** |
+
+Adding an account, giving its token to more machines, **Retry** and the status list work as they do for GitHub, with these differences:
+
+- Under **Other services** the button reads **Add service**.
+- What you type is stored in lowercase, so each account has one spelling.
+- A GitLab login or a Bitbucket account is letters, digits, `-`, `_` and `.`, at most 255 characters. A hostname has no `https://`, port or path, and cannot be `github.com`, `gitlab.com` or `bitbucket.org`. A name that cannot be used says so under the field, and nothing can be sent.
+- There is no project default among these accounts.
+- A machine whose Foundry is too old to hold these tokens reads `Update needed` and has a lock, even when it can take a GitHub token.
+
+To remove a token, click **Remove token** in the machine's row, then **Remove**. The row reads `Removing…`, then `No token`. If it reads `Remove failed`, the reason is under it and the token still counts as held: click **Remove token** to try again. An account that no machine holds any more leaves the list. A GitHub token cannot be removed from this page.
 
 ## Vims
 
