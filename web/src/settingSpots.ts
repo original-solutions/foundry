@@ -89,7 +89,7 @@ export const FACTORYS = "Factory's";
 
 export const councilLenses = [
   { lens: "correctness", label: "Correctness", help: "Does the change work, and is it tested?" },
-  { lens: "shipping_risk", label: "Shipping risk", help: "What breaks if it is wrong, and how hard is it to undo?" },
+  { lens: "shipping_risk", label: "Shipping risk", help: "What breaks if it’s wrong, and how hard is it to undo?" },
   { lens: "intent", label: "Intent", help: "Does the change do what the issue asked, and nothing else?" },
 ] as const;
 
@@ -108,11 +108,19 @@ export const councilParts: { part: CouncilPart; label: string }[] = [
 
 export type CouncilTexts = Record<string, string | undefined>;
 
-export const lensNamed = (lens: CouncilLens) => councilLenses.find((l) => l.lens === lens) ?? { lens, label: "Unknown lens", help: "This build does not know this lens. Choose another before you save." };
+export interface Lens {
+  lens: CouncilLens;
+  label: string;
+  help: string;
+}
 
-export function seatLabels(lenses: readonly CouncilLens[]): string[] {
+export const lensNamed = (lens: CouncilLens, added: CouncilSettings["lenses"] = []): Lens => allLenses(added).find((l) => l.lens === lens) ?? { lens, label: "Unknown lens", help: "This build does not know this lens. Choose another before you save." };
+
+export const allLenses = (added: CouncilSettings["lenses"] = []): Lens[] => [...councilLenses, ...added.map(({ id, name, question }) => ({ lens: id as CouncilLens, label: name, help: question }))];
+
+export function seatLabels(lenses: readonly CouncilLens[], added?: CouncilSettings["lenses"]): string[] {
   return lenses.map((lens, i) => {
-    const { label } = lensNamed(lens);
+    const { label } = lensNamed(lens, added);
     return lenses.filter((l) => l === lens).length > 1 ? `${label} ${lenses.slice(0, i + 1).filter((l) => l === lens).length}` : label;
   });
 }
@@ -121,16 +129,17 @@ export interface SeatRow {
   id: string;
   lens: CouncilLens;
   label: string;
+  help: string;
   seat?: CouncilSeat;
 }
 
 export function councilSeats(council: CouncilSettings | undefined): SeatRow[] {
   const seats = council?.seats?.length ? council.seats.map((seat, i) => ({ id: `seats_${i}`, lens: seat.lens, seat })) : councilLenses.map(({ lens }) => ({ id: lens, lens, seat: council?.[lens] }));
-  const labels = seatLabels(seats.map((s) => s.lens));
-  return seats.map((s, i) => ({ ...s, label: labels[i]! }));
+  const labels = seatLabels(seats.map((s) => s.lens), council?.lenses);
+  return seats.map((s, i) => ({ ...s, label: labels[i]!, help: lensNamed(s.lens, council?.lenses).help }));
 }
 
-export const seatFields = ({ id, lens, label }: Omit<SeatRow, "seat">) => councilParts.map((p) => ({ key: `${id}_${p.part}`, id, part: p.part, label: `${label} ${p.label}`, help: lensNamed(lens).help }));
+export const seatFields = ({ id, label, help }: Omit<SeatRow, "seat" | "lens">) => councilParts.map((p) => ({ key: `${id}_${p.part}`, id, part: p.part, label: `${label} ${p.label}`, help }));
 
 export const seatNamed = (seat: CouncilSeat | undefined) => seat?.agent ?? (seat?.codex && ({ provider: "codex", ...seat.codex } as const));
 
@@ -201,7 +210,7 @@ const spots = {
   vims: among(() => vimsFields.map((f) => f.key)),
   director: among(() => directorKeys),
   accounts: among(() => defaultsKeys),
-  council: councilSpot,
+  "council-gate": councilSpot,
   machine: among(() => ["pause"]),
 } satisfies Record<string, (at: string) => boolean>;
 
@@ -246,7 +255,7 @@ export function settingsToFind(input: FindInput): Setting[] {
   return [
     ...factoryFields(factory).map((f) => setting("/settings/factory", "Factory", f, factory && (f.show ? f.show(factory[f.key]) : String(factory[f.key])), f.also)),
     ...directorKeys.map((key) => setting("/settings/director", "Director", { key, ...directorCopy[key] }, directorValue[key], directorModeKeys.includes(key) ? "director mode drafts" : key === "paused" ? "director drafts pause" : "director drafts")),
-    ...councilFields(input.council, council).map((f) => setting("/settings/council", "Council", f, councilShown(f.part, council[f.key]), "council seat")),
+    ...councilFields(input.council, council).map((f) => setting("/settings/council-gate", "Council Review Gate", f, councilShown(f.part, council[f.key]), "council seat")),
     setting("/settings/accounts", "AI accounts", { key: "model", ...defaultsCopy.model }, defaults.model, "default new session"),
     setting("/settings/accounts", "AI accounts", { key: "effort", label: defaultsCopy.effort.label, help: effortHelp(defaults.effort) }, defaults.effort, "default new session"),
     {
