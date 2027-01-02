@@ -80,7 +80,7 @@ const TURN: Duration = Duration::from_secs(180);
 /// How long a step that has no hook to wait for watches for hooks after its key press.
 const WATCH: Duration = Duration::from_secs(15);
 
-const ONLY_ON_A_FAILED_TURN: &[&str] = &["StopFailure"];
+const ONLY_ON_A_FAILURE: &[&str] = &["PostToolUseFailure", "StopFailure"];
 
 #[test]
 #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored, and FOUNDRY_CONTRACT_MODEL to pick a model other than sonnet"]
@@ -286,10 +286,10 @@ fn claude_code_posts_the_hooks_sessions_reads() {
     run.expect("exit", mark, &["SessionEnd"]);
     assert_eq!(code, Some(0), "Claude Code exits 0 after /exit");
 
-    // Each hook `sessions` registers, but `ONLY_ON_A_FAILED_TURN`, arrived and is read as one.
+    // Each hook `sessions` registers, but `ONLY_ON_A_FAILURE`, arrived and is read as one.
     let hooks = posted.all();
     for name in registered["hooks"].as_object().unwrap().keys() {
-        if ONLY_ON_A_FAILED_TURN.contains(&name.as_str()) {
+        if ONLY_ON_A_FAILURE.contains(&name.as_str()) {
             continue;
         }
         let payload = hooks
@@ -7942,5 +7942,201 @@ mod first_run_setup {
             "no SessionStart within {STARTUP:?}:\n{}",
             session.tail()
         );
+    }
+}
+
+mod readable_steps {
+    use foundryd::secrets::FileSecrets;
+    use foundryd::sessions::brief::{Brief, Known, StepOutcome};
+
+    use super::*;
+
+    struct Session {
+        posted: Posted,
+        session: super::Session,
+        folder: PathBuf,
+        _runtime: tokio::runtime::Runtime,
+        _kept: [tempfile::TempDir; 3],
+    }
+
+    fn started() -> Option<Session> {
+        if std::env::var("FOUNDRY_CONTRACT").as_deref() != Ok("1") {
+            eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
+            return None;
+        }
+        let version = Command::new("claude")
+            .arg("--version")
+            .output()
+            .expect("`claude` is on PATH");
+        eprintln!(
+            "claude --version: {}",
+            String::from_utf8_lossy(&version.stdout).trim()
+        );
+        let config = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let worked = tempfile::tempdir().unwrap();
+        let folder = worked.path().canonicalize().unwrap();
+        let mut vars = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"]
+            .map(|name| {
+                let value = std::env::var(name).unwrap_or_default();
+                assert!(
+                    !value.is_empty(),
+                    "{name} must be set for the contract test"
+                );
+                (name.to_owned(), value)
+            })
+            .to_vec();
+        vars.push((
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            config.path().display().to_string(),
+        ));
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let posted = Posted::default();
+        let port = runtime.block_on(posted.serve(token.clone()));
+        let curl = data.path().join("contract.curl");
+        let settings = data.path().join("contract.json");
+        let url = format!("http://127.0.0.1:{port}/hooks/contract");
+        claude::write_curl_config(&curl, &url, &token).unwrap();
+        let mut registered = claude::settings_json(&curl);
+        registered["permissions"] = serde_json::json!({"allow": ["Bash"]});
+        claude::write_settings(&settings, &registered).unwrap();
+        claude::mark_trusted(&config.path().join(".claude.json"), &folder).unwrap();
+        let session = super::Session::start(&folder, &settings, &vars);
+        let started = Session {
+            posted,
+            session,
+            folder,
+            _runtime: runtime,
+            _kept: [config, data, worked],
+        };
+        started.run().wait_for(0, "SessionStart", STARTUP);
+        Some(started)
+    }
+
+    impl Session {
+        fn run(&self) -> Run<'_> {
+            Run {
+                posted: &self.posted,
+                session: &self.session,
+            }
+        }
+
+        fn brief(&self, from: usize) -> Brief {
+            let empty = FileSecrets::new(self.folder.join("no-secrets.json"));
+            let mut brief = Brief::default();
+            for (at, payload) in self.posted.all()[from..].iter().enumerate() {
+                let known = Known::read(Vec::new(), Some(&empty));
+                brief.note(
+                    foundry_proto::factory::Provider::Claude,
+                    payload,
+                    &known,
+                    at as u64,
+                );
+            }
+            brief
+        }
+    }
+
+    #[test]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn of_two_commands_asked_for_together_only_the_one_that_fails_is_marked() {
+        let Some(s) = started() else { return };
+        std::fs::write(s.folder.join("good.sh"), "sleep 2\necho good\n").unwrap();
+        std::fs::write(
+            s.folder.join("bad.sh"),
+            "head -c 10000 /dev/zero | tr '\\0' x >&2\necho 'the end' >&2\nexit 3\n",
+        )
+        .unwrap();
+        let mark = s.posted.len();
+        s.session.prompt(
+            "In one message, make two Bash tool calls in parallel: `sh good.sh` and `sh bad.sh`. \
+             Do not retry either and do nothing else.",
+        );
+        s.run().wait_for(mark, "Stop", TURN);
+        s.run().report("two commands asked for together", mark);
+
+        let hooks = s.posted.all()[mark..].to_vec();
+        let of = |name: &str| -> Vec<Value> {
+            hooks
+                .iter()
+                .filter(|p| p["hook_event_name"] == name)
+                .cloned()
+                .collect()
+        };
+        assert_eq!(of("PreToolUse").len(), 2, "{hooks:?}");
+        assert_eq!(of("PostToolUse").len(), 1, "{hooks:?}");
+        let failures = of("PostToolUseFailure");
+        assert_eq!(failures.len(), 1, "{hooks:?}");
+        let began = of("PreToolUse")
+            .into_iter()
+            .find(|p| p["tool_input"]["command"] == "sh bad.sh")
+            .expect("bad.sh ran");
+        assert_eq!(failures[0]["tool_use_id"], began["tool_use_id"]);
+        assert!(began["tool_use_id"].is_string(), "{began}");
+
+        let brief = s.brief(mark);
+        for step in brief.trail.iter().filter(|step| step.tool.is_some()) {
+            if step.text.contains("bad.sh") {
+                assert_eq!(step.outcome, Some(StepOutcome::Failed), "{}", step.text);
+                assert_eq!(step.code, Some(3));
+                let error = step.error.as_deref().unwrap();
+                assert_eq!(error.chars().count(), 1_000);
+                assert!(error.ends_with("the end"), "{error}");
+            } else {
+                assert_eq!(step.outcome, None, "{}", step.text);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn esc_during_a_command_shows_which_hooks_arrive() {
+        let Some(s) = started() else { return };
+        let mark = s.posted.len();
+        s.session.prompt(
+            "Run the shell command `ping -c 60 127.0.0.1 > ping.txt` with your Bash tool, in the \
+             foreground. Do nothing else.",
+        );
+        let until = Instant::now() + TURN;
+        while !s.folder.join("ping.txt").exists() {
+            assert!(
+                Instant::now() < until,
+                "the command did not start:\n{}",
+                s.session.tail()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        let seen = s.session.screen().len();
+        s.session.send(b"\x1b");
+        s.run().watch();
+        s.run().report("a command interrupted with Esc", mark);
+        assert!(
+            shows(&s.session.screen()[seen..], "Interrupted"),
+            "Esc did not interrupt the command:\n{}",
+            s.session.tail()
+        );
+        let failure = s.posted.all()[mark..]
+            .iter()
+            .find(|p| p["hook_event_name"] == "PostToolUseFailure")
+            .cloned();
+        let brief = s.brief(mark);
+        let step = brief.trail.iter().find(|step| step.tool.is_some()).unwrap();
+        match failure {
+            Some(failure) => {
+                eprintln!(
+                    "PostToolUseFailure arrived: is_interrupt {}",
+                    failure["is_interrupt"]
+                );
+                assert_eq!(failure["is_interrupt"], true, "{failure}");
+                assert_eq!(step.outcome, Some(StepOutcome::Stopped));
+            }
+            None => {
+                eprintln!("no PostToolUseFailure arrived");
+                assert_eq!(step.outcome, None);
+            }
+        }
     }
 }

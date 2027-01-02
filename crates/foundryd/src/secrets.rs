@@ -453,13 +453,17 @@ pub fn github_default(secrets: &dyn Secrets) -> Option<String> {
 /// Only the span from the value's first character to its last becomes `***`; every other line
 /// and character of `text` stays as it was, and [`redact`] then reads the lines as they came.
 pub fn hide_known(text: &str, secrets: &dyn Secrets) -> String {
-    match secrets.hider() {
-        Ok(hider) => hider.hide(text),
-        Err(error) => {
+    let hider = secrets
+        .hider()
+        .inspect_err(|error| {
             tracing::warn!(%error, "text hidden: the secret store could not be read");
-            HIDDEN_UNREADABLE.to_owned()
-        }
-    }
+        })
+        .ok();
+    hide_with(hider.as_deref(), text)
+}
+
+pub fn hide_with(hider: Option<&Hider>, text: &str) -> String {
+    hider.map_or_else(|| HIDDEN_UNREADABLE.to_owned(), |hider| hider.hide(text))
 }
 
 pub fn hiding(secrets: Arc<dyn Secrets>) -> Arc<dyn Fn(&str) -> String + Send + Sync> {

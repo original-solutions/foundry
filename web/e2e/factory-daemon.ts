@@ -50,8 +50,10 @@ export interface ReviewStep {
   state: string;
 }
 
+export type AgentStep = string | Record<string, unknown>;
+
 export interface Played {
-  agent: (turn: Turn, git: GitHere) => Promise<string | null>;
+  agent: (turn: Turn, git: GitHere) => Promise<string | AgentStep[] | null>;
   review: (step: ReviewStep, git: GitHere) => Promise<Reviewed>;
 }
 
@@ -170,7 +172,8 @@ const play = (list) => new Promise((resolve) => {
     const { code, prompt } = await play(steps);
     if (prompt === null) process.exit(code ?? 1);
     const message = await ask("/agent", { session: folder, cwd: process.cwd(), branch, tools, settings, turn, prompt });
-    steps = message === null ? ["wait_input"] : [{ print: message }, { stop: { last_assistant_message: message } }, "wait_prompt"];
+    const ending = Array.isArray(message) ? message : [{ print: message }, { stop: { last_assistant_message: message } }];
+    steps = message === null ? ["wait_input"] : [...ending, "wait_prompt"];
   }
 })();
 `;

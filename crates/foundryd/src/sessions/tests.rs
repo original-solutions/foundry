@@ -1976,11 +1976,8 @@ impl Secrets for GatedStore {
     }
 }
 
-/// A hook is noted from what the daemon holds in memory: every live session's token and what it
-/// was given. It never waits on the secret store, which a hook would otherwise read on every
-/// call.
 #[tokio::test]
-async fn a_hook_is_noted_and_applied_while_the_secret_store_is_stalled() {
+async fn a_hook_waits_for_a_stalled_secret_store_off_the_runtime_and_holds_up_no_other_session() {
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let gate = Arc::new(GatedStore {
         inner: Mutex::new(None),
@@ -1994,23 +1991,110 @@ async fn a_hook_is_noted_and_applied_while_the_secret_store_is_stalled() {
         Some(gate.clone()),
     )
     .await;
-    let id = f.start().await;
-    f.until_state(id, SessionState::Idle).await;
+    let waiting = f.start().await;
+    let other = f.start().await;
+    for id in [waiting, other] {
+        f.until_state(id, SessionState::Idle).await;
+    }
+    let steps = |id| -> Vec<String> {
+        let trail = f.sessions.trail(id).unwrap();
+        trail.into_iter().map(|step| step.text).collect()
+    };
+    const ASKED: &str = r#"{"hook_event_name":"UserPromptSubmit","prompt":"keep me"}"#;
+    const RAN: &str = r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"one","tool_input":{"command":"cargo test"}}"#;
 
     gate.closed.store(true, std::sync::atomic::Ordering::SeqCst);
-    let body = r#"{"hook_event_name":"UserPromptSubmit","prompt":"keep me"}"#;
-    let answered = tokio::time::timeout(Duration::from_secs(10), loopback_hook(&f, id, body)).await;
-    let noted = f.sessions.briefs()[&id].title.clone();
-    // Let any read that did wait go, so nothing is left blocked.
+    let meanwhile = async {
+        until("the hook to wait on the secret store", || {
+            gate.release.try_lock().is_err()
+        })
+        .await;
+        gate.closed
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+
+        let carried_on = loopback_hook(&f, other, ASKED);
+        let carried_on = tokio::time::timeout(Duration::from_secs(10), carried_on).await;
+        let held = (steps(waiting), f.state(waiting));
+        let _ = release_tx.send(());
+
+        assert_eq!(
+            carried_on.expect("another session's hook waited"),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(steps(other), ["keep me"]);
+        assert_eq!(f.state(other), Some(SessionState::Working));
+        assert_eq!(held, (Vec::new(), Some(SessionState::Idle)));
+    };
+    let (asked, ran, ()) = tokio::join!(
+        loopback_hook(&f, waiting, ASKED),
+        loopback_hook(&f, waiting, RAN),
+        meanwhile
+    );
+
+    assert_eq!([asked, ran], [StatusCode::NO_CONTENT; 2]);
+    assert_eq!(steps(waiting), ["keep me", "$ cargo test"]);
+    assert_eq!(f.state(waiting), Some(SessionState::Working));
+}
+
+#[tokio::test]
+async fn a_seats_read_is_answered_while_the_secret_store_is_stalled() {
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let gate = Arc::new(GatedStore {
+        inner: Mutex::new(None),
+        closed: std::sync::atomic::AtomicBool::new(false),
+        release: Mutex::new(release_rx),
+    });
+    let script = "- hook: {event: SessionStart}\n- wait_input\n";
+    let f = Fixture::build_gated(script, "fs", true, Some(gate.clone())).await;
+    let id = f.start().await;
+    f.until_state(id, SessionState::Idle).await;
+    {
+        let mut factory = lock(&f.sessions.inner.factory);
+        let owner = factory::MarkOwner::Director;
+        factory
+            .marks
+            .insert(id, factory::Mark { owner, kind: None });
+        let seat = factory::Seat::new(f.worktree.path().to_owned());
+        factory.seats.insert(id, seat);
+    }
+    let file = f.worktree.path().canonicalize().unwrap().join("notes.txt");
+    std::fs::write(&file, "notes").unwrap();
+    let read = serde_json::json!({
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Read",
+        "tool_use_id": "one",
+        "tool_input": {"file_path": file},
+        "cwd": f.worktree.path(),
+    });
+    let bearer = format!("Bearer {}", f.token(id));
+    let headers =
+        HeaderMap::from_iter([(axum::http::header::AUTHORIZATION, bearer.parse().unwrap())]);
+
+    gate.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let answer = hooks::hook(
+        State(f.sessions.inner.clone()),
+        ConnectInfo("127.0.0.1:40000".parse::<SocketAddr>().unwrap()),
+        UrlPath(id.to_string()),
+        headers,
+        Bytes::from(read.to_string()),
+    );
+    let answer = tokio::time::timeout(Duration::from_secs(20), answer).await;
+    let before = f.sessions.trail(id).unwrap().len();
     gate.closed
         .store(false, std::sync::atomic::Ordering::SeqCst);
     let _ = release_tx.send(());
-    assert_eq!(
-        answered.expect("the hook waited on the secret store"),
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(noted.as_deref(), Some("keep me"));
-    f.until_state(id, SessionState::Working).await;
+
+    let answer = answer.expect("the answer waited on the secret store");
+    assert_eq!(answer.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+    let body = String::from_utf8(body.unwrap().to_vec()).unwrap();
+    assert!(body.contains(r#""permissionDecision":"allow""#), "{body}");
+    assert_eq!(f.sessions.seat_reads_refused(id), 0);
+    assert_eq!(before, 0);
+    until("the read to be a step", || {
+        f.sessions.trail(id).unwrap().len() == 1
+    })
+    .await;
 }
 
 mod codex_hooks;
@@ -2265,6 +2349,7 @@ mod limit;
 mod antigravity_sessions;
 
 mod grok_sessions;
+mod readable_steps;
 
 mod grok {
     use foundry_proto::factory::Provider;

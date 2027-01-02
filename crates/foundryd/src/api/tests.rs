@@ -106,6 +106,7 @@ struct Daemon {
     secrets: Arc<Kept<Flaky>>,
     /// Makes the store fail its next changes.
     failing: Arc<std::sync::atomic::AtomicBool>,
+    unreadable: Arc<std::sync::atomic::AtomicBool>,
     reader: Arc<crate::gateway::Reader>,
     addr: SocketAddr,
     placements: Arc<crate::placement::Queue>,
@@ -118,11 +119,20 @@ struct Daemon {
 struct Flaky {
     inner: MemorySecrets,
     fail: Arc<std::sync::atomic::AtomicBool>,
+    unread: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Flaky {
     fn failed(&self) -> Result<(), crate::secrets::SecretsError> {
-        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+        Self::refused(&self.fail)
+    }
+
+    fn read(&self) -> Result<&MemorySecrets, crate::secrets::SecretsError> {
+        Self::refused(&self.unread).map(|()| &self.inner)
+    }
+
+    fn refused(when: &std::sync::atomic::AtomicBool) -> Result<(), crate::secrets::SecretsError> {
+        if when.load(std::sync::atomic::Ordering::SeqCst) {
             Err(crate::secrets::SecretsError::Unreadable {
                 path: PathBuf::from("/secrets"),
             })
@@ -134,7 +144,7 @@ impl Flaky {
 
 impl Secrets for Flaky {
     fn get(&self, name: &str) -> Result<Option<String>, crate::secrets::SecretsError> {
-        self.inner.get(name)
+        self.read()?.get(name)
     }
 
     fn set(&self, name: &str, value: &str) -> Result<(), crate::secrets::SecretsError> {
@@ -157,13 +167,13 @@ impl Secrets for Flaky {
     }
 
     fn names(&self) -> Result<Vec<String>, crate::secrets::SecretsError> {
-        self.inner.names()
+        self.read()?.names()
     }
 
     fn entries(
         &self,
     ) -> Result<std::collections::BTreeMap<String, String>, crate::secrets::SecretsError> {
-        self.inner.entries()
+        self.read()?.entries()
     }
 }
 
@@ -261,6 +271,7 @@ impl Daemon {
         let key = format!("gw-key-{}", uuid::Uuid::new_v4());
         let flaky = Flaky::default();
         let failing = flaky.fail.clone();
+        let unreadable = flaky.unread.clone();
         let secrets = Arc::new(Kept::new(flaky));
         if !keyless {
             secrets.set(GATEWAY, &key).unwrap();
@@ -330,6 +341,7 @@ impl Daemon {
             dials,
             secrets,
             failing,
+            unreadable,
             reader: node.gateway,
             addr,
             placements: node.api.placements.clone(),
@@ -6927,6 +6939,8 @@ mod notify_webhook {
 }
 
 mod machine_storage;
+
+mod readable_steps;
 
 mod grok;
 

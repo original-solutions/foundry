@@ -779,6 +779,121 @@ mod hooks {
     }
 
     #[tokio::test]
+    async fn a_failed_turn_that_lists_a_running_subagent_reads_failed() {
+        let grok = Grok::new(PROMPTED).await;
+        let (_, id, conversation) = grok.at_work(AccountStatus::Ready).await;
+        let failed = with(
+            failure(&conversation, "p2", "server_error"),
+            json!({"backgroundTasks": [{"type": "subagent", "status": "running"}]}),
+        );
+        for payload in [prompted(&conversation, "p2"), failed] {
+            assert_eq!(grok.send(id, &payload).await, 204);
+        }
+        assert_eq!(grok.f.state(id), Some(SessionState::Idle));
+        let trail = grok.f.sessions.trail(id).unwrap();
+        let end = serde_json::to_value(trail.last().unwrap()).unwrap();
+        assert_eq!(end["kind"], "done");
+        assert_eq!(end["outcome"], "failed");
+    }
+
+    #[tokio::test]
+    async fn a_failure_while_a_subagent_waits_marks_its_step_and_leaves_a_stuck_session_stuck() {
+        let grok = Grok::new(PROMPTED).await;
+        let (_, id, conversation) = grok.at_work(AccountStatus::Ready).await;
+        let call = json!({
+            "tool_name": "run_terminal_command",
+            "tool_use_id": "one",
+            "tool_input": {"command": "cargo test"},
+        });
+        let question = json!({
+            "session_id": "conv-child",
+            "subagentType": "explore",
+            "tool_name": "ask_user_question",
+        });
+        for payload in [
+            prompted(&conversation, "p2"),
+            event("PreToolUse", &conversation, call.clone()),
+            with(event("PreToolUse", &conversation, json!({})), question),
+        ] {
+            assert_eq!(grok.send(id, &payload).await, 204);
+        }
+        grok.f.until_state(id, SessionState::WaitingForYou).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let inner = &grok.f.sessions.inner;
+        let live = inner.live(id).unwrap();
+        let works = Event::Journal {
+            state: SessionState::Working,
+            new_lines: true,
+        };
+        for silence in [works, Event::Stalled] {
+            inner.event(&live, silence).await.unwrap();
+        }
+        let before = grok.f.record(id).unwrap();
+        assert_eq!(before.body.state, SessionState::Stuck);
+
+        let failure = with(call, json!({"error": "Exit code 1"}));
+        let failure = event("PostToolUseFailure", &conversation, failure);
+        assert_eq!(grok.send(id, &failure).await, 204);
+
+        let trail = grok.f.sessions.trail(id).unwrap();
+        let step = trail.iter().find(|step| step.text == "$ cargo test");
+        assert_eq!(step.unwrap().code, Some(1));
+        assert_eq!(grok.f.record(id).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn a_failed_command_marks_its_step_and_a_late_one_leaves_the_session_idle() {
+        let grok = Grok::new(PROMPTED).await;
+        let (_, id, conversation) = grok.at_work(AccountStatus::Ready).await;
+        let call = |name: &str, call: &str, more: Value| {
+            let tool = json!({
+                "tool_name": "run_terminal_command",
+                "tool_use_id": call,
+                "tool_input": {"command": format!("run {call}")},
+            });
+            event(name, &conversation, with(tool, more))
+        };
+        let failed = |id: &str| {
+            let error = json!({"error": format!("Exit code 3\n{id} broke")});
+            call("PostToolUseFailure", id, error)
+        };
+        let step = |name: &str| {
+            let trail = grok.f.sessions.trail(id).unwrap();
+            let text = format!("$ run {name}");
+            let step = trail.into_iter().find(|step| step.text == text).unwrap();
+            serde_json::to_value(step).unwrap()
+        };
+        let approval = event(
+            "Notification",
+            &conversation,
+            json!({"notification_type": "permission_prompt", "message": "Allow it?"}),
+        );
+        for payload in [
+            prompted(&conversation, "p2"),
+            call("PreToolUse", "early", json!({})),
+            call("PreToolUse", "late", json!({})),
+            approval,
+        ] {
+            assert_eq!(grok.send(id, &payload).await, 204);
+        }
+        grok.f.until_state(id, SessionState::WaitingForYou).await;
+
+        assert_eq!(grok.send(id, &failed("early")).await, 204);
+        assert_eq!(step("early")["outcome"], "failed");
+        assert_eq!(step("early")["code"], 3);
+        assert_eq!(step("early")["error"], "Exit code 3\nearly broke");
+        assert_eq!(step("late").get("outcome"), None);
+        assert_eq!(grok.f.state(id), Some(SessionState::Working));
+
+        assert_eq!(grok.send(id, &stop(&conversation, "p2")).await, 204);
+        grok.f.until_state(id, SessionState::Idle).await;
+        let before = grok.f.record(id).unwrap();
+        assert_eq!(grok.send(id, &failed("late")).await, 204);
+        assert_eq!(step("late")["outcome"], "failed");
+        assert_eq!(grok.f.record(id).unwrap(), before);
+    }
+
+    #[tokio::test]
     async fn a_later_event_gives_the_transcript_the_first_one_lacked() {
         let grok = Grok::new(PROMPTED).await;
         let (_, id, conversation) = grok.at_work(AccountStatus::Ready).await;

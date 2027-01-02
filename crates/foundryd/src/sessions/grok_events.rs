@@ -2,11 +2,14 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value};
 
+use super::brief::{is_a_failure, is_an_interrupt};
 use super::state::{Hook, IDLE_KIND, INTERRUPT};
 
 const QUESTIONS: [&str; 2] = ["ask_user_question", "AskQuestion"];
 
 const ASKED: &str = "Grok asks a question";
+
+const FAILURE: &str = "PostToolUseFailure";
 
 const UNKNOWN: &str = "unknown";
 
@@ -41,6 +44,39 @@ pub struct GrokEvents {
 }
 
 impl GrokEvents {
+    pub fn taken(&mut self, payload: Value) -> Option<(Hook, Value)> {
+        let of_a_subagent = payload
+            .get("subagentType")
+            .is_some_and(|kind| !kind.is_null());
+        if of_a_subagent || asks(&payload) {
+            return self.translate(payload);
+        }
+        let mut for_the_trail = Map::new();
+        copy_text(&mut for_the_trail, &payload, "tool_use_id");
+        let failed = is_a_failure(&payload);
+        if failed {
+            for_the_trail.insert("event".into(), FAILURE.into());
+            copy_text(&mut for_the_trail, &payload, "error");
+            if is_an_interrupt(&payload) {
+                for_the_trail.insert("is_interrupt".into(), true.into());
+            }
+        }
+        let only_marks = failed && (self.turn == Turn::Ended || is_an_interrupt(&payload));
+        let given = if only_marks {
+            None
+        } else {
+            self.translate(payload)
+        };
+        match given {
+            Some((hook @ (Hook::PreToolUse | Hook::PostToolUse), Value::Object(mut given))) => {
+                given.extend(for_the_trail);
+                Some((hook, given.into()))
+            }
+            None if failed => Some((Hook::Other, for_the_trail.into())),
+            given => given,
+        }
+    }
+
     pub fn translate(&mut self, payload: Value) -> Option<(Hook, Value)> {
         let event = event_of(&payload)?;
         if payload
@@ -950,6 +986,101 @@ mod tests {
             assert_eq!(at_rest_after(hook, &given), Some(false));
             let (hook, given) = alone(stop("p1")).unwrap();
             assert_eq!(at_rest_after(hook, &given), Some(true));
+        }
+    }
+
+    mod readable_steps {
+        use super::*;
+
+        fn fails(tool: &str, fields: Value) -> Value {
+            with(
+                event(
+                    "PostToolUseFailure",
+                    "post_tool_use_failure",
+                    tool_fields(tool),
+                ),
+                fields,
+            )
+        }
+
+        fn running() -> GrokEvents {
+            let mut events = GrokEvents::default();
+            events.taken(prompt("p1")).unwrap();
+            let (_, step) = events.taken(run_command()).unwrap();
+            assert_eq!(step["tool_use_id"], "call-1");
+            events
+        }
+
+        #[test]
+        fn a_failure_in_a_turn_ends_its_tool_and_keeps_its_name_id_and_error() {
+            let failure = fails("run_terminal_command", json!({"error": "Exit code 3\nno"}));
+            let (hook, given) = running().taken(failure).unwrap();
+            assert_eq!(hook, Hook::PostToolUse);
+            assert_eq!(given["hook_event_name"], "PostToolUse");
+            assert_eq!(given["event"], "PostToolUseFailure");
+            assert_eq!(given["tool_use_id"], "call-1");
+            assert_eq!(given["error"], "Exit code 3\nno");
+            assert!(is_a_failure(&given));
+        }
+
+        #[test]
+        fn a_used_tool_keeps_its_id_and_is_no_failure() {
+            let (hook, given) = running().taken(command_ran()).unwrap();
+            assert_eq!(hook, Hook::PostToolUse);
+            assert_eq!(given["tool_use_id"], "call-1");
+            assert!(!is_a_failure(&given));
+        }
+
+        #[test]
+        fn a_failure_after_the_turn_ended_or_by_an_interrupt_is_for_the_trail_only() {
+            let mut ended = running();
+            ended.taken(stop("p1")).unwrap();
+            let late = fails("run_terminal_command", json!({"error": "late"}));
+            let (hook, given) = ended.taken(late).unwrap();
+            assert_eq!(hook, Hook::Other);
+            assert!(is_a_failure(&given));
+            assert_eq!(given["tool_use_id"], "call-1");
+            assert!(ended.turn == Turn::Ended);
+
+            let mut waiting = running();
+            waiting.taken(approval()).unwrap();
+            let stopped = fails(
+                "run_terminal_command",
+                json!({"error": "stopped", "is_interrupt": true}),
+            );
+            let (hook, given) = waiting.taken(stopped).unwrap();
+            assert_eq!(hook, Hook::Other);
+            assert!(is_an_interrupt(&given));
+            assert!(waiting.waits.contains(&Asker::Main));
+        }
+
+        #[test]
+        fn a_failure_while_a_subagent_waits_marks_its_step_and_the_wait_stays() {
+            let mut events = running();
+            let subagent = Asker::Subagent("sub".into());
+            events.waits.insert(subagent.clone());
+            let failure = fails("run_terminal_command", json!({"error": "no"}));
+            let (hook, given) = events.taken(failure).unwrap();
+            assert_eq!(hook, Hook::Other);
+            assert!(is_a_failure(&given));
+            assert!(events.waits.contains(&subagent));
+        }
+
+        #[test]
+        fn a_question_that_failed_still_ends_its_wait_and_a_subagents_failure_is_dropped() {
+            let mut events = running();
+            events.taken(question()).unwrap();
+            let refused = fails("ask_user_question", json!({"error": "no answer"}));
+            let (hook, given) = events.taken(refused).unwrap();
+            assert_eq!(hook, Hook::PostToolUse);
+            assert!(!is_a_failure(&given));
+            assert!(events.waits.is_empty());
+
+            let of_a_subagent = fails(
+                "run_terminal_command",
+                json!({"error": "no", "subagentType": "explore"}),
+            );
+            assert_eq!(events.taken(of_a_subagent), None);
         }
     }
 

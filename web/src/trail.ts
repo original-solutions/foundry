@@ -5,6 +5,8 @@ export interface Turn {
   steps: Mark[];
   start: number;
   end?: number;
+  said?: string;
+  failed?: boolean;
 }
 
 export function turns(trail: Mark[]): Turn[] {
@@ -16,7 +18,11 @@ export function turns(trail: Mark[]): Turn[] {
       all.push(open);
     }
     if (mark.kind === "prompt" && open.steps.length === 0 && open.prompt === undefined) open.prompt = mark.text;
-    else if (mark.kind === "done") open.end = mark.at;
+    else if (mark.kind === "done") {
+      open.end = mark.at;
+      open.said = mark.said;
+      open.failed = mark.outcome === "failed" || undefined;
+    }
     else open.steps.push(mark);
   }
   return all;
@@ -26,6 +32,7 @@ export type StepKind = "command" | "edit" | "read" | "search" | "web" | "agent" 
 
 const toolKinds = new Map<string, StepKind>([
   ["Bash", "command"],
+  ["run_terminal_command", "command"],
   ["Edit", "edit"],
   ["Write", "edit"],
   ["MultiEdit", "edit"],
@@ -59,10 +66,9 @@ export function tally(steps: Mark[]): string {
   if (steps.length === 0) return "no tools";
   const counts = new Map<StepKind, number>();
   for (const step of steps) counts.set(kindOf(step), (counts.get(kindOf(step)) ?? 0) + 1);
-  return [...counts]
-    .sort((a, b) => b[1] - a[1])
-    .map(([kind, n]) => `${n} ${words[kind][n === 1 ? 0 : 1]}`)
-    .join(" · ");
+  const did = [...counts].sort((a, b) => b[1] - a[1]).map(([kind, n]) => `${n} ${words[kind][n === 1 ? 0 : 1]}`);
+  const failed = steps.filter((step) => step.outcome === "failed").length;
+  return (failed > 0 ? [...did, `${failed} failed`] : did).join(" · ");
 }
 
 export function ago(at: number, now: number): string {

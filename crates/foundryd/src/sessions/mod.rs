@@ -372,6 +372,7 @@ struct Live {
     harvesting: Arc<turns::Harvesting>,
     also_hide: Vec<String>,
     hook_applied: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    hook_noted: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     begun: Option<Duration>,
     journal: Option<hooks::Following>,
     grok: Mutex<grok_events::GrokEvents>,
@@ -664,12 +665,20 @@ impl Sessions {
             .collect()
     }
 
-    /// Every step session `id` took since this daemon started, oldest first, or `None` when it
-    /// is not one of this daemon's sessions.
     pub fn trail(&self, id: SessionId) -> Option<Vec<brief::Mark>> {
         let live = lock(&self.inner.live).get(&id).cloned()?;
-        let trail = lock(&live.brief).trail.iter().cloned().collect();
-        Some(trail)
+        let trail: Vec<brief::Mark> = lock(&live.brief).trail.iter().cloned().collect();
+        let known = self.inner.live_secrets();
+        Some(
+            trail
+                .into_iter()
+                .map(|mark| mark.hidden_again(&known))
+                .collect(),
+        )
+    }
+
+    pub fn secrets(&self) -> Option<Arc<dyn Secrets>> {
+        self.inner.secrets.get().cloned()
     }
 
     pub async fn close_terminal(&self, terminal: TerminalId) -> Result<(), TerminalError> {
@@ -898,6 +907,7 @@ impl Inner {
             harvesting: Arc::default(),
             also_hide: Vec::new(),
             hook_applied: Mutex::default(),
+            hook_noted: Mutex::default(),
             begun: Some(self.clock_now()),
             journal: agent.journal(),
             grok: Mutex::default(),
@@ -2335,6 +2345,7 @@ impl Inner {
             harvesting: Arc::default(),
             also_hide,
             hook_applied: Mutex::default(),
+            hook_noted: Mutex::default(),
             begun: None,
             journal,
             grok: Mutex::default(),

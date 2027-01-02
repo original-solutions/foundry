@@ -25,11 +25,12 @@ const AMBIENT_KINDS: [&str; 2] = ["dream", "auto-mode scan"];
 /// The statuses of a task in `background_tasks` that is at work.
 const AT_WORK: [&str; 2] = ["running", "pending"];
 
-const EVENT_NAMES: [(Hook, &str); 10] = [
+const EVENT_NAMES: [(Hook, &str); 11] = [
     (Hook::SessionStart, "SessionStart"),
     (Hook::UserPromptSubmit, "UserPromptSubmit"),
     (Hook::PreToolUse, "PreToolUse"),
     (Hook::PostToolUse, "PostToolUse"),
+    (Hook::PostToolUseFailure, "PostToolUseFailure"),
     (Hook::Notification, "Notification"),
     (Hook::Stop, "Stop"),
     (Hook::StopFailure, "StopFailure"),
@@ -53,6 +54,7 @@ pub enum Hook {
     UserPromptSubmit,
     PreToolUse,
     PostToolUse,
+    PostToolUseFailure,
     /// A notification that asks something: a permission prompt, or any other message.
     Notification,
     /// Claude Code's notice that the session has been idle for a minute: a `Notification` of
@@ -161,9 +163,11 @@ pub fn at_rest_after(hook: Hook, payload: &serde_json::Value) -> Option<bool> {
                     .any(|task| is_at_work(task) && !is_ambient(task))
             }) && list("session_crons").is_none_or(|crons| crons.is_empty()),
         ),
-        Hook::UserPromptSubmit | Hook::PreToolUse | Hook::PostToolUse | Hook::GrokQuestion => {
-            Some(false)
-        }
+        Hook::UserPromptSubmit
+        | Hook::PreToolUse
+        | Hook::PostToolUse
+        | Hook::PostToolUseFailure
+        | Hook::GrokQuestion => Some(false),
         _ => None,
     }
 }
@@ -239,7 +243,8 @@ pub fn next_state(state: SessionState, event: Event) -> SessionState {
             Hook::UserPromptSubmit
             | Hook::PreModelRequest
             | Hook::PreToolUse
-            | Hook::PostToolUse => Working,
+            | Hook::PostToolUse
+            | Hook::PostToolUseFailure => Working,
             Hook::CodexPermissionRequest | Hook::GrokQuestion => WaitingForYou,
             // A session that is idle, or waits on a question already, is not waiting on a new
             // one: the question it waits on stays.
@@ -767,6 +772,28 @@ mod tests {
 
     mod hook_names {
         use super::*;
+
+        mod readable_steps {
+            use super::*;
+
+            #[test]
+            fn a_failed_tool_is_told_apart_by_name_and_counts_as_a_used_one() {
+                let failed = Hook::from_name("PostToolUseFailure");
+                assert_eq!(failed, Hook::PostToolUseFailure);
+                assert_eq!(failed.name(), Some("PostToolUseFailure"));
+                for state in STATES {
+                    assert_eq!(
+                        next_state(state, Event::Hook(failed)),
+                        next_state(state, Event::Hook(Hook::PostToolUse)),
+                        "{state:?}"
+                    );
+                }
+                assert_eq!(
+                    at_rest_after(failed, &serde_json::json!({})),
+                    at_rest_after(Hook::PostToolUse, &serde_json::json!({}))
+                );
+            }
+        }
 
         const NAMED: [Hook; 9] = [
             Hook::SessionStart,

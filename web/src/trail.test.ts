@@ -65,6 +65,30 @@ describe("tally", () => {
   });
 });
 
+describe("what a turn said and what failed in it", () => {
+  const failed: Mark = { ...tool("Bash", "$ npm test"), outcome: "failed", code: 1, error: "1 failing" };
+  const stopped: Mark = { ...tool("Bash", "$ sleep 600"), outcome: "stopped" };
+
+  it("counts the failed steps last, and a stopped one not at all", () => {
+    const commands = Array.from({ length: 10 }, () => tool("Bash", "$ ls"));
+    const edits = [tool("Edit", "Edit a"), tool("Edit", "Edit b"), tool("Edit", "Edit c")];
+    expect(tally([...commands, failed, { ...failed, code: undefined }, ...edits])).toBe("12 commands · 3 edits · 2 failed");
+    expect(tally([failed, stopped])).toBe("2 commands · 1 failed");
+    expect(tally([stopped])).toBe("1 command");
+  });
+
+  it("keeps what the agent said at the end of its turn, and whether its model request failed", () => {
+    const [said] = turns([mark("prompt", "go", 1), { ...mark("done", "", 5), said: "All\ndone." }]);
+    expect(said).toEqual({ prompt: "go", steps: [], start: 1, end: 5, said: "All\ndone." });
+    const [broke] = turns([mark("prompt", "go", 1), { ...mark("done", "", 5), outcome: "failed" }]);
+    expect(broke).toEqual({ prompt: "go", steps: [], start: 1, end: 5, failed: true });
+  });
+
+  it("names a command Grok ran as a command", () => {
+    expect(kindOf(tool("run_terminal_command", "$ ls"))).toBe("command");
+  });
+});
+
 describe("times", () => {
   it("says a time as how long ago, so it reads apart from a duration beside it", () => {
     expect(agoText(10_000, 10_500)).toBe("now");

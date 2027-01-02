@@ -1666,22 +1666,6 @@ async fn follow(stream: UnixStream) -> Followed {
     }
 }
 
-/// Where [`plain_tail`] is in an escape sequence.
-#[derive(Clone, Copy)]
-enum Escape {
-    /// In text.
-    None,
-    /// After `ESC`.
-    Esc,
-    /// After `ESC` and one or more intermediate bytes, until a final byte.
-    EscIntermediate,
-    /// In a control sequence (`ESC [` or C1 CSI), until a final byte.
-    Csi,
-    /// In a string (OSC, DCS, SOS, PM or APC), until BEL, ST or a newline. `ESC` in a string
-    /// starts a sequence, and `ESC \`, ST, is one.
-    Str,
-}
-
 /// The terminal output `bytes` as plain text, then its last `max_bytes` bytes cut forward to a
 /// character boundary. Bytes that are not UTF-8 become U+FFFD. Escape sequences, NUL and every
 /// other control character but tab and newline are removed, carriage returns among them. Nothing
@@ -1691,31 +1675,7 @@ enum Escape {
 /// A string sequence, such as a window title, also ends at a newline, so one left unterminated
 /// cannot hide the output after it.
 fn plain_tail(bytes: &[u8], max_bytes: usize) -> String {
-    let text = String::from_utf8_lossy(bytes);
-    let mut out = String::with_capacity(text.len());
-    let mut state = Escape::None;
-    for c in text.chars() {
-        // A byte that cannot continue the sequence it is in ends that sequence and is read
-        // again as text.
-        state = match (state, c) {
-            (Escape::Esc, '[') => Escape::Csi,
-            (Escape::Esc, ']' | 'P' | 'X' | '^' | '_') => Escape::Str,
-            (Escape::Esc | Escape::EscIntermediate, ' '..='/') => Escape::EscIntermediate,
-            (Escape::Esc | Escape::EscIntermediate, '0'..='~') => Escape::None,
-            (Escape::Csi, ' '..='?') => Escape::Csi,
-            (Escape::Csi, '@'..='~') => Escape::None,
-            (Escape::Str, '\u{7}' | '\u{9c}') => Escape::None,
-            (Escape::Str, c) if c != '\n' && c != '\u{1b}' => Escape::Str,
-            (_, '\u{1b}') => Escape::Esc,
-            (_, '\u{9b}') => Escape::Csi,
-            (_, '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}') => Escape::Str,
-            (_, c) if c.is_control() && c != '\t' && c != '\n' => Escape::None,
-            (_, c) => {
-                out.push(c);
-                Escape::None
-            }
-        };
-    }
+    let out = crate::tail::plain(&String::from_utf8_lossy(bytes));
     crate::tail::tail_bytes(&out, max_bytes).to_owned()
 }
 

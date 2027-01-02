@@ -10,6 +10,7 @@ import { StateGlyph } from "./StateGlyph";
 import { StepsFiles, type Lens } from "./StepsFiles";
 import { readStored, store } from "./storage";
 import { pathOf } from "./touched";
+import { TRAIL_LONGEST } from "./generated/limits";
 import { agoText, kindOf, tally, took, turns, type StepKind, type Turn } from "./trail";
 import { STEPS_EVERY, trailQuery } from "./trailRead";
 import { createListeners } from "./listeners";
@@ -103,14 +104,6 @@ function Trail({ session, lens, onFile }: { session: Extract<StepsOf, { kind: "s
     retry: false,
   });
   useRereadTrailsOnChange(`${session.id}=${session.glyph}`);
-  const now = useNow();
-  const scroller = useRef<HTMLDivElement>(null);
-  const pinned = useRef(true);
-  const count = data?.length ?? 0;
-  useLayoutEffect(() => {
-    const el = scroller.current;
-    if (el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [count, session.id]);
 
   if (error) {
     const status = error instanceof ApiError ? error.status : undefined;
@@ -119,8 +112,27 @@ function Trail({ session, lens, onFile }: { session: Extract<StepsOf, { kind: "s
     return <Note>{error.message}</Note>;
   }
   if (isPending) return <Note>Reading steps…</Note>;
-  if (lens === "files" && data.length > 0) return <StepsFiles trail={data} workspace={session.workspace} glyph={session.glyph} onFile={onFile} />;
-  const all = turns(data);
+  return (
+    <>
+      {data.length >= TRAIL_LONGEST && <p className="shrink-0 border-b border-neutral-800 px-3 py-1.5 text-xs text-neutral-500">Only the newest {TRAIL_LONGEST} steps are kept.</p>}
+      {lens === "files" && data.length > 0 ? (
+        <StepsFiles trail={data} workspace={session.workspace} glyph={session.glyph} onFile={onFile} />
+      ) : (
+        <Turns trail={data} session={session} onFile={onFile} />
+      )}
+    </>
+  );
+}
+
+function Turns({ trail, session, onFile }: { trail: Mark[]; session: Extract<StepsOf, { kind: "session" }>; onFile?: (path: string) => void }) {
+  const now = useNow();
+  const scroller = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+  }, [trail, session.id]);
+  const all = turns(trail);
   if (all.length === 0) return <Note>No steps yet. Each prompt you send, tool it runs and question it asks shows here as it happens.</Note>;
   return (
     <div
@@ -170,7 +182,7 @@ function TurnCard({ turn, newest, session, now, onFile }: { turn: Turn; newest: 
           {turn.steps.length > 0 && (
             <ol aria-label="Steps of this turn" className="ml-1.5 border-l border-neutral-800 pl-3">
               {turn.steps.map((step, i) => (
-                <StepRow key={i} step={step} now={now} onFile={onFile} />
+                <StepRow key={i} step={step} now={now} onFile={onFile} withError />
               ))}
             </ol>
           )}
@@ -181,40 +193,98 @@ function TurnCard({ turn, newest, session, now, onFile }: { turn: Turn; newest: 
   );
 }
 
-export function StepRow({ step, now, onFile }: { step: Mark; now: number; onFile?: (path: string) => void }) {
+export function StepRow({ step, now, onFile, withError = false }: { step: Mark; now: number; onFile?: (path: string) => void; withError?: boolean }) {
   const kind = kindOf(step);
   const look = chip[kind];
   const text = kind === "command" ? step.text.slice(2) : step.text;
   const path = kind === "edit" && onFile ? pathOf(step) : undefined;
+  const failed = step.outcome === "failed";
+  const outcome = failed ? (step.code === undefined ? "Failed" : `Exit ${step.code}`) : step.outcome === "stopped" ? "Stopped" : undefined;
   return (
-    <li className="relative flex items-start gap-2 py-0.5">
-      <span aria-hidden="true" className={`mt-px grid size-4 shrink-0 place-items-center rounded font-mono text-[10px] leading-none font-semibold ${look.tone}`}>
-        {look.mark}
-      </span>
-      {path !== undefined ? (
-        <button
-          type="button"
-          aria-label={`${text}: open its diff`}
-          onClick={() => onFile!(path)}
-          className="min-w-0 flex-1 rounded-sm text-left font-mono text-[11px] leading-5 break-words text-neutral-300 underline decoration-neutral-700 underline-offset-2 hover:text-neutral-100 hover:decoration-amber-300"
-        >
-          {text}
-        </button>
-      ) : (
-        <span className={`min-w-0 flex-1 text-xs leading-5 break-words ${kind === "ask" ? "text-amber-300" : "font-mono text-[11px] text-neutral-300"}`}>{text}</span>
-      )}
-      <span className="shrink-0 text-[11px] leading-5 text-neutral-600">{agoText(step.at, now)}</span>
+    <li className="relative py-0.5">
+      <div className="flex items-start gap-2">
+        <span aria-hidden="true" className={`mt-px grid size-4 shrink-0 place-items-center rounded font-mono text-[10px] leading-none font-semibold ${failed ? "bg-red-400/15 text-red-300" : look.tone}`}>
+          {look.mark}
+        </span>
+        {path !== undefined ? (
+          <button
+            type="button"
+            aria-label={`${text}: open its diff`}
+            onClick={() => onFile!(path)}
+            className={`min-w-0 flex-1 rounded-sm text-left font-mono text-[11px] leading-5 break-words underline underline-offset-2 hover:decoration-amber-300 ${failed ? "text-red-300 decoration-red-300/50 hover:text-red-200" : "text-neutral-300 decoration-neutral-700 hover:text-neutral-100"}`}
+          >
+            {text}
+          </button>
+        ) : (
+          <span className={`min-w-0 flex-1 text-xs leading-5 break-words ${kind === "ask" ? "text-amber-300" : `font-mono text-[11px] ${failed ? "text-red-300" : "text-neutral-300"}`}`}>{text}</span>
+        )}
+        {outcome !== undefined && <span className={`shrink-0 text-[11px] leading-5 ${failed ? "text-red-300" : "text-neutral-300"}`}>{outcome}</span>}
+        <span className="shrink-0 text-[11px] leading-5 text-neutral-600">{agoText(step.at, now)}</span>
+      </div>
+      {withError && step.error !== undefined && <ErrorEnd text={step.error} />}
     </li>
+  );
+}
+
+function ErrorEnd({ text }: { text: string }) {
+  const box = useRef<HTMLPreElement>(null);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [text]);
+  return (
+    <pre ref={box} role="group" aria-label="The end of the error" tabIndex={0} className="mt-0.5 ml-6 max-h-24 overflow-y-auto rounded-sm font-mono text-[11px] leading-4 break-words whitespace-pre-wrap text-red-300">
+      {text}
+    </pre>
+  );
+}
+
+function Said({ text }: { text: string }) {
+  const box = useRef<HTMLParagraphElement>(null);
+  const [whole, setWhole] = useState(false);
+  const [cut, setCut] = useState(false);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el || whole) return;
+    const measure = () => setCut(el.scrollHeight > el.clientHeight);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const seen = new ResizeObserver(measure);
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, [text, whole]);
+  const showAll = () => {
+    setWhole(true);
+    box.current?.focus({ preventScroll: true });
+  };
+  return (
+    <div className="mt-1.5">
+      <p ref={box} tabIndex={-1} className={`text-xs leading-5 break-words whitespace-pre-wrap text-neutral-300 ${whole ? "" : "line-clamp-12"}`}>
+        {text}
+      </p>
+      {cut && !whole && (
+        <button type="button" onClick={showAll} className="mt-0.5 rounded-sm text-xs text-sky-300 hover:text-sky-200">
+          Show all
+        </button>
+      )}
+    </div>
   );
 }
 
 function End({ turn, running, newest, session }: { turn: Turn; running: boolean; newest: boolean; session: Extract<StepsOf, { kind: "session" }> }) {
   if (turn.end !== undefined) {
     return (
-      <p className="mt-1.5 flex items-center gap-1.5 text-xs text-emerald-300">
-        <StateGlyph glyph="done" still />
-        Finished in {took(turn.end - turn.start)}
-      </p>
+      <>
+        {turn.said !== undefined && <Said text={turn.said} />}
+        {turn.failed ? (
+          <p className="mt-1.5 text-xs text-red-300">The model request failed</p>
+        ) : (
+          <p className="mt-1.5 flex items-center gap-1.5 text-xs text-emerald-300">
+            <StateGlyph glyph="done" still />
+            Finished in {took(turn.end - turn.start)}
+          </p>
+        )}
+      </>
     );
   }
   if (running) {

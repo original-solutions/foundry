@@ -174,7 +174,8 @@ impl Served {
             data.path(),
             terminals.clone(),
         ));
-        let sessions = Arc::new(Sessions::new(
+        let secrets = Arc::new(FileSecrets::new(data.path().join("secrets.json")));
+        let sessions = Sessions::new(
             me,
             store.clone(),
             terminals.clone(),
@@ -190,7 +191,9 @@ impl Served {
                 gateway_url: Some("http://127.0.0.1:9/gateway".into()),
                 sandbox: None,
             },
-        ));
+        )
+        .with_secrets(secrets.clone());
+        let sessions = Arc::new(sessions);
         let sign_ins = SignIns::new(
             me,
             &data.path().join("home"),
@@ -210,7 +213,6 @@ impl Served {
                 },
             },
         );
-        let secrets = Arc::new(FileSecrets::new(data.path().join("secrets.json")));
         let keys = api::accounts::provider_keys(
             me,
             &data.path().join("home"),

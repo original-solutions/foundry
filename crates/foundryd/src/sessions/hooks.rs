@@ -21,7 +21,7 @@ use tokio::time::Instant;
 use super::account_choice::TurnEnd;
 use super::antigravity;
 use super::antigravity_events::{Followed, Reader};
-use super::brief::{Brief, acts_on};
+use super::brief::{Brief, Known, Noted, acts_on, is_a_failure};
 use super::claude;
 use super::grok;
 use super::state::{Event, Hook, at_rest_after};
@@ -61,7 +61,7 @@ pub(super) async fn hook(
         if asks_the_seat_check(&headers) {
             return seat_checked(&inner, &live, payload, started).await;
         }
-        let translated = lock(&live.grok).translate(payload);
+        let translated = lock(&live.grok).taken(payload);
         return match translated {
             Some((hook, payload)) => answered(inner, live, hook, payload, started).await,
             None => StatusCode::NO_CONTENT.into_response(),
@@ -189,16 +189,15 @@ impl Following {
         }))
     }
 
-    fn read(&self, live: &Live, secrets: &[String]) -> Unrecorded {
+    fn read(&self, live: &Live, known: &Known) -> Unrecorded {
         let mut journal = lock(&self.0);
         match journal.reader.read() {
             Ok(followed) => {
                 journal.take(live.id, &followed);
-                let secrets: Vec<&str> = secrets.iter().map(String::as_str).collect();
                 let at = crate::wall::system_ms();
                 let mut brief = lock(&live.brief);
                 for event in &followed.events {
-                    note_for(&mut brief, live.provider, event, &secrets, at);
+                    note_for(&mut brief, live.provider, event, known, at);
                 }
             }
             Err(error) => journal.failed(live.id, &error),
@@ -279,11 +278,11 @@ impl Inner {
         if !self.is_live(live) {
             return Ok(());
         }
-        let (of, secrets) = (live.clone(), self.live_secrets());
+        let (of, tokens) = (live.clone(), self.live_secrets());
+        let store = self.secrets.get().cloned();
         let read = move || {
-            of.journal
-                .as_ref()
-                .map(|journal| journal.read(&of, &secrets))
+            let known = Known::read(tokens, store.as_deref());
+            of.journal.as_ref().map(|journal| journal.read(&of, &known))
         };
         let Some(unrecorded) = super::blocking(read).await? else {
             return Ok(());
@@ -463,14 +462,13 @@ pub(super) async fn answered(
         .then(|| codex_failed_turn(&payload, live.on_a_plan))
         .flatten();
     let turn_failed = failed.is_some();
-    let payload = failed.unwrap_or(payload);
+    let payload = Arc::new(failed.unwrap_or(payload));
+    let arrived = crate::wall::system_ms();
     let (applied_now, applied_before) = tokio::sync::oneshot::channel::<()>();
     let before = lock(&live.hook_applied).replace(applied_before);
+    let noting = (!on_codex_for_the_factory).then(|| noted(&inner, &live, &payload, arrived));
     let answer_by = started + SEAT_ANSWER_WITHIN;
     let decided = decided(&inner, &live, hook, &payload, answer_by).await;
-    if !on_codex_for_the_factory {
-        note(&inner, &live, &payload);
-    }
     let (applied_inner, applied_live) = (inner.clone(), live.clone());
     let applied = tokio::spawn(async move {
         let (inner, live) = (applied_inner, applied_live);
@@ -499,9 +497,18 @@ pub(super) async fn answered(
         } else {
             hook
         };
-        if on_codex_for_the_factory && !late {
-            note(&inner, &live, &payload);
+        let noted = match noting {
+            Some(noting) => noting.await.unwrap_or(Noted::Counts),
+            None if late => Noted::Counts,
+            None => note(&inner, &live, &payload, arrived).await,
+        };
+        if noted == Noted::OnlyMarks || (is_a_failure(&payload) && hook == Hook::Other) {
+            return StatusCode::NO_CONTENT;
         }
+        let hook = match hook {
+            Hook::PostToolUseFailure => Hook::PostToolUse,
+            hook => hook,
+        };
         let ending = Ending::of(hook, &payload);
         let ended = ending
             .as_ref()
@@ -2060,36 +2067,64 @@ fn asked(payload: &serde_json::Value) -> String {
     lines.join("\n")
 }
 
-/// Takes `payload` into the session's brief, with every live session's token and what it was
-/// given (its gateway key and, on a factory session, `GH_TOKEN`) hidden in what it keeps. Those
-/// are held in memory, so a hook never reads the secret store.
-fn note(inner: &Inner, live: &Live, payload: &serde_json::Value) {
-    let memory = inner.live_secrets();
-    let secrets: Vec<&str> = memory.iter().map(String::as_str).collect();
-    note_for(
-        &mut lock(&live.brief),
-        live.provider,
-        payload,
-        &secrets,
-        crate::wall::system_ms(),
-    );
+fn noted(
+    inner: &Arc<Inner>,
+    live: &Arc<Live>,
+    payload: &Arc<serde_json::Value>,
+    at: u64,
+) -> tokio::task::JoinHandle<Noted> {
+    let (noted_now, noted_before) = tokio::sync::oneshot::channel::<()>();
+    let before = lock(&live.hook_noted).replace(noted_before);
+    let (inner, live, payload) = (inner.clone(), live.clone(), payload.clone());
+    tokio::spawn(async move {
+        if let Some(before) = before {
+            let _ = before.await;
+        }
+        let noted = note(&inner, &live, &payload, at).await;
+        drop(noted_now);
+        noted
+    })
+}
+
+async fn note(
+    inner: &Arc<Inner>,
+    live: &Arc<Live>,
+    payload: &Arc<serde_json::Value>,
+    at: u64,
+) -> Noted {
+    let (of, session, payload) = (inner.clone(), live.clone(), payload.clone());
+    let noted = super::blocking(move || {
+        let known = Known::read(of.live_secrets(), of.secrets.get().map(|store| &**store));
+        note_for(
+            &mut lock(&session.brief),
+            session.provider,
+            &payload,
+            &known,
+            at,
+        )
+    });
+    noted.await.unwrap_or_else(|error| {
+        tracing::error!(session = %live.id, %error, "a hook's step was not kept");
+        Noted::Counts
+    })
 }
 
 fn note_for(
     brief: &mut Brief,
     provider: Provider,
     payload: &serde_json::Value,
-    secrets: &[&str],
+    known: &Known,
     at: u64,
-) {
+) -> Noted {
     let silent_stop = provider == Provider::Codex
         && Hook::from_codex_payload(payload) == Some(Hook::Stop)
         && payload["last_assistant_message"].is_null();
     let kept = silent_stop.then(|| brief.said.take());
-    brief.note(payload, secrets, at);
+    let noted = brief.note(provider, payload, known, at);
     if let Some(said) = kept {
         brief.said = said;
     }
+    noted
 }
 
 /// Applies `hook` until the store takes it, for [`KEEP_TRYING_FOR`]. A factory session's hook is
@@ -5388,7 +5423,13 @@ mod codex_payloads {
         let (_, mut stop) = read(include_str!("../fixtures/codex/hooks/recorded/stop.json"));
         let mut brief = Brief::default();
         let mut take = |provider, payload: &Value| {
-            note_for(&mut brief, provider, payload, &["sk-gateway"], 0);
+            note_for(
+                &mut brief,
+                provider,
+                payload,
+                &Known::of(&["sk-gateway"]),
+                0,
+            );
             (brief.said.clone(), brief.trail.len())
         };
         let kept = Some("Done with •••.".to_owned());

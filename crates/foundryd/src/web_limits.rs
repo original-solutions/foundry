@@ -29,6 +29,7 @@ use crate::secrets::service_tokens::{
 };
 use crate::secrets::{LOGIN_MAX, LOGIN_RULE, is_login};
 use crate::sessions::STUCK_AFTER;
+use crate::sessions::brief::TRAIL_LONGEST;
 use crate::sessions::claude::ARBITER_MODEL;
 use crate::sync::OFFLINE_AFTER;
 
@@ -166,6 +167,7 @@ fn build() -> String {
         ("DIRECTOR_MODEL", None, json!(ARBITER_MODEL)),
         ("DIRECTOR_MESSAGE_LIMIT", None, json!(MESSAGE_LIMIT)),
         ("DIRECTOR_MOST_ACTIONS", None, json!(MOST_ACTIONS)),
+        ("TRAIL_LONGEST", None, json!(TRAIL_LONGEST)),
         (
             "FACTORY_DEFAULTS",
             Some("FactorySettings"),

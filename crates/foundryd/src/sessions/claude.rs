@@ -30,11 +30,12 @@ use super::state::Hook;
 use super::{Credential, GIVEN, KEYCURL, SessionError};
 
 /// The events registered. Claude Code calls each with the event as JSON on stdin.
-const EVENTS: [Hook; 8] = [
+const EVENTS: [Hook; 9] = [
     Hook::SessionStart,
     Hook::UserPromptSubmit,
     Hook::PreToolUse,
     Hook::PostToolUse,
+    Hook::PostToolUseFailure,
     Hook::Notification,
     Hook::Stop,
     Hook::StopFailure,
@@ -42,7 +43,11 @@ const EVENTS: [Hook; 8] = [
 ];
 
 /// The events that take a tool matcher.
-const TOOL_EVENTS: [Hook; 2] = [Hook::PreToolUse, Hook::PostToolUse];
+const TOOL_EVENTS: [Hook; 3] = [
+    Hook::PreToolUse,
+    Hook::PostToolUse,
+    Hook::PostToolUseFailure,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ClaudeVersion(pub u32, pub u32, pub u32);
