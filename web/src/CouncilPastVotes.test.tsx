@@ -90,9 +90,9 @@ describe("the past votes", () => {
 
   it.each(WIDTHS)("are not on the page while there are none, and the page is as it was, at %i pixels", async (width) => {
     at(width);
-    const gone: Record<string, Reply> = { "GET /api/council/votes": () => json(500, { error: "The store did not answer." }) };
+    const unanswered: Record<string, Reply> = { "GET /api/council/votes": () => new Promise<Response>(() => {}) };
     const pages = [];
-    for (const routes of [gone, answers([])]) {
+    for (const routes of [unanswered, answers([])]) {
       const daemon = await show(routes);
       await vi.waitFor(() => expect(daemon.reads.map(({ url }) => url)).toContain("/api/council/votes"));
       await screen.findByText("Ready for questions");
@@ -116,6 +116,47 @@ describe("the past votes", () => {
       votes = [split];
       await act(() => vi.advanceTimersByTimeAsync(31_000));
       await past();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("are read again when a split vote follows a decided question, which stays the newest decision", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let now: CouncilMembers = { newest, voted: 2 };
+      let votes: CouncilVotes["votes"] = [unanimous];
+      await show({ "GET /api/council/members": () => json(200, now), "GET /api/council/votes": () => json(200, { votes }) });
+      expect(within(await past()).queryByText(split.question)).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      now = { newest, voted: 5 };
+      votes = [split, unanimous];
+      await act(() => vi.advanceTimersByTimeAsync(31_000));
+      expect(within(await past()).getByText(split.question)).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(WIDTHS)("say so when they cannot be read, and show once they can, at %i pixels", async (width) => {
+    at(width);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let reply = () => json(500, { error: "The store did not answer." });
+      await show({ "GET /api/council/votes": () => reply() });
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(within(await past()).getByRole("alert").textContent).toBe("Foundry could not read the past votes.");
+      reply = () => json(200, { votes: [split] });
+      await act(() => vi.advanceTimersByTimeAsync(31_000));
+      expect(within(await past()).getByText(split.question)).toBeDefined();
+      expect(within(await past()).queryByRole("alert")).toBeNull();
+      reply = () => json(500, { error: "The store did not answer." });
+      await act(async () => {
+        window.dispatchEvent(new Event("visibilitychange"));
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(within(await past()).getByText(split.question)).toBeDefined();
+      expect(within(await past()).queryByRole("alert")).toBeNull();
     } finally {
       vi.useRealTimers();
     }

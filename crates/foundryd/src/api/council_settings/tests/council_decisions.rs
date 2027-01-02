@@ -1194,6 +1194,29 @@ mod past_votes {
     }
 
     #[tokio::test]
+    async fn the_members_answer_counts_each_vote_though_the_newest_decision_stays() {
+        let served = Served::new().await;
+        let members = async || {
+            let (status, answer) = served.ask("GET /api/council/members", String::new()).await;
+            assert_eq!(status, 200, "{answer}");
+            answer
+        };
+        assert_eq!(members().await.get("voted"), None);
+        let mut decided = question(4, "Keep the field?", split());
+        decided.council.as_mut().unwrap().decided = Some(1);
+        decided.state = DirectorActionState::Done;
+        write(&served, decided);
+        let before = members().await;
+        assert_eq!(before["voted"], 2);
+        let one = vec![vote(Provider::Claude, "opus", None)];
+        write(&served, question(5, "Drop the page?", one));
+        let after = members().await;
+        assert_eq!(after["newest"], before["newest"]);
+        assert_eq!(after["newest"]["question"], "Keep the field?");
+        assert_eq!(after["voted"], 3);
+    }
+
+    #[tokio::test]
     async fn an_entry_keeps_its_members_when_the_settings_change() {
         let served = Served::new().await;
         served.hold(whole_council());

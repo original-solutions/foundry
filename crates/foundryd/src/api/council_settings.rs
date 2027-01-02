@@ -59,6 +59,9 @@ pub(crate) struct CouncilMembers {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     newest: Option<CouncilQuestion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    voted: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -127,6 +130,14 @@ fn past_votes(results: &Results) -> Vec<PastVote> {
         .collect();
     past.reverse();
     past
+}
+
+fn votes_given(results: &Results) -> Option<usize> {
+    let given = past_votes(results)
+        .iter()
+        .map(|asked| asked.votes.len())
+        .sum();
+    (given > 0).then_some(given)
 }
 
 fn past_choice(vote: &CouncilVote, choices: &[String]) -> PastChoice {
@@ -727,6 +738,7 @@ async fn members(State(held): State<Arc<Held>>) -> Result<Json<CouncilMembers>, 
         Ok(CouncilMembers {
             missing: members_lack(&settings.council.members, &settings, &view),
             newest: newest_question(&results, &settings),
+            voted: votes_given(&results),
         })
     })
     .await?;

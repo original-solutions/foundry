@@ -36,7 +36,7 @@ export type ConfigProposed = { url: string, number: number, };
 
 export type CouncilFindingState = "open" | "settled";
 
-export type CouncilMembers = { missing?: string, newest?: CouncilQuestion, };
+export type CouncilMembers = { missing?: string, newest?: CouncilQuestion, voted?: number, };
 
 export type CouncilQuestion = { question: string, choices: Array<string>, project_name?: string, issue?: IssueKey, votes: Array<CouncilVote>, decided?: number, } & ({ "state": "asked" } | { "state": "done" } | { "state": "refused", reason: string, } | { "state": "unknown", reason: string, } | { "state": "later" });
 

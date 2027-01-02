@@ -303,7 +303,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved }: { fleet: Fleet
   const [drafts, setDrafts] = useState<Record<number, Draft | undefined>>({});
   const checked = useCouncilCheck("members", state, members, BOARD_BUSY_EVERY);
   const newest = checked.data?.newest;
-  const past = (narrow: boolean) => <CouncilPastVotes signal={JSON.stringify(newest ?? null)} narrow={narrow} />;
+  const past = (narrow: boolean) => <CouncilPastVotes signal={JSON.stringify([newest, checked.data?.voted])} narrow={narrow} />;
   const list = JSON.stringify(members);
   const ready = checked.isSuccess && !checked.data.missing;
   const readiness = checked.isError ? "Foundry could not check the members." : checked.isSuccess ? (checked.data.missing ?? QUESTIONS) : "Checking the members…";
