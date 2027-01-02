@@ -889,6 +889,10 @@ pub enum Step {
         head: String,
         k: u32,
     },
+    QueueChecksRerun {
+        head: String,
+        ms: u64,
+    },
     RulingUnseen {
         k: u32,
     },
@@ -2345,6 +2349,13 @@ fn parse_gate(text: &str) -> Option<Step> {
                 k: queue_build(k)?,
             })
         }
+        ("queue-checks-rerun", Some(rest)) => {
+            let (head, ms) = rest.split_once(' ')?;
+            Some(Step::QueueChecksRerun {
+                head: commit(head)?,
+                ms: canonical(ms)?,
+            })
+        }
         ("council-saved", Some(rest)) => {
             let part: Vec<&str> = rest.splitn(6, ' ').collect();
             let [pr, kind, review, head, base, json] = part[..] else {
@@ -3058,6 +3069,7 @@ impl fmt::Display for Step {
                 words,
             } => write!(f, "queue-held {head} {k} {kind} {words}"),
             Step::QueueCleared { head, k } => write!(f, "queue-cleared {head} {k}"),
+            Step::QueueChecksRerun { head, ms } => write!(f, "queue-checks-rerun {head} {ms}"),
             Step::Unknown(text) => f.write_str(text),
         }
     }
@@ -3330,6 +3342,7 @@ mod tests {
                 Step::QueueRefused { .. } => "QueueRefused",
                 Step::QueueHeld { .. } => "QueueHeld",
                 Step::QueueCleared { .. } => "QueueCleared",
+                Step::QueueChecksRerun { .. } => "QueueChecksRerun",
                 Step::Unknown(_) => "Unknown",
             }
         }
@@ -4105,6 +4118,13 @@ mod tests {
                 };
                 let back = |why| Step::QueueSentBack { head: head(), why };
                 let steps = [
+                    (
+                        Step::QueueChecksRerun {
+                            head: head(),
+                            ms: 1_767_225_600_000,
+                        },
+                        format!("queue-checks-rerun {HEAD} 1767225600000"),
+                    ),
                     (
                         Step::QueueJoined {
                             head: head(),
@@ -7426,6 +7446,7 @@ pub(crate) mod queue_forms {
         "QueueRefused",
         "QueueHeld",
         "QueueCleared",
+        "QueueChecksRerun",
     ];
 
     pub(crate) const ACCEPTED: &[(&str, &str)] = &[
@@ -7548,6 +7569,10 @@ pub(crate) mod queue_forms {
         (
             "QueueCleared",
             "queue-cleared 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3",
+        ),
+        (
+            "QueueChecksRerun",
+            "queue-checks-rerun 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1767225600000",
         ),
     ];
 
@@ -7846,6 +7871,19 @@ pub(crate) mod queue_forms {
             "queue-cleared 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 3 4",
         ),
         ("QueueCleared", "queue-cleared main 3"),
+        (
+            "QueueChecksRerun",
+            "queue-checks-rerun 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567",
+        ),
+        (
+            "QueueChecksRerun",
+            "queue-checks-rerun 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 017",
+        ),
+        (
+            "QueueChecksRerun",
+            "queue-checks-rerun 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 1 2",
+        ),
+        ("QueueChecksRerun", "queue-checks-rerun main 1"),
     ];
 
     #[test]

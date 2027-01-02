@@ -254,3 +254,59 @@ fn a_ruleset_condition_is_a_reason_with_no_prefix_and_no_full_stop() {
         "the ruleset main does not say whether the merging login can bypass it"
     );
 }
+
+mod failed_checks {
+    use super::*;
+
+    const PENDING: CheckState = CheckState::Pending {
+        within_checks_minutes: true,
+    };
+
+    fn of(states: &[Option<CheckState>]) -> Facts {
+        let checks = states
+            .iter()
+            .zip(["lint", "test", "web"])
+            .map(|(state, name)| check(name, state.clone()))
+            .collect();
+        with(|facts| facts.checks = Some(checks))
+    }
+
+    #[test]
+    fn a_check_that_failed_says_so_once_every_required_check_has_ended() {
+        let (green, red) = (Some(CheckState::Green), Some(CheckState::Red));
+        for (states, failed) in [
+            (vec![red.clone()], true),
+            (vec![green.clone(), red.clone()], true),
+            (vec![red.clone(), red.clone()], true),
+            (vec![green], false),
+            (vec![Some(PENDING)], false),
+            (vec![red.clone(), Some(PENDING)], false),
+            (vec![Some(PENDING), red.clone()], false),
+            (vec![red.clone(), None], false),
+            (vec![None, red], false),
+        ] {
+            assert_eq!(checks_failed(&of(&states)), failed, "{states:?}");
+        }
+    }
+
+    #[test]
+    fn a_card_that_is_out_for_another_reason_first_does_not_say_a_check_failed() {
+        let red = || of(&[Some(CheckState::Red)]);
+        let changes: [fn(&mut Facts); 7] = [
+            |f| f.head = Some(OLD.into()),
+            |f| f.issue_closed = Some(true),
+            |f| f.pass = None,
+            |f| f.round_waiting = true,
+            |f| f.standing.draft = Some(true),
+            |f| f.pass.as_mut().unwrap().reviewed = false,
+            |f| f.checks.as_mut().unwrap()[0].bound = false,
+        ];
+        for (at, change) in changes.into_iter().enumerate() {
+            let mut facts = red();
+            change(&mut facts);
+            assert!(!checks_failed(&facts), "{at}");
+        }
+        assert!(!checks_failed(&with(|facts| facts.checks = None)));
+        assert!(checks_failed(&red()));
+    }
+}

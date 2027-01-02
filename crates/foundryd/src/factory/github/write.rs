@@ -1491,6 +1491,56 @@ pub fn rerun_cancelled_pull_runs<G: Gh + ?Sized>(
     repo: &str,
     sha: &str,
 ) -> Result<usize, TrackerError> {
+    let cancelled = newest_pull_runs(gh, repo, sha)?
+        .into_iter()
+        .filter(|run| run.status == "completed" && run.conclusion.as_deref() == Some("cancelled"))
+        .map(|run| run.id);
+    post_to_each(gh, repo, cancelled, "rerun")
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FailedRuns {
+    pub failed: Vec<u64>,
+    pub going: Vec<u64>,
+}
+
+const FAILED: [&str; 3] = ["failure", "timed_out", "cancelled"];
+
+pub fn failed_pull_runs<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    sha: &str,
+) -> Result<FailedRuns, TrackerError> {
+    let mut found = FailedRuns::default();
+    for run in newest_pull_runs(gh, repo, sha)? {
+        if run.status != "completed" {
+            found.going.push(run.id);
+        } else if run
+            .conclusion
+            .is_some_and(|conclusion| FAILED.contains(&conclusion.as_str()))
+        {
+            found.failed.push(run.id);
+        }
+    }
+    Ok(found)
+}
+
+pub fn rerun_failed_jobs<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    runs: &[u64],
+) -> Result<usize, TrackerError> {
+    if plain_owner_and_name(repo).is_none() {
+        return Err(invalid_argument(repo, "a repo written as owner/name"));
+    }
+    post_to_each(gh, repo, runs.iter().copied(), "rerun-failed-jobs")
+}
+
+fn newest_pull_runs<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    sha: &str,
+) -> Result<Vec<OwnRun>, TrackerError> {
     let mut newest: BTreeMap<u64, OwnRun> = BTreeMap::new();
     for run in own_pull_runs(gh, repo, sha)? {
         if newest
@@ -1500,14 +1550,20 @@ pub fn rerun_cancelled_pull_runs<G: Gh + ?Sized>(
             newest.insert(run.workflow_id, run);
         }
     }
+    Ok(newest.into_values().collect())
+}
+
+fn post_to_each<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    runs: impl Iterator<Item = u64>,
+    verb: &str,
+) -> Result<usize, TrackerError> {
     let mut rerun = 0;
     let mut refused = None;
     let mut unanswered = None;
-    for run in newest
-        .values()
-        .filter(|run| run.status == "completed" && run.conclusion.as_deref() == Some("cancelled"))
-    {
-        match post_to_run(gh, repo, run.id, "rerun") {
+    for id in runs {
+        match post_to_run(gh, repo, id, verb) {
             Ok(()) => rerun += 1,
             Err(error) if error.refused() => {
                 refused.get_or_insert(error);
@@ -5507,6 +5563,75 @@ mod pull_request_runs {
                 assert_eq!(failed_kind(&error), OtherKind::NoAnswer);
                 assert_eq!(gh.calls().len(), 3);
             }
+        }
+    }
+    mod rerun_failed_jobs {
+        use super::*;
+
+        fn found(failed: &[u64], going: &[u64]) -> FailedRuns {
+            FailedRuns {
+                failed: failed.to_vec(),
+                going: going.to_vec(),
+            }
+        }
+
+        #[test]
+        fn only_the_newest_run_of_each_workflow_counts_and_only_when_it_failed() {
+            for conclusion in ["failure", "timed_out", "cancelled"] {
+                let gh = hub(
+                    &[
+                        ended(4, CHECK, conclusion),
+                        ended(2, CHECK, "failure"),
+                        ended(3, DOCS, "success"),
+                        ended(1, DOCS, "failure"),
+                    ],
+                    [],
+                );
+                assert_eq!(gh.failed_pull_runs(REPO, SHA), Ok(found(&[4], &[])));
+                assert_eq!(gh.calls().len(), 1, "{conclusion}");
+            }
+        }
+
+        #[test]
+        fn a_run_that_has_not_completed_is_going_whatever_conclusion_it_shows() {
+            let run = Run {
+                status: "in_progress",
+                ..ended(8, CHECK, "failure")
+            };
+            let gh = hub(
+                &[run, ended(7, CHECK, "failure"), ended(5, DOCS, "failure")],
+                [],
+            );
+            assert_eq!(gh.failed_pull_runs(REPO, SHA), Ok(found(&[5], &[8])));
+        }
+
+        #[test]
+        fn a_run_of_a_fork_or_one_that_ended_any_other_way_is_neither() {
+            let gh = hub(
+                &[
+                    of_a_fork(ended(9, CHECK, "failure")),
+                    ended(8, DOCS, "skipped"),
+                ],
+                [],
+            );
+            assert_eq!(gh.failed_pull_runs(REPO, SHA), Ok(FailedRuns::default()));
+        }
+
+        #[test]
+        fn only_the_failed_jobs_of_each_run_named_are_rerun() {
+            let gh = hub(&[], [Answer::ok("{}"), Answer::ok("{}")]);
+            gh.failed_pull_runs(REPO, SHA).unwrap();
+            assert_eq!(gh.rerun_failed_jobs(REPO, &[4, 3]), Ok(2));
+            assert_eq!(posted(&gh), ["4/rerun-failed-jobs", "3/rerun-failed-jobs"]);
+        }
+
+        #[test]
+        fn a_refusal_is_returned_after_the_remaining_reruns() {
+            let gh = hub(&[], [refused("Forbidden (HTTP 403)"), Answer::ok("{}")]);
+            gh.failed_pull_runs(REPO, SHA).unwrap();
+            let error = gh.rerun_failed_jobs(REPO, &[1, 2]).unwrap_err();
+            assert!(error.to_string().contains("HTTP 403"), "{error}");
+            assert_eq!(gh.calls().len(), 3);
         }
     }
 }

@@ -1599,7 +1599,7 @@ struct RawAttempt {
     run_attempt: Option<u64>,
 }
 
-fn actions_job(repo: &str, url: &str) -> Option<(u64, u64)> {
+pub(crate) fn actions_job(repo: &str, url: &str) -> Option<(u64, u64)> {
     if !crate::git_auth::github_page(url) {
         return None;
     }

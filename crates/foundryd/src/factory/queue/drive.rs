@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use foundry_proto::factory::{MergeQueue, QueueHold, QueueLine, QueuePress, QueueRecord};
+use foundry_proto::factory::{MergeQueue, QueueHold, QueueLine, QueuePress, QueueRecord, RunQueue};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::MERGE_QUEUE_SINCE;
 use foundry_proto::settings::SharedSettings;
@@ -26,6 +26,7 @@ mod tests;
 
 mod merge;
 mod ordering;
+mod repair;
 
 pub use self::ordering::Manager;
 
@@ -282,7 +283,7 @@ impl Driver<'_, '_> {
         self.write(member, &Step::QueueLeft { head, why })
     }
 
-    fn shows(&self, member: &Member, card: foundry_proto::factory::RunQueue) {
+    fn shows(&self, member: &Member, card: RunQueue) {
         self.ctx
             .reads()
             .queue
@@ -344,6 +345,7 @@ impl Driver<'_, '_> {
         {
             return Err(fault.clone().into());
         }
+        let failed = entry::checks_failed(&facts);
         match answer {
             Answer::In => {
                 if member.joined_under() != Some(head.as_str()) {
@@ -357,7 +359,14 @@ impl Driver<'_, '_> {
             }
             Answer::Out { why } => {
                 self.leave(member, &why)?;
-                self.shows(member, board::out(&head, why));
+                let card = RunQueue {
+                    checks_failed: failed,
+                    ..board::out(&head, why)
+                };
+                self.shows(member, card);
+                if failed && mode == Mode::Auto {
+                    self.repair_checks(project, member, &head)?;
+                }
             }
             Answer::Held { holds } => {
                 let why = holds

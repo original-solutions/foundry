@@ -406,8 +406,8 @@ fn target(path: &str) -> Option<Target> {
             "factory",
             "runs",
             run,
-            "stop" | "merge" | "pull" | "resolve-conflicts" | "resume" | "settle" | "queue"
-            | "decision" | "answer",
+            "stop" | "merge" | "pull" | "resolve-conflicts" | "rerun-checks" | "fix-checks"
+            | "resume" | "settle" | "queue" | "decision" | "answer",
         ] => {
             run.parse::<foundry_proto::factory::RunId>().ok()?;
             Some(Target::View)
@@ -1360,6 +1360,8 @@ mod tests {
             "/api/factory/runs/rawphp__softfac__8__1/merge".to_owned(),
             "/api/factory/runs/rawphp__softfac__8__1/pull".to_owned(),
             "/api/factory/runs/rawphp__softfac__8__1/resolve-conflicts".to_owned(),
+            "/api/factory/runs/rawphp__softfac__8__1/rerun-checks".to_owned(),
+            "/api/factory/runs/rawphp__softfac__8__1/fix-checks".to_owned(),
             format!("/api/projects/{project}/factory"),
             format!("/api/projects/{project}/host"),
             "/api/factory/room".to_owned(),
@@ -1373,6 +1375,8 @@ mod tests {
             "/api/factory/runs/not-a-run/merge".to_owned(),
             "/api/factory/runs/not-a-run/pull".to_owned(),
             "/api/factory/runs/not-a-run/resolve-conflicts".to_owned(),
+            "/api/factory/runs/not-a-run/rerun-checks".to_owned(),
+            "/api/factory/runs/not-a-run/fix-checks".to_owned(),
             "/api/factory/runs/rawphp__softfac__8__1".to_owned(),
             "/api/projects/not-an-id/factory".to_owned(),
             "/api/projects/not-an-id/host".to_owned(),

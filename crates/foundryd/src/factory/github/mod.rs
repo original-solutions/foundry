@@ -45,9 +45,9 @@ pub use read::{
     RulesetView, RunPull, SnapshotIssue, WorkflowRun,
 };
 pub use write::{
-    Claim, CommentBody, GhCouncil, GhDirector, IssueComment, MARKER, OwnComment, QueueRefGone,
-    Retried, STATUS_MARKER, SquashMerge, as_posted_body, claim_comment, claim_comment_in,
-    claim_marker, marked, newest_claim, newest_opening, own_among, own_comments,
+    Claim, CommentBody, FailedRuns, GhCouncil, GhDirector, IssueComment, MARKER, OwnComment,
+    QueueRefGone, Retried, STATUS_MARKER, SquashMerge, as_posted_body, claim_comment,
+    claim_comment_in, claim_marker, marked, newest_claim, newest_opening, own_among, own_comments,
 };
 
 /// Hides the secrets it knows in text that is about to leave the machine. The factory's is to
@@ -382,7 +382,7 @@ macro_rules! forward_tracker {
         $crate::factory::github::forward_tracker!(@each $to $skips label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, open_blocked, activity_since, set_state, set_issue_label, close_not_planned, assign, unassign, issue_comments, instructor_comments, trusted_comments, create_issue_comment, edit_issue_comment, label_names, create_label, ensure_labels);
     };
     (@code $to:ident $skips:tt) => {
-        $crate::factory::github::forward_tracker!(@each $to $skips pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, typed_comments, pr_comments, create_pr_comment, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, delete_queue_ref, pull_label_names, create_pull_label, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+        $crate::factory::github::forward_tracker!(@each $to $skips pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, typed_comments, pr_comments, create_pr_comment, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, delete_queue_ref, pull_label_names, create_pull_label, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, failed_pull_runs, rerun_failed_jobs, cancel_queue_runs);
     };
     (@each $to:ident $skips:tt $($method:ident),+) => {
         $($crate::factory::github::forward_tracker!(@unless $to $method $skips);)+
@@ -457,6 +457,8 @@ macro_rules! forward_tracker {
     (@unless $to:ident ref_checks [ref_checks $($rest:ident)*]) => {};
     (@unless $to:ident cancel_pull_runs [cancel_pull_runs $($rest:ident)*]) => {};
     (@unless $to:ident rerun_cancelled_pull_runs [rerun_cancelled_pull_runs $($rest:ident)*]) => {};
+    (@unless $to:ident failed_pull_runs [failed_pull_runs $($rest:ident)*]) => {};
+    (@unless $to:ident rerun_failed_jobs [rerun_failed_jobs $($rest:ident)*]) => {};
     (@unless $to:ident cancel_queue_runs [cancel_queue_runs $($rest:ident)*]) => {};
     (@unless $to:ident $method:ident [$first:ident $($rest:ident)*]) => {
         $crate::factory::github::forward_tracker!(@unless $to $method [$($rest)*]);
@@ -822,6 +824,16 @@ macro_rules! forward_tracker {
     (@ $to:ident rerun_cancelled_pull_runs) => {
         fn rerun_cancelled_pull_runs(&self, repo: &str, sha: &str) -> ::std::result::Result<usize, $crate::factory::github::TrackerError> {
             $crate::factory::github::CodeHost::rerun_cancelled_pull_runs(self.$to(), repo, sha)
+        }
+    };
+    (@ $to:ident failed_pull_runs) => {
+        fn failed_pull_runs(&self, repo: &str, sha: &str) -> ::std::result::Result<$crate::factory::github::FailedRuns, $crate::factory::github::TrackerError> {
+            $crate::factory::github::CodeHost::failed_pull_runs(self.$to(), repo, sha)
+        }
+    };
+    (@ $to:ident rerun_failed_jobs) => {
+        fn rerun_failed_jobs(&self, repo: &str, runs: &[u64]) -> ::std::result::Result<usize, $crate::factory::github::TrackerError> {
+            $crate::factory::github::CodeHost::rerun_failed_jobs(self.$to(), repo, runs)
         }
     };
 }
@@ -1286,6 +1298,14 @@ pub trait CodeHost: Send + Sync {
     }
     fn rerun_cancelled_pull_runs(&self, repo: &str, sha: &str) -> Result<usize, TrackerError> {
         let _ = (repo, sha);
+        Ok(0)
+    }
+    fn failed_pull_runs(&self, repo: &str, sha: &str) -> Result<FailedRuns, TrackerError> {
+        let _ = (repo, sha);
+        Ok(FailedRuns::default())
+    }
+    fn rerun_failed_jobs(&self, repo: &str, runs: &[u64]) -> Result<usize, TrackerError> {
+        let _ = (repo, runs);
         Ok(0)
     }
     fn cancel_queue_runs(&self, repo: &str, branch: &str) -> Result<usize, TrackerError> {
@@ -1778,6 +1798,14 @@ impl<T: Gh> CodeHost for T {
 
     fn rerun_cancelled_pull_runs(&self, repo: &str, sha: &str) -> Result<usize, TrackerError> {
         write::rerun_cancelled_pull_runs(self, repo, sha)
+    }
+
+    fn failed_pull_runs(&self, repo: &str, sha: &str) -> Result<FailedRuns, TrackerError> {
+        write::failed_pull_runs(self, repo, sha)
+    }
+
+    fn rerun_failed_jobs(&self, repo: &str, runs: &[u64]) -> Result<usize, TrackerError> {
+        write::rerun_failed_jobs(self, repo, runs)
     }
 
     fn cancel_queue_runs(&self, repo: &str, branch: &str) -> Result<usize, TrackerError> {

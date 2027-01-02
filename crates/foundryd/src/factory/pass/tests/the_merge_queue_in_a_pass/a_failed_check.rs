@@ -3,7 +3,7 @@ use crate::factory::worker::Call;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const MINUTE: u64 = 60_000;
-const START_MS: u64 = 1_790_000_000_000;
+const ROUND: u128 = 0xf1;
 const WORKFLOW: &str = ".github/workflows/check.yml";
 
 struct Stopped {
@@ -22,8 +22,10 @@ fn check(state: CheckState, conclusion: &str) -> CheckStatus {
 
 impl Stopped {
     fn new() -> Self {
-        let now = Arc::new(AtomicU64::new(START_MS));
         let (mut rig, run) = council_passed_on_a_machine("pr");
+        let made = WorkspaceId(uuid::Uuid::from_u128(ROUND));
+        rig.worker.inner.on_create(Ok(made));
+        let now = Arc::new(AtomicU64::new(rig.ledger.now_ms()));
         let wall = now.clone();
         rig.ledger = rig
             .ledger
@@ -56,10 +58,37 @@ impl Stopped {
 
     fn passes(&mut self, count: usize) {
         for _ in 0..count {
+            self.show_the_workspace_made();
             let report = self.fleet.pass();
             assert_eq!(report.failed, None, "{report:?}");
             self.now.fetch_add(MINUTE, Ordering::SeqCst);
         }
+    }
+
+    fn creates(&self) -> Vec<Call> {
+        let calls = self.fleet.rig.worker.inner.calls();
+        let creates = calls
+            .into_iter()
+            .filter(|call| matches!(call, Call::Create { .. }));
+        creates.collect()
+    }
+
+    fn show_the_workspace_made(&mut self) {
+        let creates = self.creates();
+        let Some(Call::Create {
+            target: Target::Machine(machine),
+            request,
+        }) = creates.last()
+        else {
+            return;
+        };
+        let id = WorkspaceId(uuid::Uuid::from_u128(ROUND));
+        let workspace = workspace_record(*machine, id, &request.name);
+        self.fleet.rig.view = StoreView::builder()
+            .online(*machine)
+            .sample(sample(*machine, 1))
+            .workspace(workspace)
+            .build();
     }
 
     fn github_says(&self, state: CheckState, conclusion: &str) {
@@ -114,11 +143,7 @@ fn a_check_that_fails_again_ends_with_a_session_on_the_pull_requests_branch() {
         "{:#?}",
         stopped.fleet.steps()
     );
-    let created = stopped.fleet.rig.worker.inner.calls();
-    let branches: Vec<&Call> = created
-        .iter()
-        .filter(|call| matches!(call, Call::Create { .. }))
-        .collect();
-    assert_eq!(branches.len(), 1, "{created:#?}");
-    assert!(format!("{branches:?}").contains("fac/8-1"), "{branches:?}");
+    let created = format!("{:?}", stopped.creates());
+    assert_eq!(stopped.creates().len(), 1, "{created}");
+    assert!(created.contains("fac/8-1"), "{created}");
 }

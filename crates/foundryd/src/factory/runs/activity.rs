@@ -477,6 +477,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::QueueRefused { .. }
         | Step::QueueHeld { .. }
         | Step::QueueCleared { .. }
+        | Step::QueueChecksRerun { .. }
         | Step::CouncilSaved { .. }
         | Step::CouncilSeats { .. }
         | Step::CouncilShadowAsked { .. }

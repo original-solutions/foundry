@@ -327,6 +327,8 @@ pub const NO_MACHINE: &str = "no machine can take the round";
 
 pub(in crate::factory::runs) const CONFLICTS_ITEM: &str = "resolve-conflicts";
 
+const FIX_CHECKS: &str = "fix-checks";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConflictsAsk {
     Recorded,
@@ -340,6 +342,34 @@ pub fn ask_to_resolve_conflicts(
     run: &RunId,
     by: CauseStep,
 ) -> Result<ConflictsAsk, RunError> {
+    ask_for_a_round(ledger, guard, run, by, None)
+}
+
+pub fn ask_to_fix_checks(
+    ledger: &Ledger,
+    guard: &dyn Guard,
+    run: &RunId,
+    by: CauseStep,
+    head: &str,
+    names: &str,
+) -> Result<ConflictsAsk, RunError> {
+    let sent_back = Step::QueueSentBack {
+        head: head.to_owned(),
+        why: QueueSentBack::Checks {
+            names: names.to_owned(),
+            run: None,
+        },
+    };
+    ask_for_a_round(ledger, guard, run, by, Some(&sent_back))
+}
+
+fn ask_for_a_round(
+    ledger: &Ledger,
+    guard: &dyn Guard,
+    run: &RunId,
+    by: CauseStep,
+    sent_back: Option<&Step>,
+) -> Result<ConflictsAsk, RunError> {
     let events = ledger.read(run)?;
     if events.is_empty() {
         return Ok(ConflictsAsk::NotWaiting);
@@ -352,12 +382,22 @@ pub fn ask_to_resolve_conflicts(
         round.items.iter().any(|item| item == CONFLICTS_ITEM)
             && (round_pending(&events) || seen.state == Some(State::Building))
     });
-    let takes_over = by == CauseStep::Operator && waits_unasked(&events);
+    let takes_over = (sent_back.is_some() || by == CauseStep::Operator) && waits_unasked(&events);
     if under_way || (conflicts_pending(&events) && !takes_over) {
         return Ok(ConflictsAsk::Already);
     }
     if feedback_window(&seen).is_none() {
         return Ok(ConflictsAsk::NotWaiting);
+    }
+    if let Some(step) = sent_back.filter(|_| why_asked(&events).is_none()) {
+        guard.check()?;
+        ledger.write(
+            run,
+            &Event::StepChanged {
+                step: step.to_string(),
+            },
+            &Cause::new(by, FIX_CHECKS),
+        )?;
     }
     guard.check()?;
     ledger.write(
@@ -390,7 +430,7 @@ fn conflicts_round(
 ) -> Result<Option<Step>, RunError> {
     if round.items != [CONFLICTS_ITEM]
         || pull.base_ref != base
-        || matches!(why_asked(events), Some(QueueSentBack::Checks { .. }))
+        || matches!(why_asked(events), Some((_, QueueSentBack::Checks { .. })))
     {
         return Ok(None);
     }
@@ -405,15 +445,29 @@ fn conflicts_round(
     }
 }
 
-fn why_asked(events: &[RunEvent]) -> Option<QueueSentBack> {
+fn why_asked(events: &[RunEvent]) -> Option<(String, QueueSentBack)> {
     let since = conflicts_decided(events).map_or(0, |decided| decided + 1);
     events[since..]
         .iter()
         .rev()
         .find_map(|event| match Step::parse(&step_text(event)?) {
-            Step::QueueSentBack { why, .. } => Some(why),
+            Step::QueueSentBack { head, why } => Some((head, why)),
             _ => None,
         })
+}
+
+pub(in crate::factory) fn checks_rounds_unasked(events: &[RunEvent]) -> u64 {
+    let sent_back = events.iter().filter(|event| {
+        cause_step(event) == Some(CauseStep::Pass)
+            && matches!(
+                step_text(event).map(|text| Step::parse(&text)),
+                Some(Step::QueueSentBack {
+                    why: QueueSentBack::Checks { .. },
+                    ..
+                })
+            )
+    });
+    sent_back.count() as u64
 }
 
 pub(in crate::factory) fn sent_back_unasked(events: &[RunEvent]) -> bool {
@@ -1610,11 +1664,11 @@ fn read_and_decide(
     let mut ids: Vec<String> = Vec::new();
     if asked {
         let (kind, body) = match why_asked(events) {
-            Some(QueueSentBack::Checks { names, run }) => (
+            Some((head, QueueSentBack::Checks { names, run })) => (
                 messages::FeedbackKind::QueueChecks,
-                messages::queue_checks_text(&pull.base_ref, &names, run.as_deref()),
+                messages::queue_checks_text(&pull.base_ref, &head, &names, run.as_deref()),
             ),
-            Some(QueueSentBack::Conflict) | None => (
+            Some((_, QueueSentBack::Conflict)) | None => (
                 messages::FeedbackKind::Conflict,
                 messages::resolve_conflicts_text(&pull.base_ref),
             ),

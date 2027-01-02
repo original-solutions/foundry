@@ -3559,6 +3559,8 @@ mod settle_from_foundry;
 
 mod merge_queue_presses;
 
+mod failed_check_presses;
+
 mod issue_labels_from_the_board;
 
 mod comment_and_close_for_the_director;

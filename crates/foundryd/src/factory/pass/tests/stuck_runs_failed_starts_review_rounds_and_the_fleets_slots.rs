@@ -433,6 +433,7 @@ mod auto_resolve_conflicts {
             place: None,
             why: None,
             next: false,
+            checks_failed: false,
             holds: holds
                 .iter()
                 .map(|key| QueueHold {

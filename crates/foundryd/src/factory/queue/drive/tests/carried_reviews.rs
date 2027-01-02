@@ -24,7 +24,7 @@ fn conflicts(queue: &Queue, tip: &str, head: &str) {
     );
 }
 
-fn resolved_in_a_round(queue: &Queue, review: &str) -> RunId {
+pub(super) fn resolved_in_a_round(queue: &Queue, review: &str) -> RunId {
     let (run, was, now) = (queue.run(12), queue.head(12), resolved());
     let branch = format!("fac/{}-1", issue_of(12));
     let step = |text: String| queue.rig.step(&run, &text);

@@ -307,6 +307,7 @@ pub enum Op {
     SetPullLabel,
     CancelPullRuns,
     RerunCancelledPullRuns,
+    RerunFailedJobs,
     CancelQueueRuns,
     CommitShape,
     TreeLinks,
@@ -314,6 +315,7 @@ pub enum Op {
     HasPullLabel,
     QueueRefs,
     RefChecks,
+    FailedPullRuns,
 }
 
 impl Op {
@@ -348,6 +350,7 @@ impl Op {
             | Op::SetPullLabel
             | Op::CancelPullRuns
             | Op::RerunCancelledPullRuns
+            | Op::RerunFailedJobs
             | Op::CancelQueueRuns => true,
             Op::Snapshot
             | Op::ListIssues
@@ -399,7 +402,8 @@ impl Op {
             | Op::CompareCommits
             | Op::HasPullLabel
             | Op::QueueRefs
-            | Op::RefChecks => false,
+            | Op::RefChecks
+            | Op::FailedPullRuns => false,
         }
     }
 }
@@ -586,6 +590,11 @@ fn cancelled(check: &mut CheckStatus) {
     check.conclusion = CANCELLED.into();
 }
 
+fn run_of_check(repo: &str, check: &CheckStatus) -> Option<u64> {
+    let (run, _) = read::actions_job(repo, check.url.as_deref()?)?;
+    Some(run)
+}
+
 fn pending_again(check: &mut CheckStatus) {
     check.state = CheckState::Pending;
     check.conclusion = "queued".into();
@@ -649,6 +658,42 @@ impl Repo {
             }
         }
         turned
+    }
+
+    fn runs_of_checks(&self, repo: &str, sha: &str) -> crate::factory::github::FailedRuns {
+        let in_state = |state: CheckState| -> BTreeSet<u64> {
+            [&self.checks, &self.actions_checks]
+                .into_iter()
+                .filter_map(|checks| checks.get(sha))
+                .flatten()
+                .filter(|check| check.state == state)
+                .filter_map(|check| run_of_check(repo, check))
+                .collect()
+        };
+        let going = in_state(CheckState::Pending);
+        crate::factory::github::FailedRuns {
+            failed: in_state(CheckState::Failed)
+                .difference(&going)
+                .copied()
+                .collect(),
+            going: going.into_iter().collect(),
+        }
+    }
+
+    fn rerun_failed(&mut self, repo: &str, runs: &[u64]) -> usize {
+        let mut rerun = BTreeSet::new();
+        for check in [&mut self.checks, &mut self.actions_checks]
+            .into_iter()
+            .flat_map(BTreeMap::values_mut)
+            .flatten()
+        {
+            let run = run_of_check(repo, check).filter(|run| runs.contains(run));
+            if let Some(run) = run.filter(|_| check.state == CheckState::Failed) {
+                pending_again(check);
+                rerun.insert(run);
+            }
+        }
+        rerun.len()
     }
 
     fn cancel_push_runs(&mut self, branch: &str) -> usize {
@@ -3065,6 +3110,24 @@ impl CodeHost for FakeGitHub {
         })
     }
 
+    fn failed_pull_runs(
+        &self,
+        repo: &str,
+        sha: &str,
+    ) -> Result<crate::factory::github::FailedRuns, TrackerError> {
+        full_id(sha)?;
+        self.read(Op::FailedPullRuns, sha.to_owned(), repo, |at| {
+            Ok(at.runs_of_checks(repo, sha))
+        })
+    }
+
+    fn rerun_failed_jobs(&self, repo: &str, runs: &[u64]) -> Result<usize, TrackerError> {
+        let asked: Vec<String> = runs.iter().map(u64::to_string).collect();
+        self.write(Op::RerunFailedJobs, asked.join(" "), repo, |at| {
+            Ok(at.rerun_failed(repo, runs))
+        })
+    }
+
     fn cancel_queue_runs(&self, repo: &str, branch: &str) -> Result<usize, TrackerError> {
         if !branch.starts_with(CANDIDATES) {
             return Ok(0);
@@ -4417,7 +4480,7 @@ mod fake_github_typed_calls {
                 OpenPullRequest, PostComment, CommentOnPr, UpsertStatusComment, PostClaim,
                 DirectorPost, DirectorMoveLabel, CouncilPost,
                 DeleteQueueRef, CreatePullLabel, SetPullLabel,
-                CancelPullRuns, RerunCancelledPullRuns, CancelQueueRuns;
+                CancelPullRuns, RerunCancelledPullRuns, RerunFailedJobs, CancelQueueRuns;
             reads:
                 Snapshot, ListIssues, Issue, IssueLabels, Approval, ClaimedApproval, TextCheck,
                 TextEditedSince, MergedHold, OpenBlockers, TextBlockers, OpenBlocked, ActivitySince, PrFeedback, PullRequest,
@@ -4427,6 +4490,7 @@ mod fake_github_typed_calls {
                 SquashMessage, DefaultBranch, BranchTip, FileAt, IssueComments, PrComments,
                 LabelNames, PullLabelNames, NewestOwn, DirectorComments, TypedComments, InstructorComments, TrustedComments, CouncilMarked,
                 CommitShape, TreeLinks, CompareCommits, HasPullLabel, QueueRefs, RefChecks,
+                FailedPullRuns,
         )
         .filter(|(op, writes)| op.writes() != *writes)
         .map(|(op, _)| op)

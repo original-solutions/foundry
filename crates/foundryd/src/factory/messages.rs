@@ -186,7 +186,7 @@ pub struct WorkLeft {
 
 /// The longest name, branch or link a message shows in its own sentences, in characters.
 const NAME_LIMIT: usize = 200;
-const QUEUE_CHECKS_LIMIT: usize = 1000;
+const QUEUE_CHECKS_LIMIT: usize = 4000;
 
 /// A branch name from git, a session or an issue as one line of a comment's prose: cleaned to
 /// one line, cut at [`NAME_LIMIT`] characters, and escaped so it pings nobody and forges no
@@ -1390,15 +1390,16 @@ pub fn resolve_conflicts_text(base: &str) -> String {
     )
 }
 
-pub fn queue_checks_text(base: &str, checks: &str, run: Option<&str>) -> String {
+pub fn queue_checks_text(base: &str, head: &str, checks: &str, run: Option<&str>) -> String {
     let branch = one_line(base, NAME_LIMIT);
+    let head = one_line(head, NAME_LIMIT);
     let checks = one_line(checks, QUEUE_CHECKS_LIMIT);
     let run = match run {
         Some(run) => format!(" Its run is {}.", one_line(run, QUEUE_CHECKS_LIMIT)),
         None => String::new(),
     };
     format!(
-        "The merge queue tested this pull request on top of {branch} as it is now, and these checks failed on it: {checks}.{run} First fetch and merge origin/{branch} into this branch (git fetch origin {branch} && git merge origin/{branch}). Then make them pass on the merged branch, run the tests they cover, and push to the same branch."
+        "The head of this pull request was commit {head}, and these required checks failed on it: {checks}.{run} First fetch and merge origin/{branch} into this branch (git fetch origin {branch} && git merge origin/{branch}). Then make them pass on the merged branch, run the tests they cover, and push to the same branch."
     )
 }
 
@@ -1515,7 +1516,7 @@ fn feedback_kind(kind: &FeedbackKind) -> Cow<'static, str> {
         }
         FeedbackKind::IssueBody => "edited issue body",
         FeedbackKind::Conflict => "request to resolve a merge conflict",
-        FeedbackKind::QueueChecks => "failed test in the merge queue",
+        FeedbackKind::QueueChecks => "failed required check",
     })
 }
 
@@ -3237,7 +3238,7 @@ mod tests {
             for text in [
                 merge_conflict_text_for(Reader::Launch, "main", &[]),
                 resolve_conflicts_text("main"),
-                queue_checks_text("main", "rust", None),
+                queue_checks_text("main", &"a".repeat(40), "rust", None),
             ] {
                 assert!(text.contains("erge origin/main into"), "{text}");
                 assert!(!text.contains("under .claude/"), "{text}");

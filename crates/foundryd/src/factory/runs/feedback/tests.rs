@@ -1330,6 +1330,8 @@ mod base_merge {
 
 mod resolve_conflicts;
 
+mod fix_checks;
+
 mod feedback_turn_mode {
     use super::*;
     use foundry_proto::factory::TurnMode;

@@ -69,6 +69,7 @@ pub(super) fn card(state: RunQueueState, head: &str) -> RunQueue {
         place: None,
         why: None,
         next: false,
+        checks_failed: false,
         holds: Vec::new(),
     }
 }
