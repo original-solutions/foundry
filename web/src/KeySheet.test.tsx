@@ -32,6 +32,7 @@ describe("KeySheet", () => {
     }
     expect(screen.queryByRole("heading", { name: "The Sessions list" })).toBeNull();
     expect(sheet.textContent).not.toContain("Sessions list");
+    expect(sheet.textContent).not.toContain("A peek's steps");
   });
 
   it("lists the keys of the task box, the palette's actions, find, a commit, a comment, and a reply", () => {

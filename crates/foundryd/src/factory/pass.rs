@@ -330,6 +330,7 @@ pub struct World<'a> {
     /// has none.
     pub credential: Option<ActingAs>,
     pub app_to_install: Option<String>,
+    pub app_lacks_actions: bool,
     pub worker: &'a dyn Worker,
     /// What the fleet shows this pass.
     pub view: &'a dyn FleetView,
@@ -903,6 +904,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     results.pass = pass;
     results.generation = generation;
     results.owner_ignored = config.owner_set;
+    results.app_lacks_actions = world.app_lacks_actions && config.gate_in_ci;
     let ledger = world.ledger.at(generation);
     let settings = run_settings(world);
     let mut one = Pass {
@@ -1121,6 +1123,8 @@ fn failed(
         results.config_missing = false;
         results.owner_ignored = config.owner_set;
     }
+    results.app_lacks_actions = world.app_lacks_actions
+        && matches!(&memo.config, Some((_, Ok(config))) if config.gate_in_ci);
     // The host's workspaces as the worker's records hold them now, which needs no read of
     // GitHub or the host; only a worker that read no records leaves the last good list.
     if let Some(listed) = world.worker.host().and_then(|host| host.to_remove()) {

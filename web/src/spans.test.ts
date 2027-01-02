@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Mark } from "./api";
-import { bars, heading, layers, placed, RANGES, sum, ticks, waits, type Bar } from "./spans";
+import { bars, heading, layers, RANGES, sum, ticks, waits, type Bar } from "./spans";
 
 const m = (kind: Mark["kind"], text: string, at: number): Mark => ({ kind, text, at });
 const MIN = 60_000;
@@ -35,21 +35,6 @@ describe("bars", () => {
     expect(cut).toMatchObject({ start: 1000, end: 2000, open: false });
     expect(next).toMatchObject({ start: 4000, end: 6000, open: false });
     expect(bars([m("prompt", "go", 1000)], false, 8000)[0]).toMatchObject({ start: 1000, end: 1000, open: false });
-  });
-});
-
-describe("placed", () => {
-  const from = 0;
-  const to = 100 * MIN;
-  it("places a bar as a share of the window, cut to it", () => {
-    expect(placed({ start: 10 * MIN, end: 30 * MIN }, from, to)).toEqual({ left: 10, width: 20 });
-    expect(placed({ start: -50 * MIN, end: 5 * MIN }, from, to)).toEqual({ left: 0, width: 5 });
-    expect(placed({ start: 90 * MIN, end: 140 * MIN }, from, to)).toEqual({ left: 90, width: 10 });
-  });
-
-  it("leaves out a bar wholly outside the window", () => {
-    expect(placed({ start: -50 * MIN, end: -1 }, from, to)).toBeUndefined();
-    expect(placed({ start: to + 1, end: to + 5 }, from, to)).toBeUndefined();
   });
 });
 

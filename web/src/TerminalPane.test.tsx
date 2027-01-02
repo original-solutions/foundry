@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ILink, ILinkProvider } from "@xterm/xterm";
 import { useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
@@ -12,7 +12,7 @@ import { TerminalHeader } from "./TerminalHeader";
 import { refocusTerminal } from "./panes";
 import { TerminalPane } from "./TerminalPane";
 import type { Glyph } from "./labels";
-import { TerminalActions } from "./TerminalMenu";
+import { TerminalActions, useTerminalActions } from "./TerminalMenu";
 import { factoryStatus, heldUp, ME, OTHER, settings, terminal, workspace } from "./test-fixtures";
 import { expectFieldLook, fakeDaemon, FakeSocket, json, renderApp, withFleet, type Reply } from "./test-utils";
 
@@ -1754,13 +1754,18 @@ describe("Resume beside Clear", () => {
     deleted: false,
     body: { id: "s1", workspace: "w1", terminal: "t1", model: "opus", state, name: null, since: extra.since ?? Date.now(), conversation: extra.conversation ?? "c1" },
   });
-  const ended = async (session: AnyRecord) => {
+  const Elsewhere = () => {
+    const at = useTerminalActions();
+    return <button onClick={() => void at?.resume("s1", "opus")}>Elsewhere</button>;
+  };
+  const ended = async (session: AnyRecord, beside?: ReactNode) => {
     const records = [workspace(ME, "w1", "auth-fix"), terminal(ME, "t1", "w1", "exited"), session];
     const state = { ...emptyState, synced: true, records };
     const view = await renderApp(
       withFleet(
         <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
           <TerminalPane id="t1" running={false} name="opus" here />
+          {beside}
         </TerminalActions>,
         { state, sent: state, machines: fleet(records, settings(), {}, [ME]) },
       ),
@@ -1797,6 +1802,19 @@ describe("Resume beside Clear", () => {
     expect(reads.filter((r) => r.url.endsWith("/unsettle"))).toEqual([{ url: "/api/sessions/s1/unsettle", method: "POST", body: undefined }]);
   });
 
+  it.each(["Resume", "Elsewhere"])("reads Resuming… and sends no second call while a resume started by %s runs", async (started) => {
+    vi.useRealTimers();
+    const { reads } = fakeDaemon({ "POST /api/sessions/:id/unsettle": () => new Promise<Response>(() => {}) });
+    await ended(talked("finished"), <Elsewhere />);
+    fireEvent.click(screen.getByRole("button", { name: started }));
+    const waiting = await screen.findByRole<HTMLButtonElement>("button", { name: "Resuming…" });
+    expect(waiting.disabled).toBe(true);
+    fireEvent.click(waiting);
+    fireEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
+    await act(async () => {});
+    expect(reads.filter((r) => r.url.endsWith("/unsettle"))).toHaveLength(1);
+  });
+
   it.each([
     [404, "no resumable session s1 on this machine"],
     [409, "The branch auth-fix is checked out in another worktree"],
@@ -1808,6 +1826,62 @@ describe("Resume beside Clear", () => {
     expect((await screen.findByRole("alert")).textContent).toContain(reason);
     expect(router.state.location.pathname).toBe("/terminals/t1");
     expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
+  });
+});
+
+describe("Resume as a button in plain sight (#3018)", () => {
+  const ended: AnyRecord = {
+    kind: "session",
+    owner: ME,
+    version: 3,
+    deleted: false,
+    body: { id: "s1", workspace: "w1", terminal: "t1", model: "opus", state: "finished", name: null, since: Date.now(), conversation: "c1" },
+  };
+  const show = async (at: { look?: "flow"; resumeOnRow?: boolean } = {}, closed = false) => {
+    const records = [workspace(ME, "w1", "auth-fix"), closed ? terminal(ME, "t1", "w1", "running", { deleted: true, version: 2 }) : terminal(ME, "t1", "w1", "exited"), ended];
+    const state = { ...emptyState, synced: true, records };
+    await renderApp(
+      withFleet(
+        <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <TerminalPane id="t1" running={false} name="opus" here {...at} />
+        </TerminalActions>,
+        { state, sent: state, machines: fleet(records, settings(), {}, [ME]) },
+      ),
+      "/terminals/t1",
+    );
+    if (closed) return;
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.end(1000, "exited"));
+  };
+
+  it("has a button's look in the page's status line, and comes before Clear", async () => {
+    await show();
+    const resume = screen.getByRole("button", { name: "Resume" });
+    const look = resume.className.split(" ");
+    expect(look).toEqual(expect.arrayContaining(["rounded", "border", "border-neutral-600"]));
+    expect(look).not.toContain("underline");
+    expect(resume.nextElementSibling).toBe(screen.getByRole("button", { name: "Clear" }));
+  });
+
+  it("is left out of the peek's status line, whose row has it", async () => {
+    await show({ look: "flow", resumeOnRow: true });
+    expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
+  it("is left out of the peek's settled pane, and stays on the page's", async () => {
+    await show({ look: "flow", resumeOnRow: true }, true);
+    expect(screen.getByText(/^Ended\. You can resume it until /)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    cleanup();
+    await show({}, true);
+    expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+  });
+
+  it.each([false, true])("stays in the flow look where no row has it, with its terminal closed: %s", async (closed) => {
+    await show({ look: "flow" }, closed);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Resume" }).disabled).toBe(false);
   });
 });
 

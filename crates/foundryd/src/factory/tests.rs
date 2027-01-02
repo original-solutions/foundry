@@ -538,6 +538,8 @@ struct FakeHost {
     drops: AtomicUsize,
     peers: Mutex<BTreeSet<MachineId>>,
     to_install: Mutex<Option<String>>,
+    acts_as_app: AtomicBool,
+    lacks_actions: AtomicBool,
 }
 
 impl FakeHost {
@@ -582,6 +584,9 @@ impl Host for FakeHost {
     fn app_to_install(&self, _: &Watched) -> Option<String> {
         self.to_install.lock().unwrap().clone()
     }
+    fn app_lacks_actions(&self, _: &Watched) -> bool {
+        self.lacks_actions.load(Ordering::SeqCst)
+    }
     fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
         *self
             .passes
@@ -590,12 +595,16 @@ impl Host for FakeHost {
             .entry(watched.login.clone())
             .or_default() += 1;
         let tracker = self.trackers.lock().unwrap().get(&watched.login).cloned()?;
-        Some((
-            tracker,
+        let acting = if self.acts_as_app.load(Ordering::SeqCst) {
+            ActingAs::App {
+                slug: "original-solutions-foundry".into(),
+            }
+        } else {
             ActingAs::Login {
                 login: watched.login.clone(),
-            },
-        ))
+            }
+        };
+        Some((tracker, acting))
     }
     fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String> {
         if self.unreadable.load(Ordering::SeqCst) {
@@ -1242,6 +1251,8 @@ fn fake_host() -> Arc<FakeHost> {
         drops: AtomicUsize::new(0),
         peers: Mutex::new(BTreeSet::new()),
         to_install: Mutex::default(),
+        acts_as_app: AtomicBool::new(false),
+        lacks_actions: AtomicBool::new(false),
     })
 }
 
@@ -2694,6 +2705,84 @@ impl crate::factory::github::Gh for Flaky {
 
     fn label_writes(&self, repo: &str) -> u64 {
         crate::factory::github::Gh::label_writes(&*self.inner, repo)
+    }
+}
+
+mod app_lacks_actions {
+    use super::*;
+
+    fn serving(
+        store: &Arc<Mutex<Store>>,
+        clock: &Arc<FakeClock>,
+        acts_as_app: bool,
+        lacks_actions: bool,
+    ) -> Factory<FakeHost> {
+        let hub = Hub::new();
+        hub.lock().config = format!(
+            "{}  gate_in_ci: true\n  required_checks: [test]\n",
+            crate::factory::pass::testing::CONFIG
+        );
+        let host = fake_host();
+        host.acts_as_app.store(acts_as_app, Ordering::SeqCst);
+        host.lacks_actions.store(lacks_actions, Ordering::SeqCst);
+        host.trackers
+            .lock()
+            .unwrap()
+            .insert(LOGIN.into(), Arc::new(Hiding::new(hub, shown())));
+        let freshness = Arc::new(Freshness::new(clock.clone()));
+        Factory::new(store.clone(), me(), host, freshness, clock.clone())
+    }
+
+    async fn first_pass(store: &Arc<Mutex<Store>>) {
+        let store = store.clone();
+        tokio::task::spawn_blocking(move || {
+            wait_for("the first pass", || {
+                status_of(&store, project(1)).is_some_and(|status| status.holds)
+            })
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn lacks(acts_as_app: bool, lacks_actions: bool) -> bool {
+        let (_dir, store) = open_store();
+        store
+            .lock()
+            .unwrap()
+            .apply_settings(settings_with(&[(1, LOGIN)]))
+            .unwrap();
+        let clock = Arc::new(FakeClock::new());
+        let running = tokio::spawn(serving(&store, &clock, acts_as_app, lacks_actions).serve());
+        first_pass(&store).await;
+        running.abort();
+        status_of(&store, project(1)).unwrap().app_lacks_actions
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_later_pass_that_cannot_begin_still_says_it() {
+        let (dir, store) = open_store();
+        store
+            .lock()
+            .unwrap()
+            .apply_settings(settings_with(&[(1, LOGIN)]))
+            .unwrap();
+        let clock = Arc::new(FakeClock::new());
+        let service = serving(&store, &clock, true, true);
+        let running = tokio::spawn(service.serve());
+        first_pass(&store).await;
+        store_an_unreadable_record(dir.path());
+        let said = idle_said(&store, &clock).await;
+        running.abort();
+        let said = said.expect("passes that could not begin leave the project idle");
+        assert!(said.contains("the fleet could not be read"), "{said}");
+        assert!(status_of(&store, project(1)).unwrap().app_lacks_actions);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pass_says_it_only_when_it_acts_as_an_app_that_lacks_actions() {
+        assert!(lacks(true, true).await);
+        assert!(!lacks(true, false).await);
+        assert!(!lacks(false, true).await);
     }
 }
 

@@ -88,6 +88,10 @@ export class FakeGithub {
     this.issues.set(`${repo}#${number}`, { title, body, author, labels: new Set(), assignees: new Set(), events: [] });
   }
 
+  retitle(repo: string, number: number, title: string) {
+    this.issues.get(`${repo}#${number}`)!.title = title;
+  }
+
   label(repo: string, number: number, label: string, login: string, added = true) {
     const issue = this.issues.get(`${repo}#${number}`);
     if (!issue || issue.labels.has(label) === added) return;
