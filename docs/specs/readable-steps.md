@@ -143,7 +143,7 @@ On 2027-01-02:
 | The last message, in characters | 1,272 | 3,251 | 6,440 |
 | A failure's error, in characters | 541 | 10,040 | 11,012 |
 
-Not measured: whether Claude Code sends `PostToolUseFailure` when a person presses Esc during a command. Issue 1's contract test looks. If it sends nothing, such a step looks as it does today. Nor how much the new hook slows a session. It runs only after a failure, and is the command the other hooks run.
+Not measured: whether Claude Code sends `PostToolUseFailure` when a person presses Esc during a command. Issue 1's contract test `esc_during_a_command_shows_which_hooks_arrive` looks, and has not run against a model yet. If it sends nothing, such a step looks as it does today. Nor how much the new hook slows a session. It runs only after a failure, and is the command the other hooks run.
 
 ## Risks
 

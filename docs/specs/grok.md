@@ -62,7 +62,7 @@ agent-providers.md left Grok out because four things were `unknown` in xAI's web
 | Grok's event | Foundry state |
 |---|---|
 | `SessionStart` | Idle when Starting |
-| `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure` | Working |
+| `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure` | Working. A `PostToolUseFailure` that comes after its turn ended, or that a person's interrupt caused (`is_interrupt: true`), changes no state: it only marks its step ([readable-steps.md](readable-steps.md), RS2) |
 | `PreToolUse` for the question tool (`ask_user_question` or `AskQuestion`) | Waiting for you. The main agent's question does this from any live state, Idle too, since it shows that a turn runs. A subagent's does it from Starting, Working or Stuck only. Its `PostToolUse` makes it Working again. No question is kept in a file, as a factory session's is: no Grok session is a factory session (Out), except a council seat ([council.md](council.md), CN2) |
 | `Notification` with `permission_prompt` | Waiting for you, from Starting, Working or Stuck, as for Claude |
 | `Notification` with `idle_prompt` | Idle, from Working or Stuck only, and it completes no turn. It is the only sign of a turn that sent none of the three reports below. Claude's `IdleNotice` changes no state, so this is a hook of its own (*new*) |

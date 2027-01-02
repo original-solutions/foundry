@@ -193,6 +193,12 @@ Each turn is a card. It starts with your prompt, then lists every tool call and 
 
 Each step has a small mark: `$` for a command, `±` for an edit or write, `R` for a read, `S` for a search, `W` for a web look-up, `A` for a sub-agent and `?` for a question. Click an edit to open that file's diff in **Changes**.
 
+A step that failed shows in red, with `Exit 1` beside it, or `Failed` when there is no exit code. Under a failed command is the end of its error; scroll it to read more. A step you interrupted reads `Stopped` and does not count as failed. A turn's count says how many failed, such as "12 commands · 3 edits · 2 failed". Steps tells you this for Claude sessions, and for Grok sessions when Grok reports the failure. Codex and Antigravity do not report failures, so a step without a mark may still have failed. A Claude session that was already running when its machine was updated reports none either.
+
+A turn ends with what the agent said. A long message shows its first 12 lines; click **Show all** for the rest. A turn that ended because a request to the model failed says `The model request failed`.
+
+Steps keeps a session's newest 200 steps. Once it has that many, the top says `Only the newest 200 steps are kept.` Secrets Foundry knows are hidden in every step. If the machine cannot read its secrets, Steps shows that instead of the steps.
+
 Switch from **Turns** to **Files** to see the same steps by what they touched. Every file Claude read or changed is listed once, changed files first, with how many edits and reads. A file with changes shows its lines added and removed, and clicking it opens its diff. Below the files come the commands Claude ran and its other tools, each once, with how many times. Each row has a strip with a tick wherever along the session it was touched, and a gap where a new turn starts, so a file edited early and again at the end, or a test run four times, shows at a glance. Your choice of **Turns** or **Files** is kept in this browser.
 
 ![The Files view of Steps, listing each file and command with a strip of when it was touched](images/sessions-steps-files.png)
