@@ -13,6 +13,7 @@
 //! Vims token's name is listed, never its value) are `None` only when the list read for them
 //! alone cannot be read.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -21,9 +22,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    ANTIGRAVITY_ACCOUNTS_OPEN, AccountRecord, AgentCan, AgentHeld, AgentHeldModel, ClaudeCode,
-    CliUpdate, FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, KeysMode, MachineHeld,
-    Provider, SessionKeys,
+    ANTIGRAVITY_ACCOUNTS_OPEN, AccountRecord, AccountStatus, AgentCan, AgentHeld, AgentHeldModel,
+    ClaudeCode, CliUpdate, FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, KeysMode,
+    MachineHeld, Provider, SessionKeys,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::SharedSettings;
@@ -35,6 +36,7 @@ use crate::codex_models::{self, CODEX_READ_HOME, CodexRead};
 use crate::factory::cutoff::CUT_OFF_AFTER;
 use crate::factory::status::{Freshness, factory_on};
 use crate::file_stamp::FileStamp;
+use crate::grok_auth::{SignInFile, sign_in_file};
 use crate::lock::lock;
 use crate::process::ran;
 use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON, SandboxCheck};
@@ -514,6 +516,63 @@ struct GrokWatch {
     home: Option<PathBuf>,
     read: CliRead<GrokRead>,
     running: Option<tokio::task::JoinHandle<Result<GrokRead, String>>>,
+    models: BTreeMap<PathBuf, GrokModels>,
+}
+
+type GrokSignIns = BTreeMap<PathBuf, SignInFile>;
+
+type GrokModelsRead = (Result<Vec<String>, String>, Option<SignInFile>);
+
+#[derive(Default)]
+struct GrokModels {
+    known: Vec<String>,
+    unable: Option<String>,
+    next_at: Option<Duration>,
+    binary: Option<Binary>,
+    sign_in: Option<SignInFile>,
+    running: Option<tokio::task::JoinHandle<GrokModelsRead>>,
+}
+
+impl Drop for GrokModels {
+    fn drop(&mut self) {
+        if let Some(running) = &self.running {
+            running.abort();
+        }
+    }
+}
+
+impl GrokModels {
+    fn due(&self, now: Duration, binary: &Binary, sign_in: SignInFile) -> bool {
+        self.running.is_none()
+            && (self.next_at.is_none_or(|next| now >= next)
+                || self.binary.as_ref() != Some(binary)
+                || self.sign_in != Some(sign_in))
+    }
+
+    fn read(&mut self, result: Result<Vec<String>, String>, at: Duration) {
+        match result {
+            Ok(models) => {
+                if self.unable.take().is_some() {
+                    tracing::info!("the models Grok offers can be read again");
+                }
+                self.known = models;
+                self.next_at = Some(at + CLAUDE_READ_EVERY);
+            }
+            Err(why) => {
+                if self.unable.as_ref() != Some(&why) {
+                    tracing::warn!(%why, "the models Grok offers cannot be read");
+                    self.unable = Some(why);
+                }
+                self.known.clear();
+                self.next_at = Some(at + UNKNOWN_AFTER);
+            }
+        }
+    }
+}
+
+async fn read_grok_models(command: Vec<String>, folder: PathBuf) -> GrokModelsRead {
+    let models = grok::models_in(command, &folder).await;
+    (models, sign_in_file(&folder).ok().flatten())
 }
 
 impl GrokWatch {
@@ -523,6 +582,7 @@ impl GrokWatch {
             home: data.map(|data| data.join(GROK_READ_HOME)),
             read: CliRead::default(),
             running: None,
+            models: BTreeMap::new(),
         }
     }
 
@@ -538,15 +598,73 @@ impl GrokWatch {
         }
     }
 
+    fn begin_models_when_due(
+        &mut self,
+        now: Duration,
+        found: Option<Binary>,
+        signed_in: &GrokSignIns,
+    ) {
+        let Some(binary) = found else {
+            self.models.clear();
+            return;
+        };
+        self.models
+            .retain(|folder, _| signed_in.contains_key(folder));
+        for (folder, sign_in) in signed_in {
+            let account = self.models.entry(folder.clone()).or_default();
+            if account.due(now, &binary, *sign_in) {
+                account.binary = Some(binary.clone());
+                account.sign_in = Some(*sign_in);
+                account.running = Some(tokio::spawn(read_grok_models(
+                    self.command.clone(),
+                    folder.clone(),
+                )));
+            }
+        }
+    }
+
+    fn read_again(&mut self) {
+        self.read.next_at = None;
+        for account in self.models.values_mut() {
+            account.next_at = None;
+        }
+    }
+
+    fn known_models(&self) -> BTreeMap<PathBuf, Vec<String>> {
+        self.models
+            .iter()
+            .map(|(folder, account)| (folder.clone(), account.known.clone()))
+            .collect()
+    }
+
     fn finished(&self) -> bool {
         self.running
             .as_ref()
             .is_some_and(tokio::task::JoinHandle::is_finished)
+            || self.models.values().any(|account| {
+                account
+                    .running
+                    .as_ref()
+                    .is_some_and(tokio::task::JoinHandle::is_finished)
+            })
     }
 
     async fn read_finished(&mut self, now: Duration) {
         if let Some(done) = self.running.take_if(|running| running.is_finished()) {
             self.read.read(joined("the read of grok", done.await), now);
+        }
+        for account in self.models.values_mut() {
+            if let Some(done) = account.running.take_if(|running| running.is_finished()) {
+                let (models, sign_in) = match done.await {
+                    Ok(read) => read,
+                    Err(error) => (
+                        joined("the read of Grok's models", Err(error)),
+                        account.sign_in,
+                    ),
+                };
+                account.sign_in = sign_in;
+                account.read(models, now);
+            }
         }
     }
 
@@ -713,7 +831,7 @@ pub(crate) async fn run(config: HeldConfig) {
                 Provider::Claude => claude_read.next_at = None,
                 Provider::Codex => codex.read.next_at = None,
                 Provider::Antigravity => agy.read.next_at = None,
-                Provider::Grok => grok.read.next_at = None,
+                Provider::Grok => grok.read_again(),
                 Provider::Unknown => {}
             }
         }
@@ -728,6 +846,7 @@ pub(crate) async fn run(config: HeldConfig) {
             review.as_ref().map(|review| review.link.clone()),
             probed.clone(),
         );
+        let grok_models = grok.known_models();
         let (last, claude_code, agents, commands, path) = (
             written.clone().filter(|_| !rewrite),
             claude_read.held(),
@@ -763,7 +882,11 @@ pub(crate) async fn run(config: HeldConfig) {
                         })
                 })
             });
-            let agents = with_grok_seat(&store, me, agents, path.as_deref());
+            let (agents, grok_signed_in) =
+                match with_grok_accounts(&store, me, agents, path.as_deref(), &grok_models) {
+                    Ok((agents, signed_in)) => (Ok(agents), Some(signed_in)),
+                    Err(error) => (Err(error), None),
+                };
             let [_, codex_command, agy_command, grok_command] = &commands;
             let unread = unread_agents(
                 agents.as_deref().unwrap_or_default(),
@@ -796,11 +919,11 @@ pub(crate) async fn run(config: HeldConfig) {
                 })
             });
             let found = commands.map(|command| binary_of(&command, path.as_deref()));
-            (review, held, found)
+            (review, held, found, grok_signed_in)
         })
         .await
         .map(
-            |(review, held, [found, codex_found, agy_found, grok_found])| {
+            |(review, held, [found, codex_found, agy_found, grok_found], grok_signed_in)| {
                 note_review(&mut unable, review);
                 if reading.is_none() && claude_read.due(checked, &found) {
                     claude_read.begun(found);
@@ -808,6 +931,9 @@ pub(crate) async fn run(config: HeldConfig) {
                 }
                 codex.begin_when_due(checked, codex_found, &clock);
                 agy.begin_when_due(checked, agy_found);
+                if let Some(signed_in) = &grok_signed_in {
+                    grok.begin_models_when_due(checked, grok_found.clone(), signed_in);
+                }
                 grok.begin_when_due(checked, grok_found);
                 held
             },
@@ -1159,12 +1285,14 @@ struct Binary {
     stamp: FileStamp,
 }
 
-fn with_grok_seat(
+fn with_grok_accounts(
     store: &Mutex<Store>,
     me: MachineId,
     mut agents: Vec<AgentHeld>,
     search: Option<&OsStr>,
-) -> Result<Vec<AgentHeld>, StoreError> {
+    known: &BTreeMap<PathBuf, Vec<String>>,
+) -> Result<(Vec<AgentHeld>, GrokSignIns), StoreError> {
+    let mut signed_in = GrokSignIns::new();
     if let Some(grok) = agents
         .iter_mut()
         .find(|agent| agent.provider == Provider::Grok)
@@ -1175,8 +1303,40 @@ fn with_grok_seat(
         };
         let version = grok.version.as_deref().unwrap_or_default();
         grok.seat = grok_seat(&accounts, &settings, me, version, has_bwrap(search));
+        signed_in = signed_in_grok(&accounts, me);
+        grok.models = offered_by(&signed_in, known);
     }
-    Ok(agents)
+    Ok((agents, signed_in))
+}
+
+fn signed_in_grok(accounts: &[AccountRecord], me: MachineId) -> GrokSignIns {
+    let live = crate::accounts::live_of(me, Provider::Grok);
+    accounts
+        .iter()
+        .filter(|record| live(record) && record.status != AccountStatus::SignedOut)
+        .filter_map(|record| {
+            let folder = PathBuf::from(&record.directory);
+            let file = sign_in_file(&folder).ok().flatten()?;
+            file.holds_a_sign_in().then_some((folder, file))
+        })
+        .collect()
+}
+
+fn offered_by(
+    signed_in: &GrokSignIns,
+    known: &BTreeMap<PathBuf, Vec<String>>,
+) -> Vec<AgentHeldModel> {
+    let mut seen = BTreeSet::new();
+    signed_in
+        .keys()
+        .filter_map(|folder| known.get(folder))
+        .flatten()
+        .filter(|model| seen.insert(*model))
+        .map(|model| AgentHeldModel {
+            model: model.clone(),
+            efforts: Vec::new(),
+        })
+        .collect()
 }
 
 fn has_bwrap(search: Option<&OsStr>) -> bool {
@@ -4497,7 +4657,11 @@ pub(crate) mod tests {
                 let read = || {
                     let agents = vec![entry("1.0.116")];
                     let path = dir.path().as_os_str();
-                    grok_of(&with_grok_seat(&store, me, agents, Some(path)).unwrap())
+                    grok_of(
+                        &with_grok_accounts(&store, me, agents, Some(path), &BTreeMap::new())
+                            .unwrap()
+                            .0,
+                    )
                 };
 
                 let without = read();
@@ -4697,16 +4861,16 @@ pub(crate) mod tests {
                     },
                 ];
                 for record in listed {
-                    assert_eq!(signed_in_grok(&[record], machine.me), []);
+                    assert!(signed_in_grok(&[record], machine.me).is_empty());
                 }
                 assert_eq!(
                     signed_in_grok(std::slice::from_ref(&ada), machine.me).len(),
                     1
                 );
                 std::fs::write(file(&ada, "auth.json"), "{}").unwrap();
-                assert_eq!(signed_in_grok(std::slice::from_ref(&ada), machine.me), []);
+                assert!(signed_in_grok(std::slice::from_ref(&ada), machine.me).is_empty());
                 std::fs::remove_file(file(&ada, "auth.json")).unwrap();
-                assert_eq!(signed_in_grok(std::slice::from_ref(&ada), machine.me), []);
+                assert!(signed_in_grok(std::slice::from_ref(&ada), machine.me).is_empty());
             }
 
             #[tokio::test]

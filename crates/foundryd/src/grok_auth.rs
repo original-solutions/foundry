@@ -14,6 +14,8 @@ pub const OLDEST_VERSION: &str = "1.0.116";
 
 const SIGN_IN_FILE: &str = "auth.json";
 const EMPTY_SIGN_IN: u64 = 2;
+const NO_SIGN_IN: &str = "You are not authenticated.";
+const MODELS_HEADING: &str = "Available models:";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SignInFile {
@@ -23,7 +25,7 @@ pub struct SignInFile {
 }
 
 impl SignInFile {
-    fn holds_a_sign_in(&self) -> bool {
+    pub fn holds_a_sign_in(&self) -> bool {
         self.bytes > EMPTY_SIGN_IN
     }
 }
@@ -82,6 +84,51 @@ async fn grok_version_within(
         .lines()
         .find_map(printed_version)
         .ok_or_else(|| "grok --version printed no version".to_owned())
+}
+
+pub async fn grok_models(grok: &[String], env: &[(String, String)]) -> Result<Vec<String>, String> {
+    grok_models_within(grok, env, PROBE_LIMIT).await
+}
+
+async fn grok_models_within(
+    grok: &[String],
+    env: &[(String, String)],
+    within: Duration,
+) -> Result<Vec<String>, String> {
+    let (program, args) = grok.split_first().ok_or("no grok command is set")?;
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .arg("models")
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .stdin(Stdio::null());
+    models_in(&stdout_within("grok models", &mut command, within).await?)
+}
+
+fn models_in(printed: &str) -> Result<Vec<String>, String> {
+    if printed.lines().any(|line| line.starts_with(NO_SIGN_IN)) {
+        return Err("grok models said that it is not signed in".to_owned());
+    }
+    let models: Vec<String> = printed
+        .lines()
+        .skip_while(|line| line.trim_end() != MODELS_HEADING)
+        .skip(1)
+        .map_while(listed_model)
+        .filter(|name| !name.contains(char::is_control))
+        .map(str::to_owned)
+        .collect();
+    if models.is_empty() {
+        return Err("grok models listed no models".to_owned());
+    }
+    Ok(models)
+}
+
+fn listed_model(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    let marked = line
+        .strip_prefix("* ")
+        .or_else(|| line.strip_prefix("- "))?;
+    marked.split_whitespace().next()
 }
 
 fn printed_version(line: &str) -> Option<String> {

@@ -371,6 +371,11 @@ pub(crate) async fn version_in(
     Ok(crate::grok_auth::grok_version(&wrapped(command, &set), &set).await)
 }
 
+pub(crate) async fn models_in(command: Vec<String>, home: &Path) -> Result<Vec<String>, String> {
+    let set = env(home);
+    crate::grok_auth::grok_models(&wrapped(command, &set), &set).await
+}
+
 pub(crate) async fn version_for_start(
     command: Vec<String>,
     data: &Path,
