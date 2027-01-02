@@ -94,7 +94,7 @@ describe("the past votes", () => {
     const pages = [];
     for (const routes of [gone, answers([])]) {
       const daemon = await show(routes);
-      await vi.waitFor(() => expect(daemon.reads.map(({ path }) => path)).toContain("/api/council/votes"));
+      await vi.waitFor(() => expect(daemon.reads.map(({ url }) => url)).toContain("/api/council/votes"));
       await screen.findByText("Ready for questions");
       expect(screen.queryByText("Past votes")).toBeNull();
       const gate = screen.getByRole("region", { name: "Council Review Gate" });

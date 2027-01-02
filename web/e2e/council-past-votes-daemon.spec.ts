@@ -78,7 +78,7 @@ const past = (page: Page) => page.getByRole("region", { name: "Past votes" });
 const entries = (page: Page) =>
   past(page)
     .getByRole("article")
-    .evaluateAll((all) => all.map((entry) => [entry.querySelector("h3")?.textContent, ...[...entry.querySelectorAll("li p")].map((line) => [...line.children].map((part) => part.textContent))]));
+    .evaluateAll((all) => all.map((entry) => [entry.querySelector("h3")?.textContent, ...[...entry.querySelectorAll("li")].map((line) => [...line.children].map((part) => part.textContent))]));
 
 async function ask(page: Page, question: Asked) {
   toAsk = question;
