@@ -323,7 +323,16 @@ function classifyWork(jobs, logs, graph, lane) {
   return { kinds, reasons, work };
 }
 
-const newSuite = (key) => ({ key, problems: [], executed: new Map(), ignored: null, ignoredNames: null, selections: [], supplied: null });
+const newSuite = (key) => ({
+  key,
+  platforms: [],
+  problems: [],
+  executed: new Map(),
+  ignored: null,
+  ignoredNames: null,
+  selections: [],
+  supplied: null,
+});
 
 function addExecuted(suite, name, mark) {
   if (suite.executed.has(name)) suite.problems.push(`${name} ran twice`);
@@ -339,6 +348,7 @@ function mergeSuite(suites, part) {
   if (suite.count !== undefined || part.count !== undefined) {
     suite.count = (suite.count ?? suite.executed.size) + (part.count ?? part.executed.size);
   }
+  suite.platforms = unique([...suite.platforms, ...part.platforms]);
   suite.problems.push(...part.problems);
   for (const [name, mark] of part.executed) addExecuted(suite, name, mark);
   suite.selections = unique([...suite.selections, ...part.selections]);
@@ -609,7 +619,10 @@ function suppliedSuites(item, suites, gaps) {
       logged.supplied = suite.supplied;
       continue;
     }
-    if (logged) suite.problems.push(...logged.problems);
+    if (logged) {
+      suite.platforms = logged.platforms;
+      suite.problems.push(...logged.problems);
+    }
     suites.set(key, suite);
   }
 }
@@ -632,7 +645,10 @@ function collectSuites(item, jobs, kinds, logs) {
     const parts = new Map();
     if (name === "e2e") for (const section of log.sections) playwrightSuites(section, parts);
     if (name === "e2e" || name === "web") countedSuites(log, name, parts);
-    for (const part of parts.values()) mergeSuite(suites, part);
+    for (const part of parts.values()) mergeSuite(suites, Object.assign(part, { platforms: [platformOf(job)] }));
+  }
+  for (const { platforms, problems } of suites.values()) {
+    if (platforms.length > 1) problems.push(`its tests ran on both ${platforms.join(" and ")}`);
   }
   suppliedSuites(item, suites, gaps);
   const names = new Set(full.map((job) => baseName(job.name)));
@@ -758,6 +774,9 @@ function compareSuite(suite, baseSuites) {
     reasons.push(baseSuites.length === 0 ? "no base run to compare" : "no base run has complete evidence");
     return summary(suite, "unverified", reasons);
   }
+  const before = unique(bases.flatMap((base) => base.platforms));
+  const moved = suite.platforms.filter((platform) => !before.includes(platform));
+  if (moved.length > 0) reasons.push(`its tests ran on ${moved.join(" and ")}, not ${before.join(" or ") || "a platform the base shows"}`);
   const ignored = Math.max(...bases.map((base) => base.ignored ?? 0));
   if (suite.ignored !== null && suite.ignored < ignored) {
     reasons.push(`its ignored tests went from ${ignored} to ${suite.ignored}`);

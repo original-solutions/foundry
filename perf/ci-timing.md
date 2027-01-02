@@ -117,12 +117,12 @@ Only `full` runs can meet the goal.
 | Suite | Compared by |
 |---|---|
 | nextest: Linux, Linux `release-cfg`, macOS | Platform, Cargo profile, nextest profile, binary and test name. The partitions must all be there and agree on the total. The number of partitions may differ from the base |
-| Playwright: main and fresh configs | Project, file and title |
-| Doctests | File, item and kind, such as `compile fail`, from the log. The line number is left out, so a doctest that moved still matches. When one item has several, they are numbered in line order |
-| vitest | The names in `results.json` on both sides, because its log only gives a count. With counts alone the suite is `counts only` and the run is `unverified` |
+| Playwright: main and fresh configs | Platform, project, file and title |
+| Doctests | Platform, file, item and kind, such as `compile fail`, from the log. The line number is left out, so a doctest that moved still matches. When one item has several, they are numbered in line order |
+| vitest | Platform, and the names in `results.json` on both sides, because its log only gives a count. With counts alone the suite is `counts only` and the run is `unverified` |
 | `cargo fmt`, `clippy`, `check` and `build`, `tsc`, `eslint` | No tests to name. The command checks that the same steps passed and that the same commands are in the log, each on the same platform |
 
-A job may be split into parts named `lint (1)`, `lint (2)` and so on, as `test` is. When the two sides split a job differently, its parts are compared together: every step, command and test of the base must be in one of them, on the same platform. A `--shard` or `--partition` option is not a change.
+A job may be split into parts named `lint (1)`, `lint (2)` and so on, as `test` is. When the two sides split a job differently, its parts are compared together: every step, command and test of the base must be in one of them, on the same platform. A `--shard` or `--partition` option is not a change. The parts that run one Playwright, vitest or doctest suite must all be on one platform, because the command does not record which test ran where.
 
 `test`, `release-cfg` and `macos-check` may keep their lint or build steps in one part and their tests in another. Only the parts that run nextest count as partitions, in the order of their numbers, and a single one of `release-cfg` or `macos-check` needs no `--partition`. `test-build` may be split when exactly one of its parts builds the nextest archive. With two archives the command cannot tell which partition ran which, so the run is unverified.
 

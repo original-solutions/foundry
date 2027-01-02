@@ -1327,6 +1327,26 @@ describe("the tests that ran", () => {
     assert.deepEqual(only(judge(newer)).reasons, []);
   });
 
+  test("tests of a split job that ran on another platform are unverified", () => {
+    const relabel = (item, ...names) => {
+      for (const name of names) job(item, name).labels = ["macos-15"];
+      return item;
+    };
+    const web = (id) => split(id, "web", [checks(1, 25), checks(2, 15)]);
+    const both = (key) => new RegExp(`${key}: its tests ran on both linux and macos`);
+    unverified(relabel(shards("200"), "e2e (2)"), both("playwright main"));
+    unverified(relabel(shards("200"), "e2e (2)"), /playwright fresh: its tests ran on macos, not linux/);
+    unverified(relabel(shards("200"), "e2e (2)"), /doctest: its tests ran on macos, not linux/);
+    unverified(relabel(web("200"), "web (2)"), both("vitest"));
+    const renamed = split("200", "web", [{ steps: STEPS.web, lines: [] }, { ...checks(1, 40), steps: ["Unit tests"] }]);
+    unverified(relabel(renamed, "web (2)"), /vitest: its tests ran on macos, not linux/);
+    const silent = evidence("100");
+    editLog(silent, "web", "      Tests  40 passed (40)", "");
+    unverified(evidence("200"), /vitest: its tests ran on linux, not a platform the base shows/, [silent]);
+    unverified(shards("200"), /base run 100: playwright main: its tests ran on both linux and macos/, [relabel(shards("100"), "e2e (2)")]);
+    assert.deepEqual(only(judge(relabel(shards("200"), "e2e (1)", "e2e (2)"), [relabel(shards("100"), "e2e (1)", "e2e (2)")])).reasons, []);
+  });
+
   const BUILD = { steps: ["cargo build --workspace"], lines: group("cargo build --workspace") };
   const become = (item, name, { steps, lines }) => {
     const part = job(item, name);
@@ -1381,12 +1401,11 @@ describe("the tests that ran", () => {
   });
 
   const ARCHIVE = { steps: STEPS["test-build"], lines: group(STEPS["test-build"][0]) };
-  const OTHER = { steps: ["cargo build --workspace"], lines: group("cargo build --workspace") };
 
   test("a test-build split into parts gives its archive and its time", () => {
     for (const parts of [
-      [ARCHIVE, OTHER],
-      [OTHER, ARCHIVE],
+      [ARCHIVE, BUILD],
+      [BUILD, ARCHIVE],
     ]) {
       const item = split("200", "test-build", parts);
       job(item, "test-build (2)").completed_at = at(60);
@@ -1399,9 +1418,9 @@ describe("the tests that ran", () => {
 
   test("a split test-build with two archives or an unsaved log says so", () => {
     unverified(split("200", "test-build", [ARCHIVE, ARCHIVE]), /test-build: 2 archive commands in its logs, so .* cannot be matched/);
-    unverified(split("200", "test-build", [OTHER, OTHER]), /test-build: 0 archive commands in its logs/);
+    unverified(split("200", "test-build", [BUILD, BUILD]), /test-build: 0 archive commands in its logs/);
     for (const name of ["test-build (1)", "test-build (2)"]) {
-      const item = split("200", "test-build", [ARCHIVE, OTHER]);
+      const item = split("200", "test-build", [ARCHIVE, BUILD]);
       delete item.logs[job(item, name).id];
       const { reasons } = only(judge(item));
       assert.ok(reasons.some((reason) => reason.startsWith(`${name}: no log`)), reasons.join("\n"));
