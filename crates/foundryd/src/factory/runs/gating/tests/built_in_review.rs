@@ -205,6 +205,18 @@ fn a_persona_edited_during_a_review_reaches_neither_it_nor_its_retry() {
 }
 
 #[test]
+fn a_dropped_review_of_the_same_commit_is_asked_again_with_the_prompts_it_had() {
+    let mut flow = switched(true);
+    security_says(&mut flow, SECURITY);
+    review_starts(&mut flow);
+    security_says(&mut flow, LATER);
+    flow.rig.step(&flow.run, "review-dropped 2");
+    asked_again(&mut flow);
+    assert!(!flow.has("review-could-not-run "), "{:#?}", flow.steps());
+    assert_eq!(security_sent(&flow), [SECURITY, SECURITY]);
+}
+
+#[test]
 fn a_start_nobody_answered_is_sent_again_with_the_prompts_on_record() {
     let mut flow = switched(true);
     security_says(&mut flow, SECURITY);
