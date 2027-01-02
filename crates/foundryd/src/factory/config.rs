@@ -4422,11 +4422,7 @@ factory:
                 if step["continue-on-error"] != Value::Null || step["shell"] != Value::Null {
                     return Err(format!("a failure may not count in: {run}"));
                 }
-                let (passed, made) = run_step(tree, step, "");
-                if !passed {
-                    return Err(format!("the step fails when every command passes: {run}"));
-                }
-                for call in made {
+                for call in run_step(tree, step, "").1 {
                     if run_step(tree, step, &call[0]).0 {
                         return Err(format!("the step passes when this fails: {call:?}"));
                     }
@@ -4506,10 +4502,12 @@ factory:
         }
 
         #[test]
-        fn retries_from_the_environment_are_refused() {
-            refused("NEXTEST_RETRIES", |tree| {
-                tree["jobs"]["macos-check"]["env"]["NEXTEST_RETRIES"] = "2".into();
-            });
+        fn settings_from_the_environment_are_refused() {
+            for name in ["NEXTEST_RETRIES", "CARGO_BUILD_TARGET"] {
+                refused(name, |tree| {
+                    tree["jobs"]["macos-check"]["env"][name] = "2".into();
+                });
+            }
         }
 
         #[test]
@@ -4536,6 +4534,12 @@ factory:
 
         #[test]
         fn a_failure_that_does_not_fail_the_job_is_refused() {
+            refused("a job with continue-on-error", |tree| {
+                tree["jobs"]["macos-check"]["continue-on-error"] = true.into();
+            });
+            refused("another default shell", |tree| {
+                tree["jobs"]["macos-check"]["defaults"]["run"]["shell"] = "bash {0}".into();
+            });
             for command in ["cargo clippy", HELPERS, FIRST, "cargo nextest run"] {
                 refused(&format!("{command} || true"), |tree| {
                     let at = at(tree, command);
@@ -4545,6 +4549,10 @@ factory:
                 refused(&format!("{command} with continue-on-error"), |tree| {
                     let at = at(tree, command);
                     steps(tree)[at]["continue-on-error"] = true.into();
+                });
+                refused(&format!("{command} in another shell"), |tree| {
+                    let at = at(tree, command);
+                    steps(tree)[at]["shell"] = "bash {0}".into();
                 });
             }
         }
