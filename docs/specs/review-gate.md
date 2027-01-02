@@ -160,8 +160,9 @@ Any machine that can run a Claude session and speaks `BUILT_IN_REVIEW_SINCE`, wi
 The page is first in the menu's **Review Gates** group, above Council Review Gate. Its summary reads `10 of 11 personas`.
 
 - **Header.** "Review Gate" and "Each persona reads every pull request with its own question. All of them run at the same time."
-- **Built-in review**, until the switch-over ends (RG10): a switch with "Foundry reviews pull requests itself. Off uses the review-gate checkout on each machine."
-- **Personas.** One row each: the name, its question, **Edited** when its prompt differs from the default, and a switch. A row opens to its prompt in a text box, with **Reset to default**. An edit of a prompt or a switch goes through the review bar, like every shared setting.
+- **Built-in review**, until the switch-over ends (RG10): a switch with "Foundry reviews pull requests itself. Off uses the review-gate checkout on each machine." While the daemon refuses to turn it on, the switch is disabled with the daemon's reason under it.
+- **Replaced by Council**, a panel that names and links each project where the council decides (council-decisions.md, CD7), under "In these projects Council Review Gate decides, so this gate does not review." It lists projects whose factory is on. With none, there is no panel. When the read of a project's config fails and its setting is not stored, the project is named in a line of its own: "Could not check which review decides for <project>." A config that is missing or does not load is an answer, not a failed read: with no stored setting, the page says nothing of that project.
+- **Personas.** One row each: the name, its question, **Edited** when its prompt differs from the default, and a switch. A row opens to its prompt in a text box, with **Reset to default**. An edit of a prompt or a switch goes through the review bar, like every shared setting. A row whose setting moved under an edit says "This changed elsewhere since you edited it." and does not show the new text; **Discard** shows it. While the page cannot read the settings again, the edits stay and Save is closed with "These settings could not be read again. Press Try again at the top of the page before you save."; while that read runs, with "Reading these settings again…".
 - **Shared rules** and **Checker**, folded at the foot, each with its text in a box, **Edited** and **Reset to default**, as a persona has. Over each box: "Every review depends on this text. An edit can let bad changes merge or stop reviews from finishing. If it breaks, reset it."
 
 The question in the row is the prompt's first bold line, so an edit to it shows. Without one, the row shows the prompt's first line.
@@ -225,7 +226,7 @@ and when it finds at least 10 of the 11 planted defects, and the checker is righ
 
 ## Changes to other work
 
-- **#2788** builds a Review Gate page that only lists projects (council-decisions.md, CD7). Once this spec is approved, that page comes from here, and #2788 adds one panel to it, naming the projects where the council replaced it.
+- **#2788** had a Review Gate page that only lists projects (council-decisions.md, CD7), and a panel on it. [#2901](https://github.com/original-solutions/foundry/issues/2901) builds both, as "Settings → Review Gate" says. #2788 keeps `decides`, its confirmation and what the Director page says.
 - **Documents.** Each issue changes what it makes untrue: the exception for a review machine in `AGENTS.md`, P2b (R4 to R8, "Which machines can review", "A round"), gate-session.md ("The review session"), settled-sessions.md (S2 and S4), flow-board.md, council-decisions.md (CD7), P3-settings.md, `docs/guide/factory.md`, `docs/guide/settings.md` and the feature map.
 - **An ADR** records RG1, RG2, RG6, the deletion of transcripts, and that the gate's own code gets no hold ("Risks").
 

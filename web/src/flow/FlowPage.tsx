@@ -33,7 +33,7 @@ import { bringCard, pageInView } from "./PhoneColumns";
 import { NeedView, WalkButton } from "./NeedView";
 import { needOf, needTitle } from "./needText";
 import { STAGE_DOT } from "./look";
-import { type Column, COLUMN_NAMES, COLUMNS, type FlowBoard, type FlowCard as Placed, headers, upNextGroups } from "./place";
+import { BUILDING_SHOWN, type Column, COLUMN_NAMES, COLUMNS, type FlowBoard, type FlowCard as Placed, headers, upNextGroups } from "./place";
 import { type QueueGroup, showGroup, UpNext, upNextOrder, useShownGroups } from "./UpNext";
 import { useNow } from "../StepsPanel";
 import { NO_RUN_SLOT } from "../generated/limits";
@@ -60,7 +60,7 @@ declare module "@tanstack/history" {
 const LOOK: Record<Column, { label: string; dot: string; tone?: string; shown?: number }> = {
   need: { label: "NEED YOU", dot: STAGE_DOT.need, tone: "text-(--flow-accent-text)" },
   next: { label: "UP NEXT", dot: STAGE_DOT.next },
-  building: { label: "BUILDING", dot: STAGE_DOT.building, shown: 6 },
+  building: { label: "BUILDING", dot: STAGE_DOT.building, shown: BUILDING_SHOWN },
   gate: { label: "GATE", dot: STAGE_DOT.gate },
   merge: { label: "READY FOR MERGE", dot: STAGE_DOT.merge, tone: "text-(--flow-ok)" },
 };
@@ -77,6 +77,20 @@ const ASIDE = "cursor-pointer whitespace-nowrap text-(--flow-warn) hover:underli
 const view = (card: Placed) => recordViewed(card, titleOf(card));
 
 const hasPeek = (card: Placed) => card.kind === "run" || card.kind === "manual";
+
+const leftOf = (card: Placed): Placed => ({
+  ...card,
+  title: titleOf(card),
+  workspaces: [],
+  terminals: [],
+  shadows: undefined,
+  lead: undefined,
+  run: undefined,
+  ended: undefined,
+  ready: undefined,
+  reasons: undefined,
+  items: [],
+});
 
 export function boardKey(event: KeyboardEvent): boolean {
   if (event.metaKey || event.ctrlKey || event.altKey || typing(event.target)) return false;
@@ -308,7 +322,12 @@ export function FlowPage({
     if (router.history.location.state.blockedPushed === true) router.history.back();
     else void navigate({ to: ".", search: (s) => ({ ...s, blocked: undefined }), replace: true });
   };
-  if (chosen !== undefined && selected === undefined) {
+  const peeking = peekOpen && selected !== undefined && hasPeek(selected) ? selected : undefined;
+  const [last, setLast] = useState<Placed>();
+  if (peeking !== undefined && peeking !== last) setLast(peeking);
+  const [rowHeld, setRowHeld] = useState(false);
+  const left = useMemo(() => (last && peekOpen && rowHeld && chosen && selected === undefined && followed(all, chosen.key, chosen.id) === undefined ? leftOf(last) : undefined), [last, peekOpen, rowHeld, chosen, selected, all]);
+  if (chosen !== undefined && selected === undefined && left === undefined) {
     setChosen(undefined);
     setPeekOpen(false);
   }
@@ -317,7 +336,7 @@ export function FlowPage({
     view(card);
     setFacing({ key: card.key, id: idOf(card) });
   };
-  const peeking = peekOpen && selected !== undefined && hasPeek(selected) ? selected : undefined;
+  const peekCard = peeking ?? left;
   const shown = faced ?? peeking;
   const peeked = shown && idOf(shown);
   const { changes } = useChanges();
@@ -389,6 +408,11 @@ export function FlowPage({
       return;
     }
     if (event.key === " ") {
+      if (left !== undefined) {
+        event.preventDefault();
+        setPeekOpen(false);
+        return;
+      }
       if (selected === undefined) return;
       event.preventDefault();
       if (!hasPeek(selected)) return;
@@ -664,7 +688,7 @@ export function FlowPage({
           }}
         />
       )}
-      {peeking && <FlowPeek key={chosen?.key} card={peeking} projects={settings.projects} here={here} ahead={ahead.runs.get(peeking.key)} onClose={closePeek} />}
+      {peekCard && <FlowPeek key={chosen?.key} card={peekCard} left={left !== undefined} projects={settings.projects} here={here} ahead={peeking && ahead.runs.get(peeking.key)} onHold={setRowHeld} onClose={closePeek} />}
     </div>
   );
 }
