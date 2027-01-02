@@ -4,11 +4,11 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryOverview, FactorySettings, FactoryStatus, FactoryWaiting, LiveRun } from "./api";
 import { factoryKey } from "./factory";
-import { ClaimBanner } from "./FactoryDial";
+import { ClaimBanner, type Slots } from "./FactoryDial";
 import { emptyState, fleet, type MachineView } from "./fleet";
 import { EFFORTS, MIN_PROTOCOL, POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
 import type { MachineHeld } from "./generated/wire";
-import { SettingsFactory } from "./SettingsFactory";
+import { relatedSettings, SettingsFactory } from "./SettingsFactory";
 import { pickSetting } from "./settingSpots";
 import { ME, OTHER, sample, settings, workspace } from "./test-fixtures";
 import { fakeDaemon, json, mockFetch, pageProps, renderApp } from "./test-utils";
@@ -100,6 +100,31 @@ describe("ClaimBanner", () => {
     expect(banner.getAttribute("data-changed")).toBe(changed);
     expect(banner.getAttribute("data-moved")).toBe(stale);
     expect(banner.className.includes("border-l-amber-400")).toBe(marks.stale);
+  });
+
+  const slotBar = (slots: Slots) => {
+    const { container } = render(<ClaimBanner id="claims" paused={false} summary="" slots={slots} changed={false} stale={false} onChange={vi.fn()} />);
+    const bar = container.querySelector("[aria-hidden].h-1\\.5");
+    return bar && [...bar.children].map((part) => [/bg-\(--set-(\w+)\)/.exec(part.className)![1], (part as HTMLElement).style.width]);
+  };
+
+  it("draws a cell a slot: building, in review, freeing up, then free", () => {
+    expect(slotBar({ room: 6, runs: 4, building: 2, reviewing: 1, freeing: 1 })?.map(([tone]) => tone)).toEqual(["accent", "accent", "codex", "accent", "border", "border"]);
+  });
+
+  it("draws no more cells than there are slots, and no bar with none", () => {
+    expect(slotBar({ room: 2, runs: 3, building: 1, reviewing: 2, freeing: 0 })?.map(([tone]) => tone)).toEqual(["accent", "codex"]);
+    expect(slotBar({ room: 0, runs: 1, building: 1, reviewing: 0, freeing: 0 })).toBeNull();
+  });
+
+  it("draws one part a state, each as wide as its share, once the slots are too many for cells", () => {
+    expect(slotBar({ room: 40, runs: 0, building: 0, reviewing: 0, freeing: 0 })).toHaveLength(40);
+    expect(slotBar({ room: 1000, runs: 400, building: 250, reviewing: 100, freeing: 50 })).toEqual([
+      ["accent", "25%"],
+      ["codex", "10%"],
+      ["accent", "5%"],
+      ["border", "60%"],
+    ]);
   });
 });
 
@@ -197,30 +222,38 @@ describe("SettingsFactory", () => {
     expect(screen.getByText("How every machine runs work. Shared by the whole fleet, so a change here applies everywhere.")).toBeDefined();
     const group = (name: string) => screen.getByRole("region", { name });
     const labels = (name: string) => within(group(name)).getAllByText((_, el) => el?.matches("[data-row] > div:first-child > :first-child") ?? false).map((el) => el.textContent);
-    expect(labels("Runs")).toEqual(["Model", "Effort", "Build agent", "Runs at once", "Gates at once"]);
+    expect(labels("Runs")).toEqual(["Model", "Effort", "Runs at once", "Gates at once"]);
     expect(within(group("Runs")).getByText("What each run starts with, and how many run at once")).toBeDefined();
     expect(labels("When the model pool is spent")).toEqual(["Hold back"]);
     expect(labels("Timing")).toEqual(["Look for issues every", "Check PRs for feedback every"]);
+    expect(labels("Build agent")).toEqual(["Build agent"]);
   });
 
-  it("opens with a green banner claiming new issues, its switch reading On, and a click turns it red and Off and waits in the bar", async () => {
+  it("opens with a green banner claiming new issues, its switch reading On, and a click turns it grey and Off and waits in the bar", async () => {
     await show();
     expect(claim().checked).toBe(true);
     expect(within(banner()).getByText("Claiming new issues")).toBeDefined();
     expect(within(banner()).getByText("On")).toBeDefined();
-    expect(within(banner()).getByText("Runs already going carry on")).toBeDefined();
-    expect(banner().className).toContain("border-(--set-ok)/50");
+    expect(within(banner()).getByText("Active runs finish if turned off")).toBeDefined();
+    expect(banner().className).toContain("outline-(--set-ok)/47");
     fireEvent.click(claim());
     expect(claim().checked).toBe(false);
-    expect(within(banner()).getByText("Not claiming new issues")).toBeDefined();
+    expect(within(banner()).getByText("Claiming new issues")).toBeDefined();
     expect(within(banner()).getByText("Off")).toBeDefined();
-    expect(banner().className).toContain("border-(--set-err)/50");
+    expect(within(banner()).getAllByText("Active runs will finish.")).toHaveLength(2);
+    expect(banner().className).toContain("outline-(--set-border)");
     expect(banner().getAttribute("data-changed")).toBe("true");
     expect(bar()?.textContent).toContain("Claim new issues on → off");
   });
 
   it("says under the banner's title how many runs go and gates check, and how often it looks for issues", async () => {
     await showBusy(busy([run(1), run(2, { holds_gate: true })]));
+    expect(within(banner()).getByText("2 of 3 runs going · 1 of 2 gates checking · looks for issues every 30 s")).toBeDefined();
+  });
+
+  it("still says how often it looks for issues while claiming off waits in the bar", async () => {
+    await showBusy(busy([run(1), run(2, { holds_gate: true })]));
+    fireEvent.click(claim());
     expect(within(banner()).getByText("2 of 3 runs going · 1 of 2 gates checking · looks for issues every 30 s")).toBeDefined();
   });
 
@@ -405,16 +438,16 @@ describe("SettingsFactory", () => {
   });
 
   describe("Claim new issues, on the shared switch", () => {
-    it("loads a paused factory red and Off, draws its track in the status tone, and turning it on sends paused false", async () => {
+    it("loads a paused factory grey and Off, draws its track in the status tone, and turning it on sends paused false", async () => {
       const calls = mockFetch(json(200, overview({ paused: true })), json(200, { settings: saved }), json(200, overview()));
       await renderApp(<SettingsFactory {...pageProps()} />);
       await screen.findByLabelText("Runs at once");
       const track = () => claim().parentElement!.querySelector<HTMLElement>("[data-switch-track]")!;
       expect(claim().checked).toBe(false);
-      expect(within(banner()).getByText("Not claiming new issues")).toBeDefined();
+      expect(within(banner()).getByText("Claiming new issues")).toBeDefined();
       expect(within(banner()).getByText("Off")).toBeDefined();
       expect(track().hasAttribute("data-checked")).toBe(false);
-      expect(track().className).toContain("bg-(--set-err)/15");
+      expect(track().className).toContain("bg-(--set-bg)");
       fireEvent.click(claim());
       expect(claim().checked).toBe(true);
       expect(track().hasAttribute("data-checked")).toBe(true);
@@ -567,7 +600,72 @@ describe("SettingsFactory", () => {
       expect(fact("Gate").textContent).toBe("1of 2 allowed");
       expect(fact("Waiting").textContent).toBe("2+1 blocked");
       expect(fact("Slots").firstElementChild?.className).not.toContain("text-(--set-warn)");
-      expect(screen.getByText("A new model or effort applies to new runs, and to the next review or gate session of a run already going. That run's builds can keep the model they started with.")).toBeDefined();
+      const note = screen.getByText("Changes apply to the next run claimed. Runs already going keep the settings they started with.");
+      expect(note.nextElementSibling?.textContent).toBe("The exception is a new model or effort: a run already going uses it for its next review or gate session, and a run on Claude also uses a new effort for its next build round.");
+    });
+
+    it("counts a run asked to stop as freeing up, apart from those building and their average", async () => {
+      await showBusy(busy([run(1, { minutes_used: 40 }), run(2, { minutes_used: 200, stop_requested: true })]));
+      expect(fact("Slots").textContent).toBe("2/31 freeing up");
+      expect(fact("Building").textContent).toBe("1avg 40 min");
+      expect(screen.getByText("1 building · 0 in review · 1 freeing up")).toBeDefined();
+    });
+
+    it("counts the slots the machines have room for when they have fewer than Runs at once", async () => {
+      const limits = { max_sessions: 2, max_load_per_core: 2, min_free_disk: 0 };
+      const given = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }], limits: { [ME]: limits } });
+      mockFetch(json(200, { settings: saved, projects: [project(busy([run(1), run(2)]))] } satisfies FactoryOverview));
+      await renderApp(<SettingsFactory {...pageProps({ state: { ...emptyState, synced: true, settings: given }, machines: fleet([], given) })} />);
+      await screen.findByLabelText("Runs at once");
+      expect(fact("Slots").textContent).toBe("2/2");
+      expect(fact("Slots").firstElementChild?.className).toContain("text-(--set-warn)");
+      expect(screen.getByText("2 of 2 slots busy")).toBeDefined();
+    });
+
+    it("counts the runs a paused machine still holds as slots, and no more of its room", async () => {
+      const limits = { max_sessions: 2, max_load_per_core: 2, min_free_disk: 0 };
+      const given = settings({
+        machines: [
+          { id: ME, name: "studio", address: "", key: "" },
+          { id: OTHER, name: "laptop", address: "", key: "" },
+        ],
+        limits: { [ME]: limits, [OTHER]: limits },
+        paused: [OTHER],
+      });
+      const runs = [run(1), run(2, { machine: OTHER })];
+      mockFetch(json(200, { settings: { ...saved, max_runs: 9 }, projects: [project(busy(runs))] } satisfies FactoryOverview));
+      await renderApp(<SettingsFactory {...pageProps({ state: { ...emptyState, synced: true, settings: given }, machines: fleet([], given).map((m) => ({ ...m, status: "online" as const })) })} />);
+      await screen.findByLabelText("Runs at once");
+      expect(fact("Slots").textContent).toBe("2/3");
+      expect(fact("Slots").firstElementChild?.className).not.toContain("text-(--set-warn)");
+    });
+
+    it("is not amber while a machine has room, though another holds more runs than its lowered limit", async () => {
+      const limits = (max_sessions: number) => ({ max_sessions, max_load_per_core: 2, min_free_disk: 0 });
+      const given = settings({
+        machines: [
+          { id: ME, name: "studio", address: "", key: "" },
+          { id: OTHER, name: "laptop", address: "", key: "" },
+        ],
+        limits: { [ME]: limits(2), [OTHER]: limits(1) },
+      });
+      const runs = [run(1), ...[2, 3, 4].map((n) => run(n, { machine: OTHER }))];
+      mockFetch(json(200, { settings: { ...saved, max_runs: 9 }, projects: [project(busy(runs))] } satisfies FactoryOverview));
+      await renderApp(<SettingsFactory {...pageProps({ state: { ...emptyState, synced: true, settings: given }, machines: fleet([], given).map((m) => ({ ...m, status: "online" as const })) })} />);
+      await screen.findByLabelText("Runs at once");
+      expect(fact("Slots").textContent).toBe("4/5");
+      expect(fact("Slots").firstElementChild?.className).not.toContain("text-(--set-warn)");
+    });
+
+    it("counts Runs at once, not the machines' room, while a project can build on Vims", async () => {
+      const limits = { max_sessions: 2, max_load_per_core: 2, min_free_disk: 0 };
+      const given = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }], limits: { [ME]: limits }, project_host: { p1: { kind: "vims", on: true, paused: false, login: "", template: "t", gate_template: "" } } });
+      mockFetch(json(200, { settings: saved, projects: [project(busy([run(1), run(2)]))] } satisfies FactoryOverview));
+      await renderApp(<SettingsFactory {...pageProps({ state: { ...emptyState, synced: true, settings: given }, machines: fleet([], given) })} />);
+      await screen.findByLabelText("Runs at once");
+      expect(fact("Slots").textContent).toBe("2/3");
+      expect(fact("Slots").firstElementChild?.className).not.toContain("text-(--set-warn)");
+      expect(screen.getByText("2 of 3 slots busy")).toBeDefined();
     });
 
     it("marks Slots amber when every slot is taken, and gives no average or blocked count with none", async () => {
@@ -583,6 +681,98 @@ describe("SettingsFactory", () => {
       expect(fact("Slots").textContent).toBe("1/3");
       expect(row("Runs at once").textContent).toContain("1 going now");
     });
+  });
+
+  describe("below a wide screen", () => {
+    const narrow = (px: number) =>
+      vi.stubGlobal("matchMedia", (media: string) => ({ matches: px >= (media.includes("rem") ? 16 : 1) * Number(/[\d.]+/.exec(media)![0]), media, addEventListener: () => {}, removeEventListener: () => {} }));
+    const follows = (first: Element, next: Element) => !!(first.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const INTRO = "How every machine runs work. Shared by the whole fleet, so a change here applies everywhere.";
+    const about = (name: string) => {
+      const group = screen.getByRole("region", { name });
+      return document.getElementById(group.getAttribute("aria-describedby")!)!;
+    };
+
+    it.each([390, 1024])("keeps one Related settings with its three links at %i wide when the factory cannot be read", async (px) => {
+      narrow(px);
+      mockFetch(json(500, { error: "the factory could not be read" }));
+      await renderApp(<SettingsFactory {...pageProps()} />);
+      await screen.findByRole("alert");
+      const related = screen.getByRole("region", { name: "Related settings" });
+      expect(within(related).getAllByRole("link").map((a) => a.textContent)).toEqual(["Project overrides", "Machine limits", "Review Gate"]);
+    });
+
+    it("puts the intro after Right now and each group's line after its rows on a phone", async () => {
+      narrow(390);
+      await show();
+      const intro = screen.getByText(INTRO);
+      expect(follows(panel(), intro)).toBe(true);
+      expect(screen.getByRole("region", { name: "Factory" }).getAttribute("aria-describedby")).toBe(intro.id);
+      expect(about("Runs").textContent).toBe("What each run starts with, and how many run at once");
+      expect(follows(row("Gates at once"), about("Runs"))).toBe(true);
+      expect(about("Build agent").textContent).toBe("The Director always uses fable.");
+      expect(follows(row("Build agent"), about("Build agent"))).toBe(true);
+    });
+
+    it.each([390, 1024, 1440])("puts the unsaved changes after the page's last part at %i wide", async (px) => {
+      narrow(px);
+      await show();
+      type("Gates at once", "4");
+      expect(follows(screen.getByRole("region", { name: "Status" }), bar()!)).toBe(true);
+      expect(follows(panel(), bar()!)).toBe(px < 1280);
+    });
+  });
+
+  describe("Related settings", () => {
+    const related = () => screen.getByRole("region", { name: "Related settings" });
+
+    it("links to the projects, the machines and the Review Gate", async () => {
+      await show();
+      const links = within(related()).getAllByRole("link");
+      expect(links.map((a) => [a.textContent, a.getAttribute("href")])).toEqual([
+        ["Project overrides", "/settings/projects"],
+        ["Machine limits", "/settings/machines"],
+        ["Review Gate", "/settings/review-gate"],
+      ]);
+    });
+
+    it("links only to the pages Settings has", () => {
+      expect(relatedSettings([{ category: "projects" }, { category: "review-gate" }])).toEqual([
+        { category: "projects", label: "Project overrides" },
+        { category: "review-gate", label: "Review Gate" },
+      ]);
+    });
+  });
+
+  it("keeps Build agent and then Status below the drawn settings", async () => {
+    await show();
+    const at = ["Timing", "Build agent", "Status"].map((name) => screen.getByRole("region", { name }));
+    expect(at[0]!.compareDocumentPosition(at[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(at[1]!.compareDocumentPosition(at[2]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("says on a phone that matching issues wait only while Hold back holds some back", async () => {
+    await show();
+    const waits = () => screen.queryByText("Matching issues wait until an account is available.");
+    expect(waits()).toBeNull();
+    fireEvent.change(screen.getByRole("combobox", { name: "Hold back" }), { target: { value: "defer_bulk" } });
+    expect(waits()).not.toBeNull();
+    fireEvent.change(screen.getByRole("combobox", { name: "Hold back" }), { target: { value: "ignore" } });
+    expect(waits()).toBeNull();
+  });
+
+  it("opens and closes a row's help on a phone from the button beside its label", async () => {
+    await show();
+    const help = within(row("Runs at once")).getByText("How many runs build at the same time across the fleet.");
+    const about = screen.getByRole("button", { name: "About Runs at once" });
+    expect(help.className).toContain("max-md:hidden");
+    expect(about.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(about);
+    expect(about.getAttribute("aria-expanded")).toBe("true");
+    expect(help.className).not.toContain("max-md:hidden");
+    fireEvent.click(about);
+    expect(help.className).toContain("max-md:hidden");
+    expect(bar()).toBeNull();
   });
 
   it("keeps the change and shows the daemon's refusal beside Save when it names no field", async () => {
@@ -878,9 +1068,10 @@ describe("SettingsFactory", () => {
   });
 
   describe("known model and effort pickers", () => {
-    it("says under Model what a run starts with, and that the Director always uses fable", async () => {
+    it("says under Model what a run starts with, and under Build agent that the Director always uses fable", async () => {
       await show();
-      expect(within(row("Model")).getByText("The model a run's session starts with. The Director always uses fable.")).toBeDefined();
+      expect(within(row("Model")).getByText("The model a run's session starts with.")).toBeDefined();
+      expect(within(screen.getByRole("region", { name: "Build agent" })).getByText(/The Director always uses fable\.$/)).toBeDefined();
     });
 
     it("picks the model from the known list, fable included, and the effort from one segment per effort", async () => {
@@ -1024,8 +1215,8 @@ describe("SettingsFactory setting access", () => {
 describe("builds on Codex", () => {
   const HALF = "Choose a Codex model and an effort for builds.";
   const codex = { model: "gpt-5.6-sol", effort: "medium" };
-  const claudeModelHelp = "The model a run's session starts with. The Director always uses fable.";
-  const codexModelHelp = "Review and gate sessions start with this model. Builds run on Codex, with the model and effort set for it. The Director always uses fable.";
+  const claudeModelHelp = "The model a run's session starts with.";
+  const codexModelHelp = "Review and gate sessions start with this model. Builds run on Codex, with the model and effort set for it.";
   const codexEffortHelp = "The effort review and gate sessions start with. A build starts with the Codex effort.";
   const held: Record<string, MachineHeld> = { [ME]: { logins: [], skill: true, default: null, gateway: { key: true, management: false }, vims: null, agents: [{ provider: "codex", models: [{ model: "gpt-5.6-sol", efforts: ["low", "medium"] }] }] } };
   const maybe = (label: string) => screen.queryByLabelText(label);

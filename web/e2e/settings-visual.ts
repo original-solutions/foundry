@@ -27,6 +27,7 @@ export interface Comparison {
   layer?: string;
   reference?: Leave<string>;
   app?: (pane: Locator) => Leave<Locator>;
+  hover?: (pane: Locator) => Locator;
   timeout?: number;
 }
 
@@ -70,7 +71,8 @@ export function leaveOut(page: Page, { remove = [], blank = [] }: Leave<string>)
     ({ remove, blank }) => {
       const wrong: string[] = [];
       const find = (path: string) => {
-        const names = path.split("/");
+        const [, layers = path, nth = "1", count = "1"] = /^(.*)#(\d+) of (\d+)$/.exec(path) ?? [];
+        const names = layers.split(/(?<! )\/(?! )/);
         const up = names.at(-1) === "..";
         const matches = [
           ...document.querySelectorAll<HTMLElement>(
@@ -79,8 +81,8 @@ export function leaveOut(page: Page, { remove = [], blank = [] }: Leave<string>)
         ];
         const outermost = matches.filter((layer) => !matches.some((other) => other !== layer && other.contains(layer)));
         const found = up ? outermost.flatMap((layer) => layer.parentElement ?? []) : outermost;
-        if (found.length !== 1) wrong.push(`${path}: ${found.length}`);
-        return found.length === 1 ? found[0]! : undefined;
+        if (found.length !== Number(count)) wrong.push(`${path}: ${found.length}`);
+        return found.length === Number(count) ? found[Number(nth) - 1] : undefined;
       };
       const removed = remove.map(find);
       const blanked = blank.map(find);
@@ -147,7 +149,7 @@ async function fitWindow(page: Page, pane: Locator, wanted: { width: number; hei
   }
 }
 
-export async function compareSettings(page: Page, guard: Guard, { theme, frame, open, name = frame, layer = "Page", reference = {}, app, timeout }: Comparison) {
+export async function compareSettings(page: Page, guard: Guard, { theme, frame, open, name = frame, layer = "Page", reference = {}, app, hover, timeout }: Comparison) {
   await page.setViewportSize(WINDOW);
   const drawn = await openReference(page, guard, theme, frame, layer);
   expect(await leaveOut(page, reference), "the layers the reference does not hold exactly once").toEqual([]);
@@ -158,6 +160,7 @@ export async function compareSettings(page: Page, guard: Guard, { theme, frame, 
   await fitWindow(page, pane, expected.box);
   await leaveOutOfApp(app?.(pane) ?? {});
   await settle(page, guard);
+  await hover?.(pane).hover();
 
   const stem = `${name}-${theme}`;
   snapshotOf(renders, `${stem}.png`, expected.png);

@@ -11,6 +11,12 @@ const solid = {
   knob: "top-[3px] left-[3px] size-5",
   slid: "translate-x-5",
 };
+
+const outlined = {
+  track: "h-7 w-12 outline-1 outline-offset-[-0.5px] outline-solid",
+  knob: "top-1 left-1 size-5",
+  slid: "translate-x-5",
+};
 const small = {
   track: "h-[22px] w-10 outline-1 outline-offset-[-0.5px] outline-solid max-md:h-[27px] max-md:w-[47px]",
   knob: "top-0.5 left-0.5 size-[18px] max-md:size-[23px]",
@@ -19,7 +25,7 @@ const small = {
 
 const TONES = {
   accent: { ...soft, on: "border-(--set-accent)/60 bg-(--set-accent)/20", knobOn: "bg-(--set-accent)", off: "border-(--set-border) bg-(--set-raised)", knobOff: "bg-(--set-muted)" },
-  status: { ...soft, on: "border-(--set-ok)/60 bg-(--set-ok)/20", knobOn: "bg-(--set-ok)", off: "border-(--set-err)/60 bg-(--set-err)/15", knobOff: "bg-(--set-err)" },
+  status: { ...outlined, on: "outline-(--set-ok)/60 bg-(--set-ok)/20", knobOn: "bg-(--set-ok)", off: "outline-(--set-dim) bg-(--set-bg)", knobOff: "bg-(--set-muted)" },
   solid: { ...solid, on: "bg-(--set-accent) outline-(--set-accent)", knobOn: "bg-(--set-on-accent)", off: "bg-(--set-bg) outline-(--set-dim)", knobOff: "bg-(--set-muted)" },
   gate: { ...small, on: "outline-(--set-ok-track)/60 bg-(--set-ok-track)/20", knobOn: "bg-(--set-ok)", off: "outline-(--set-border) bg-(--set-raised)", knobOff: "bg-(--set-dim)" },
   experiment: { ...drawn, on: "border-(--set-ok-text) bg-(--set-ok)/20", knobOn: "bg-(--set-ok)", off: "border-(--set-dim) bg-(--set-bg)", knobOff: "bg-(--set-muted)" },
