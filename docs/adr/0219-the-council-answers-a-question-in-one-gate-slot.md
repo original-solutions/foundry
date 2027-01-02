@@ -1,6 +1,6 @@
 # 219. The council answers a question in one gate slot
 
-Status: accepted, 2027-01-02
+Status: accepted, 2027-01-02. Amended by [ADR 0220](0220-the-council-runs-with-the-members-that-are-available.md): the members that are available answer, and members on fewer than two models decide nothing
 
 Amends [ADR 0195](0195-the-council-s-members-lenses-and-gate-are-stored-before-they-work.md): the members it stores now answer.
 

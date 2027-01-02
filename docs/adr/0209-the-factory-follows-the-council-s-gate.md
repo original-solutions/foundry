@@ -1,6 +1,6 @@
 # 209. The factory follows the council's gate
 
-Status: accepted, 2027-01-01
+Status: accepted, 2027-01-01. Amended by [ADR 0220](0220-the-council-runs-with-the-members-that-are-available.md): a list is ready while one machine can run one of its entries, and the gate session goes to the machine with the most available seats
 
 Amends [ADR 0148](0148-the-factory-merges-only-under-the-councils-merge-rule.md), [ADR 0180](0180-a-council-review-keeps-the-seats-it-started-with.md) and [ADR 0195](0195-the-council-s-members-lenses-and-gate-are-stored-before-they-work.md).
 
