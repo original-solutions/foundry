@@ -798,6 +798,20 @@ describe("factory build session", () => {
       expect(shown.calls(["run-resume"])).toEqual([]);
     });
 
+    it("forgets a failed resume asked on the card, which keeps no message, when the board is left", async () => {
+      fakeDaemon({ [RESUME]: () => json(500, { error: "the write failed" }) });
+      const shown = await besideItsCard(resumable());
+      shown.close();
+      fireEvent.click(within(shown.board).getByTestId("resume-run"));
+      fireEvent.click(within(shown.board).getByRole("button", { name: "Resume now" }));
+      await screen.findByText("the write failed");
+      shown.leave();
+      shown.comeBack();
+      fireEvent.click(screen.getAllByTestId("resume-run")[0]!);
+      expect(screen.getAllByRole("button", { name: "Resume now" }).length).toBeGreaterThan(0);
+      expect(screen.queryByText("the write failed")).toBeNull();
+    });
+
     it("is gone once the run was resumed from its card", async () => {
       fakeDaemon({ [RESUME]: () => json(200, { asked: true }) });
       const shown = await besideItsCard(resumable());
@@ -2988,9 +3002,12 @@ describe("flow peek director", () => {
 
     it("offers the same draft again long after it was sent and the board was left", async () => {
       const shown = await sendingEdited();
-      await shown.sending.answer(new Response(null, { status: 204 }));
-      await waitFor(() => expect(learningOf(shown.drawer())).not.toBeNull());
-      await longBefore(shown.leave);
+      await longBefore(async () => {
+        await shown.sending.answer(new Response(null, { status: 204 }));
+        await act(async () => void (await vi.advanceTimersByTimeAsync(1)));
+        expect(learningOf(shown.drawer())).not.toBeNull();
+        shown.leave();
+      });
       shown.comeBack();
       expect(within(footOf(shown.drawer())).getByRole<HTMLButtonElement>("button", { name: "Edit" }).disabled).toBe(false);
     });
