@@ -923,7 +923,7 @@ fn factory_items(
                 Kind::AppLacksActions,
                 project.id,
                 writer,
-                "GitHub App cannot stop CI runs".to_owned(),
+                crate::raise::title(Kind::AppLacksActions).to_owned(),
                 format!("{slug} may not write to Actions on {repo}"),
                 "Set the App's repository permission Actions to Read and write on GitHub, then \
                  have the owner of the installation accept the change"
