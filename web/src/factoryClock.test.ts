@@ -73,6 +73,7 @@ describe("two further factory passes", () => {
     ["a good pass on each side of a change of writer", [passes, becomes({ writer: "another" }), passes]],
     ["a good pass on each side of a change of generation", [passes, becomes({ generation: 5 }), passes]],
     ["a good pass on each side of a pass count that went back", [passes, becomes({ pass: 3 }), passes]],
+    ["a good pass on each side of a pass count that went back and then past where it was", [passes, becomes({ pass: 3 }), becomes({ pass: 11 }), passes]],
     ["a project with no writer", [becomes({ writer: null }), passes, passes]],
   ])("are not seen in %s", async (_, turns) => {
     const { state, error, unused } = await watched(turns);
