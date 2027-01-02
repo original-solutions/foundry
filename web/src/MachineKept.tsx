@@ -6,6 +6,8 @@ import { hostTokenAccess, machineAccess } from "./machineAccess";
 import { integrations } from "./integrations";
 import { gatewayKeys } from "./landing";
 import { clearSecret, failure, setDefaultLogin, storeSecret } from "./machineSecrets";
+import { CircleDashedIcon, KeyRoundIcon } from "./machineIcons";
+import { machineButton } from "./MachinesHead";
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
 import { button, compactButton, compactDangerButton, lostFocus, primaryButton } from "./Modal";
 import { SettingInput } from "./SettingSelect";
@@ -38,7 +40,7 @@ function useSend(name: string) {
 
 function Line({ result }: { result: Result }) {
   if (!result) return null;
-  const tone = result.tone === "ok" ? "text-emerald-300" : result.tone === "unconfirmed" ? "text-amber-300" : "text-red-300";
+  const tone = result.tone === "ok" ? "text-(--set-ok)" : result.tone === "unconfirmed" ? "text-(--set-warn)" : "text-(--set-err)";
   return (
     <p role={result.tone === "ok" ? "status" : "alert"} className={`mt-1 text-xs ${tone}`}>
       {result.text}
@@ -50,14 +52,14 @@ export function MachineKept(props: { machine: MachineView; held?: MachineHeld; c
   const { machine, held, capabilities, here, login, open } = props;
   const access = machineAccess(machine, capabilities, here).kept;
   return (
-    <Section title="Kept on this machine" sub={`Secrets stay on ${machine.name} and are never shared.`}>
+    <Section title="Kept on this machine" sub={`Secrets stay on ${machine.name} and are never shared.`} className="[&>header]:pt-[3px] [&>header]:pb-2 [&>header_p]:leading-[15px]">
       {!access.editable && <Banner machine={machine} reason={access.reason} />}
       <Logins machine={machine} held={held} editable={access.editable} here={here} prefill={login} landed={open === "github"} />
       <Keys machine={machine} held={held} editable={access.editable} open={open} />
       <HostTokens machine={machine} held={held} capabilities={capabilities} here={here} open={open} />
       <NotifyWebhook machine={machine} held={held} editable={access.editable} capabilities={capabilities} here={here} />
       <Gateway machine={machine} held={held} capabilities={capabilities} here={here} />
-      <p className="pt-3 text-[12px] text-(--set-dim)">Session keys: {sessionKeysText(held?.session_keys)}</p>
+      <p data-testid="kept-session-keys" className="pt-3 text-[12px] text-(--set-dim)">Session keys: {sessionKeysText(held?.session_keys)}</p>
     </Section>
   );
 }
@@ -67,14 +69,6 @@ export function KeyIcon() {
     <svg aria-hidden="true" width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-(--set-muted)">
       <circle cx="9.6" cy="5.4" r="3.9" />
       <path d="M6.8 8.2 1.5 13.5h2.6v-1.7h1.7v-1.7h1.1M10.6 4.4h.01" />
-    </svg>
-  );
-}
-
-function UnsetIcon() {
-  return (
-    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.3" strokeDasharray="2.6 1.9" className="shrink-0 text-(--set-warn)">
-      <circle cx="7.5" cy="7.5" r="6" />
     </svg>
   );
 }
@@ -89,13 +83,13 @@ function useDisclosed(landed: boolean) {
   return [open, setOpen] as const;
 }
 
-function KeptRow({ title, state, unset = false, action, children }: { title: string; state: ReactNode; unset?: boolean; action?: ReactNode; children?: ReactNode }) {
+function KeptRow({ title, state, unset = false, testId, action, children }: { title: string; testId?: string; state: ReactNode; unset?: boolean; action?: ReactNode; children?: ReactNode }) {
   return (
-    <div className="border-b border-(--set-border) py-2">
-      <div className="flex min-h-[34px] items-center gap-3">
-        {unset ? <UnsetIcon /> : <KeyIcon />}
-        <span className="min-w-0 flex-1 text-[13px] text-(--set-text) @3xl:max-w-[33%]">{title}</span>
-        <span className={`min-w-0 truncate font-flow-mono text-[12px] @3xl:flex-1 ${unset ? "text-(--set-warn)" : "text-(--set-muted)"}`}>{state}</span>
+    <div data-testid={testId} className="border-b border-(--set-border) pt-2.5 pb-[11px]">
+      <div className="flex min-h-[30px] items-center gap-3">
+        {unset ? <CircleDashedIcon className="text-(--set-warn)" /> : <KeyRoundIcon className="text-(--set-muted)" />}
+        <span className="min-w-0 flex-1 text-[13px] leading-4 text-(--set-text) @3xl:w-[220px] @3xl:flex-none">{title}</span>
+        <span className={`min-w-0 truncate font-flow-mono text-[12px] leading-4 @3xl:flex-1 ${unset ? "text-(--set-warn)" : "text-(--set-muted)"}`}>{state}</span>
         {action}
       </div>
       {children}
@@ -103,10 +97,10 @@ function KeptRow({ title, state, unset = false, action, children }: { title: str
   );
 }
 
-const panel = "pb-2 pl-[27px]";
+const panel = "pt-2 pl-[26px]";
 
 const RowAction = ({ label, name, disabled, onClick }: { label: string; name?: string; disabled?: boolean; onClick: () => void }) => (
-  <button type="button" aria-label={name} disabled={disabled} onClick={onClick} className={`${compactButton} shrink-0`}>
+  <button type="button" aria-label={name} disabled={disabled} onClick={onClick} className={`${machineButton} bg-transparent!`}>
     {label}
   </button>
 );
@@ -116,7 +110,7 @@ function Gateway({ machine, held, capabilities, here }: { machine: MachineView; 
   const url = urlSource(machine, held, here);
   const state = url === undefined ? "unknown" : url === "none" ? "off" : "on";
   return (
-    <KeptRow title="Model gateway" state={state} action={<RowAction label={open ? "Close" : "Change"} name={open ? "Close model gateway" : "Change model gateway"} onClick={() => setOpen(!open)} />}>
+    <KeptRow title="Model gateway" testId="kept-model-gateway" state={state} action={<RowAction label={open ? "Close" : "Change"} name={open ? "Close model gateway" : "Change model gateway"} onClick={() => setOpen(!open)} />}>
       <div className={`${panel} empty:hidden`}>
         <MachineGateway machine={machine} held={held} capabilities={capabilities} here={here} open={open} />
       </div>
@@ -129,7 +123,7 @@ const olderText = (machine: MachineView) => `Changing this from here needs a new
 function Banner({ machine, reason }: { machine: MachineView; reason?: "offline" | "older" }) {
   const lead = reason === "older" ? olderText(machine) : `${machine.name} is offline. Its tokens and keys can be changed when it is back.`;
   return (
-    <p role="status" data-land="locked" className="mt-2 rounded border border-amber-400/40 bg-amber-400/10 px-2 py-1 text-xs text-amber-200">
+    <p role="status" data-land="locked" className="mt-2 rounded-md border border-(--set-border) bg-(--set-raised) px-[11px] py-2 text-[12px] text-(--set-warn)">
       {lead} What it keeps shows as last reported.
     </p>
   );
@@ -170,9 +164,9 @@ function LoginRow({ machine, login, isDefault, editable, listed }: { machine: Ma
   if (isDefault && send.result?.tone === "ok") send.forget();
   if (!listed && !send.result) return null;
   return (
-    <li className="text-xs text-neutral-200">
-      <span className="font-mono">{login}</span>
-      {isDefault && <span className="ml-2 text-neutral-400">default</span>}
+    <li className="text-xs text-(--set-text)">
+      <span className="font-flow-mono">{login}</span>
+      {isDefault && <span className="ml-2 text-(--set-muted)">default</span>}
       {editable && listed && !isDefault && (
         <button
           type="button"
@@ -235,7 +229,7 @@ function AddToken({ machine, editable, logins, defaultLogin, prefill }: { machin
         );
       }}
     >
-      <label className="flex flex-col gap-1 text-xs text-neutral-300">
+      <label className="flex flex-col gap-1 text-xs text-(--set-muted)">
         Login
         <SettingInput
           compact
@@ -247,12 +241,12 @@ function AddToken({ machine, editable, logins, defaultLogin, prefill }: { machin
         />
       </label>
       {bad && (
-        <p role="alert" className="text-xs text-red-300">
+        <p role="alert" className="text-xs text-(--set-err)">
           A GitHub login is {LOGIN_RULE}.
         </p>
       )}
-      {heldAs !== undefined && <p className="text-xs text-amber-300">{heldAs} already has a token here; Add token replaces it.</p>}
-      <label className="flex flex-col gap-1 text-xs text-neutral-300">
+      {heldAs !== undefined && <p className="text-xs text-(--set-warn)">{heldAs} already has a token here; Add token replaces it.</p>}
+      <label className="flex flex-col gap-1 text-xs text-(--set-muted)">
         Token
         <SettingInput
           compact
@@ -330,12 +324,12 @@ function NotifyWebhook({ machine, held, editable, capabilities, here }: { machin
 
 function Older({ machine }: { machine: MachineView }) {
   return (
-    <p className="mt-1 text-xs text-amber-200">{olderText(machine)}</p>
+    <p className="mt-1 text-xs text-(--set-warn)">{olderText(machine)}</p>
   );
 }
 
 function Unknown({ children }: { children: ReactNode }) {
-  return <p className="mt-1 text-xs text-neutral-400">{children}</p>;
+  return <p className="mt-1 text-xs text-(--set-muted)">{children}</p>;
 }
 
 const OLDER_REFUSALS = ["only gateway-url can be cleared", "the gateway URL is set by FOUNDRY_GATEWAY_URL in this machine's service environment, so it cannot be cleared here"];
@@ -404,6 +398,7 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable,
     >
       <KeptRow
         title={title}
+        testId={`kept-${name}`}
         state={unused ? `${state}, not used` : state}
         unset={flag === false && !unused}
         action={

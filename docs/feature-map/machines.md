@@ -25,7 +25,7 @@ Source: web/src/Machines.tsx, web/src/MachineRoom.tsx, web/src/Utilisation.tsx, 
 - Link `Machines` in navigation `Foundry` (the top bar). On a phone, tab `Machines` in the bottom bar.
 - Button `Jump to`, then `Machines` in its `Views` row.
 - URL `/machines`.
-- The Storage page: link `Storage` on a card, or URL `/machines/<id>/storage`. On `Cleanup failed` in Need you, link `Open Storage`.
+- The Storage page: link `Storage` on a card, on a phone also link `Storage` in list `This machine` on the machine's page under Settings → Machines ([settings-machines.md](settings-machines.md)), or URL `/machines/<id>/storage`. On `Cleanup failed` in Need you, link `Open Storage`.
 
 ## Driving it
 
