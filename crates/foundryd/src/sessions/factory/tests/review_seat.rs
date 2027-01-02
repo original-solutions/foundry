@@ -94,7 +94,11 @@ async fn a_restart_ends_the_seats_of_a_built_in_review_and_leaves_a_council_seat
         .await;
     }
     assert!(!f.state(council).is_some_and(SessionState::is_ended));
-    assert_eq!(f.sessions.factory_sessions(project), [council]);
+    until("only the council seat to be left", || {
+        f.sessions.factory_sessions(project) == [council]
+    })
+    .await;
+    assert!(f.state(council).is_some_and(|state| !state.is_ended()));
 }
 
 #[tokio::test]
