@@ -19,6 +19,7 @@ use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+use super::decides::{council_ready, not_advising, out_of_reach, still_advises};
 use super::{
     ProjectFactorySaved, View, Written, one_word, one_word_rule, read, read_fields, to_json,
 };
@@ -71,20 +72,18 @@ pub(super) fn fleet_field_takes(key: &str) -> Option<String> {
 
 pub(super) const CODEX_FOR_BUILDS: &str = "Choose a Codex model and an effort for builds.";
 
-const GATE_NOT_YET: &str = "The council's gate cannot be turned on in this version yet.";
-
 fn council_gate(sent: Option<&str>) -> Result<Option<CouncilGate>, ApiError> {
-    let refused = match sent {
-        None | Some("") => return Ok(None),
-        Some("off") => return Ok(Some(CouncilGate::Off)),
-        Some("advises") => return Ok(Some(CouncilGate::Advises)),
-        Some("decides") => GATE_NOT_YET,
-        Some(_) => "The council's gate is off, advises or decides, or blank to follow the default.",
-    };
-    Err(unprocessable_field(
-        refused.to_owned(),
-        rules::field::COUNCIL_GATE,
-    ))
+    match sent {
+        None | Some("") => Ok(None),
+        Some("off") => Ok(Some(CouncilGate::Off)),
+        Some("advises") => Ok(Some(CouncilGate::Advises)),
+        Some("decides") => Ok(Some(CouncilGate::Decides)),
+        Some(_) => Err(unprocessable_field(
+            "The council's gate is off, advises or decides, or blank to follow the default."
+                .to_owned(),
+            rules::field::COUNCIL_GATE,
+        )),
+    }
 }
 
 pub(in crate::api) fn codex_sent(
@@ -555,6 +554,14 @@ pub(super) async fn project_factory(
         )
         .await?;
     }
+    let now_decides =
+        council_gate == Some(CouncilGate::Decides) && held.council_gate != council_gate;
+    if now_decides {
+        if let Some(why) = not_advising(&settings, held_project) {
+            return Err(unprocessable_field(why, rules::field::COUNCIL_GATE));
+        }
+        council_ready(&view, &settings).await?;
+    }
     if let Some(model) = edit.model.as_deref()
         && !model.is_empty()
         && one_word("model", model).is_err()
@@ -674,6 +681,11 @@ pub(super) async fn project_factory(
             return Err(unprocessable_field(why, rules::field::DIRECTOR_RESPONSES));
         }
     }
+    let reading_logins = match factory.logins.is_empty() {
+        true => &held.logins,
+        false => &factory.logins,
+    }
+    .clone();
     if !factory.merge_queue.is_off() && factory.merge_queue != held.merge_queue {
         let refused = |why: String| unprocessable_field(why, rules::field::MERGE_QUEUE);
         if let Some(why) = entry::waits_for(&waits_for(&view, MERGE_QUEUE_SINCE).await?) {
@@ -683,14 +695,19 @@ pub(super) async fn project_factory(
         if let Some(answer) = view.at_coordinator(&headers, &path, &body).await? {
             return Ok(answer);
         }
-        let logins = match factory.logins.is_empty() {
-            true => held.logins.clone(),
-            false => factory.logins.clone(),
-        };
-        match queue_cannot_run(&view, &held_project.repo, logins).await? {
+        match queue_cannot_run(&view, &held_project.repo, reading_logins.clone()).await? {
             QueueRuns::Yes => {}
             QueueRuns::No(why) => return Err(refused(entry::refused(&why))),
             QueueRuns::Unread => return Err(refused(entry::refused(entry::PROJECT_UNREAD))),
+        }
+    }
+    if now_decides {
+        let path = format!("/api/projects/{project}/factory");
+        if let Some(answer) = view.at_coordinator(&headers, &path, &body).await? {
+            return Ok(answer);
+        }
+        if let Some(why) = out_of_reach(&view, held_project, reading_logins).await? {
+            return Err(unprocessable_field(why, rules::field::COUNCIL_GATE));
         }
     }
     if !factory.builder.is_empty()
@@ -761,6 +778,9 @@ pub(super) async fn project_factory(
         ));
     }
     view.readable().await?;
+    if now_decides {
+        still_advises(&view, project).await?;
+    }
     let stamp = view
         .edit(Edit::SetProjectFactory {
             project,

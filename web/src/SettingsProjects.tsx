@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { Popover } from "radix-ui";
 import { useEffect, useId, useRef, useState, type FC, type ReactNode, type Ref } from "react";
@@ -7,6 +7,7 @@ import { CheckIcon, InfoIcon, PlusIcon } from "./accountIcons";
 import { focusRing, outlined, usePhone } from "./AccountDialog";
 import { useComposerDrafts } from "./composerDraft";
 import { ConfigButton, useConfigChecks } from "./CreateConfig";
+import { DecidesDialog } from "./DecidesDialog";
 import { factoryKey, useProjectFactory } from "./factory";
 import { readFactory, type Shown } from "./factoryReadout";
 import type { MachineView } from "./fleet";
@@ -32,6 +33,7 @@ import { ProjectStatusLine } from "./ProjectStatusLine";
 import { type DefaultRowProps, PhoneDefaultRow, PhoneLinks, phoneLined, PhoneProjects, PhoneSetting } from "./ProjectsPhone";
 import { VimsBlock } from "./ProjectVims";
 import { ReviewBar } from "./ReviewBar";
+import type { Refusal } from "./reviewDiff";
 import { LockedReason, UseDefault } from "./SettingsFactory";
 import { TodoLine } from "./SettingsFactoryStatus";
 import { SettingInput, SettingSelect } from "./SettingSelect";
@@ -135,6 +137,16 @@ function Blocks({ small, measured, selected, spot, add, menu, removal, renaming,
   const { projects, context, state, machines, here } = props;
   const draft = useProjectsDraft(props);
   const { fleetRefusal, nameOf, seeded, savedOf, now, changes, stale, discard, save, look, defaults, lockOf, followers, overridden } = draft;
+  const queries = useQueryClient();
+  const [asking, setAsking] = useState<{ of: string[]; resolve: (refusals: Refusal[]) => void }>();
+  const saveOrAsk = (): Promise<Refusal[]> => {
+    const of = projects.filter((p) => changes.some((c) => c.key === keyCouncil(p.id)) && draft.values[keyCouncil(p.id)] === "decides").map((p) => p.id);
+    return of.length === 0 ? save() : new Promise((resolve) => setAsking({ of, resolve }));
+  };
+  const answer = (refusals: Refusal[]) => {
+    setAsking(undefined);
+    asking?.resolve(refusals);
+  };
   const checks = useConfigChecks(selected !== undefined);
   const navigate = useNavigate();
   const openProject = (projectId: string | undefined) => void navigate({ to: ".", search: (s) => s, hash: projectId === undefined ? "" : projectSpot(projectId) });
@@ -289,7 +301,19 @@ function Blocks({ small, measured, selected, spot, add, menu, removal, renaming,
           </div>
         </>
       )}
-      <ReviewBar changes={reviewLines(changes, projects, followers)} onSave={save} onDiscard={discard} stale={stale} onLook={look} />
+      <ReviewBar changes={reviewLines(changes, projects, followers)} onSave={saveOrAsk} onDiscard={discard} stale={stale} onLook={look} />
+      {asking && (
+        <DecidesDialog
+          projects={projects}
+          of={asking.of}
+          back="Projects"
+          onConfirm={async () => {
+            answer(await save());
+            void queries.invalidateQueries({ queryKey: ["factory-config"] });
+          }}
+          onClose={() => answer([])}
+        />
+      )}
     </>
   );
 }

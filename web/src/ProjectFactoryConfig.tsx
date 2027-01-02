@@ -1,4 +1,4 @@
-import { useMutation, useMutationState, useQuery, type MutationState } from "@tanstack/react-query";
+import { useMutation, useMutationState, queryOptions, useQuery, type MutationState } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useRef, useState } from "react";
 import { get, post, refused as refusedBy, type Project, type ProjectFactory } from "./api";
@@ -88,11 +88,10 @@ async function proposeFactoryConfig(project: string, proposal: Proposal): Promis
   throw new ConfigRefusal(problems.length > 0 ? problems.map(problemLine) : [refusal.message], status, refusal.reason);
 }
 
-export const useFactoryConfig = (project: string, enabled = true) =>
-  useQuery({
+export const factoryConfigQuery = (project: string) =>
+  queryOptions({
     queryKey: ["factory-config", project],
     queryFn: () => readFactoryConfig(project),
-    enabled,
     retry: false,
     gcTime: 0,
     staleTime: Infinity,
@@ -100,6 +99,8 @@ export const useFactoryConfig = (project: string, enabled = true) =>
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
+
+export const useFactoryConfig = (project: string, enabled = true) => useQuery({ ...factoryConfigQuery(project), enabled });
 
 export function FactoryConfigBlock({ project, own, fleet }: { project: Project; own: ProjectFactory | undefined; fleet: FactorySettings }) {
   const read = useFactoryConfig(project.id);

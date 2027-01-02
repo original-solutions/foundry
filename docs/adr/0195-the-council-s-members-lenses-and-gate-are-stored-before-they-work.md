@@ -1,6 +1,6 @@
 # 195. The council's members, lenses and gate are stored before they work
 
-Status: accepted, 2026-12-31. Amended by [ADR 0209](0209-the-factory-follows-the-council-s-gate.md): the factory obeys the gate, the added lenses and the accounts, and only `decides` is still refused at the route.
+Status: accepted, 2026-12-31. Amended by [ADR 0209](0209-the-factory-follows-the-council-s-gate.md): the factory obeys the gate, the added lenses and the accounts, and only `decides` is still refused at the route. Amended by [ADR 0221](0221-the-council-becomes-the-only-gate-by-a-request-of-its-own.md): `decides` can be chosen for a project.
 
 Amends [ADR 0180](0180-a-council-review-keeps-the-seats-it-started-with.md) and [ADR 0096](0096-a-settings-merge-keeps-every-copy-in-step.md).
 
@@ -37,5 +37,4 @@ Amends [ADR 0180](0180-a-council-review-keeps-the-seats-it-started-with.md) and 
 - `crates/foundryd/src/coordinator/merge.rs`
 - `crates/foundryd/src/api/council_settings.rs`: `refuse_an_older_page`
 - `crates/foundryd/src/api/council_settings/lenses.rs`: `refuse_removing_a_used_one`
-- `crates/foundryd/src/api/factory/settings.rs`: `GATE_NOT_YET`
 - `crates/foundryd/src/factory/council/ready.rs`: `cannot_answer`

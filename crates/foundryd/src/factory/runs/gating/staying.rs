@@ -1,11 +1,12 @@
 use foundry_proto::factory::{RunEvent, RunId};
 
-use super::Log;
+use super::{Log, passed_by};
 use crate::factory::config::{ProjectConfig, Review};
 use crate::factory::council::Record;
+use crate::factory::ledger::events::names;
 use crate::factory::ledger::steps::{CouncilKind, Step};
 use crate::factory::runs::progress::{read_progress, step_text};
-use crate::factory::runs::question::{self, FindingIds};
+use crate::factory::runs::question::{self, FindingIds, History};
 use crate::factory::runs::{RunContext, RunError, ruling};
 
 const EVERY_ROUND: u32 = u32::MAX;
@@ -54,7 +55,7 @@ fn decided_by_the_council(
         return Ok(council_now);
     };
     let old_has_a_finding = if council_now {
-        review_gate_has_a_finding(ctx, run, events, pr)?
+        review_gate_has_a_finding(&History::of(ctx), run, events, pr)?
     } else {
         let record = Record::read(ctx.ledger, ctx.repo(), run.issue(), pr, CouncilKind::Review)?;
         !record.open().is_empty()
@@ -62,18 +63,102 @@ fn decided_by_the_council(
     Ok(council_now != old_has_a_finding)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeptBecause {
+    Passed,
+    OpenFinding,
+    InReview,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct KeptPull {
+    pub pr: u64,
+    pub because: KeptBecause,
+    pub left: bool,
+}
+
+pub(crate) fn kept_by_review_gate(
+    history: &History<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+) -> Result<Option<KeptPull>, RunError> {
+    let own = read_progress(events).last_pr.map(|pull| pull.pr);
+    let finished = events.iter().any(|event| event.event == names::FINISHED);
+    let pr = match own {
+        Some(pr) if !finished => pr,
+        _ => return left_to_the_next_attempt(history, run, events, own),
+    };
+    let kept = |because| {
+        Ok(Some(KeptPull {
+            pr,
+            because,
+            left: false,
+        }))
+    };
+    let log = Log::read(events);
+    let passed = passed_by(events, Review::ReviewGate)
+        .is_some_and(|pass| pass.reviewed && !log.moved.contains(&pass.attempt));
+    if passed {
+        return kept(KeptBecause::Passed);
+    }
+    match log.at_work_for_the_council() {
+        Some(true) => return Ok(None),
+        Some(false) => return kept(KeptBecause::InReview),
+        None => {}
+    }
+    if review_gate_has_a_finding(history, run, events, pr)? {
+        return kept(KeptBecause::OpenFinding);
+    }
+    Ok(None)
+}
+
+fn left_to_the_next_attempt(
+    history: &History<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+    own: Option<u64>,
+) -> Result<Option<KeptPull>, RunError> {
+    let pr = match own {
+        Some(pr) => pr,
+        None => match pull_request_before(history, run)? {
+            Some(pr) => pr,
+            None => return Ok(None),
+        },
+    };
+    let held = review_gate_has_a_finding(history, run, events, pr)?;
+    Ok(held.then_some(KeptPull {
+        pr,
+        because: KeptBecause::OpenFinding,
+        left: true,
+    }))
+}
+
+fn pull_request_before(history: &History<'_>, run: &RunId) -> Result<Option<u64>, RunError> {
+    for attempt in (1..run.attempt()).rev() {
+        let held = history.attempt(run, attempt)?;
+        let events = history.ledger.read(&held)?;
+        if let Some(pull) = read_progress(&events).last_pr {
+            return Ok(Some(pull.pr));
+        }
+        if question::completed(&events) {
+            return Ok(None);
+        }
+    }
+    Ok(None)
+}
+
 fn review_gate_has_a_finding(
-    ctx: &RunContext<'_>,
+    history: &History<'_>,
     run: &RunId,
     events: &[RunEvent],
     pr: u64,
 ) -> Result<bool, RunError> {
     if let Some(open) = left_open(events) {
-        return still_open(ctx, run, pr, open);
+        return still_open(history, run, pr, open);
     }
     for attempt in (1..run.attempt()).rev() {
-        let held = RunId::new(ctx.repo(), run.issue(), attempt).map_err(RunError::Invalid)?;
-        let events = ctx.ledger.read(&held)?;
+        let held = history.attempt(run, attempt)?;
+        let events = history.ledger.read(&held)?;
         let of_another = read_progress(&events)
             .last_pr
             .is_some_and(|pull| pull.pr != pr);
@@ -81,7 +166,7 @@ fn review_gate_has_a_finding(
             return Ok(false);
         }
         if let Some(open) = left_open(&events) {
-            return still_open(ctx, run, pr, open);
+            return still_open(history, run, pr, open);
         }
         if question::completed(&events) {
             return Ok(false);
@@ -105,7 +190,7 @@ fn left_open(events: &[RunEvent]) -> Option<Vec<String>> {
 }
 
 fn still_open(
-    ctx: &RunContext<'_>,
+    history: &History<'_>,
     run: &RunId,
     pr: u64,
     open: Vec<String>,
@@ -113,7 +198,7 @@ fn still_open(
     if open.is_empty() {
         return Ok(false);
     }
-    let settles = question::kept_settles(ctx, run, pr, EVERY_ROUND)?;
+    let settles = history.kept_settles(run, pr, EVERY_ROUND)?;
     let settled: FindingIds = settles.iter().map(|settle| settle.id.as_str()).collect();
     Ok(open.iter().any(|id| !settled.holds(id)))
 }

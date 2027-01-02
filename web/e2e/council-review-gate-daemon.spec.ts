@@ -17,7 +17,8 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => factory?.stop());
 
-const gate = (page: Page) => page.getByRole("switch", { name: "Council Review Gate" });
+const gate = (page: Page) => page.getByRole("radiogroup", { name: "Council Review Gate" });
+const option = (page: Page, name: string) => gate(page).getByRole("radio", { name });
 const choice = (page: Page) => page.getByRole("combobox", { name: "Council review for foundry", exact: true });
 const NAMED = "On foundry it is off.";
 
@@ -43,13 +44,13 @@ test("turn the gate on and find it on after a reload, then set one project to of
       { model: "sonnet", effort: "high" },
     ],
   });
-  await expect(gate(page)).toBeEnabled();
-  await expect(gate(page)).not.toBeChecked();
-  await gate(page).click();
-  await expect(gate(page)).toBeChecked();
+  await expect(option(page, "Advises")).toBeEnabled();
+  await expect(option(page, "Off")).toBeChecked();
+  await option(page, "Advises").click();
+  await expect(option(page, "Advises")).toBeChecked();
 
   await page.reload();
-  await expect(gate(page)).toBeChecked();
+  await expect(option(page, "Advises")).toBeChecked();
   await expect(page.getByText(NAMED)).toHaveCount(0);
 
   await openProject(page);
@@ -61,8 +62,8 @@ test("turn the gate on and find it on after a reload, then set one project to of
   await openGate(page);
   await expect(page.getByText(NAMED)).toBeVisible();
 
-  await gate(page).click();
-  await expect(gate(page)).not.toBeChecked();
+  await option(page, "Off").click();
+  await expect(option(page, "Off")).toBeChecked();
   await expect(page.getByText(NAMED)).toHaveCount(0);
   await openProject(page);
   await expect(choice(page)).toHaveValue("off");

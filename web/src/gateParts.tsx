@@ -2,14 +2,14 @@ import type { ReactNode } from "react";
 import { CheckCircleIcon, TriangleAlertIcon } from "./accountIcons";
 import { focusRing, outlined } from "./AccountDialog";
 import { FindingsIcon, GateInfoIcon, LensChevronIcon, ListChecksIcon, PullRequestIcon, TargetIcon, TrashIcon, UndoIcon } from "./councilIcons";
-import type { AddedLens, CouncilLens } from "./generated/wire";
+import type { AddedLens, CouncilGate, CouncilLens } from "./generated/wire";
 import { plural } from "./labels";
 import type { SeatDraft } from "./gateSeats";
 import { memberName, ordinal } from "./memberFields";
 import { AgentField, Alert, card, EffortField, factorys, ModelField, narrowHeading, small, type Fleet } from "./memberParts";
+import { rove } from "./roving";
 import { allLenses, councilLenses, lensNamed, type Lens } from "./settingSpots";
 import { SettingSelect } from "./SettingSelect";
-import { PowerSwitch } from "./Switch";
 import { ChevronRightIcon } from "./workflowIcons";
 
 const lensIcons = { correctness: ListChecksIcon, shipping_risk: UndoIcon, intent: TargetIcon };
@@ -28,8 +28,34 @@ export const outlineButton = `flex items-center justify-center rounded-[7px] bg-
 export const fillButton = `flex items-center justify-center rounded-[7px] bg-(--set-accent) text-[13px] font-semibold text-(--set-on-accent) hover:brightness-110 disabled:opacity-50 disabled:hover:brightness-100 ${focusRing}`;
 export const narrowButton = "h-[46px] w-full gap-1.5 rounded-[9px] text-[14px]";
 
-export function GateSwitch({ on, disabled, describedBy, onChange }: { on: boolean; disabled: boolean; describedBy?: string; onChange: (on: boolean) => void }) {
-  return <PowerSwitch label="Council Review Gate" size="large" describedBy={describedBy} checked={on} disabled={disabled} onChange={onChange} />;
+const GATES: { gate: CouncilGate; label: string }[] = [
+  { gate: "off", label: "Off" },
+  { gate: "advises", label: "Advises" },
+  { gate: "decides", label: "Decides" },
+];
+
+export function GatePicker({ gate, disabled, canTurnOn, describedBy, onPick }: { gate: CouncilGate; disabled: boolean; canTurnOn: boolean; describedBy?: string; onPick: (gate: CouncilGate) => void }) {
+  return (
+    <div role="radiogroup" aria-label="Council Review Gate" aria-describedby={describedBy} onKeyDown={(event) => rove(event, "[role=radio]:not(:disabled)")} className={`inline-flex h-[34px] w-[217px] shrink-0 rounded-lg bg-(--set-raised) p-[3px] ${outlined}`}>
+      {GATES.map(({ gate: option, label }) => {
+        const on = option === gate;
+        return (
+          <button
+            key={option}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            tabIndex={on ? 0 : -1}
+            disabled={disabled || (!on && option !== "off" && !canTurnOn)}
+            onClick={() => onPick(option)}
+            className={`flex-1 rounded-md text-[13px] disabled:cursor-not-allowed disabled:opacity-50 ${focusRing} ${on ? `bg-(--set-card) font-semibold text-(--set-text) ${outlined}` : "font-medium text-(--set-muted) enabled:hover:text-(--set-text)"}`}
+          >
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 export function GateNotice({ tone, icon, title, children, className = "" }: { tone: "warn" | "accent"; icon?: ReactNode; title: string; children?: ReactNode; className?: string }) {
@@ -44,7 +70,7 @@ export function GateNotice({ tone, icon, title, children, className = "" }: { to
   );
 }
 
-export function HowReviewsWork({ narrow }: { narrow: boolean }) {
+export function HowReviewsWork({ narrow, decides }: { narrow: boolean; decides: boolean }) {
   if (narrow) {
     return (
       <section aria-labelledby="how-reviews-work" className="mt-[27px]">
@@ -92,7 +118,7 @@ export function HowReviewsWork({ narrow }: { narrow: boolean }) {
       </table>
       <p className={`mt-[31px] flex items-start gap-[9px] leading-4 ${small}`}>
         <GateInfoIcon className="shrink-0 text-(--set-muted)" />
-        Review Gate decides whether a pull request passes. Council reviews are advisory.
+        {decides ? "Review Gate decides whether a pull request passes, except where Council is the only gate." : "Review Gate decides whether a pull request passes. Council reviews are advisory."}
       </p>
     </section>
   );

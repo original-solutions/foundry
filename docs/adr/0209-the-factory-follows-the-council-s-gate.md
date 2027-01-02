@@ -1,6 +1,6 @@
 # 209. The factory follows the council's gate
 
-Status: accepted, 2027-01-01
+Status: accepted, 2027-01-01. Amended by [ADR 0221](0221-the-council-becomes-the-only-gate-by-a-request-of-its-own.md): `decides` can be chosen for a project.
 
 Amends [ADR 0148](0148-the-factory-merges-only-under-the-councils-merge-rule.md), [ADR 0180](0180-a-council-review-keeps-the-seats-it-started-with.md) and [ADR 0195](0195-the-council-s-members-lenses-and-gate-are-stored-before-they-work.md).
 
@@ -23,7 +23,7 @@ A review that can change from Settings raises questions a file change never did.
 - An entry that names no account counts wherever a session would start without one: through a gateway, with a stored key or with keys the gateway issues, on a signed-in account, or on a default Claude login that reports no account. A machine's record says the last in `claude_unnamed`, because no account record can. A sign-in check that gives no answer leaves the last answer in place, also after a restart: one slow check must not end a review. So does a secret store that cannot be read before the daemon has read its gateway URL once, because it does not say whether the machine has a gateway.
 - The `council-seats` step keeps the id, name and question of each added lens. A start sent again, and a review that waited, ask that first question even when the lens was edited or removed since.
 - `COUNCIL_GATE_SINCE` gates turning a gate on, a seat on an added lens, and an account on a seat or a member. The edit is refused while a listed machine is below it, and a machine below it is not listed while one is stored.
-- `advises` is refused at the route while the council cannot answer or its seats are not ready. It is checked when a person changes the gate to it, not when a page sends back the value already stored. `off` is always taken. `decides` is still refused at the route.
+- `advises` is refused at the route while the council cannot answer or its seats are not ready. It is checked when a person changes the gate to it, not when a page sends back the value already stored. `off` is always taken. `decides` was refused at the route when this was decided.
 - The question ADR 0195 left open needs no change. A coordinator can miss that an edit dropped a project's gate only when the sender is too old to say so. Such a machine is below `COUNCIL_GATE_SINCE`, so it is not listed while a gate is on.
 
 ## Consequences

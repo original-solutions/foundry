@@ -10,6 +10,7 @@ use crate::factory::arbiter::{self, Ruling, Verdict};
 use crate::factory::decision::{self, Answer, Asked, ChoiceKind};
 use crate::factory::github::read::FeedbackKind;
 use crate::factory::github::{DirectorPoster, IssueComment, NoPoster, PullRequest};
+use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::Event;
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State;
@@ -350,36 +351,66 @@ impl<'a> FromIterator<&'a str> for FindingIds {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct History<'a> {
+    pub ledger: &'a Ledger,
+    pub repo: &'a str,
+    pub director: &'a str,
+}
+
+impl<'a> History<'a> {
+    pub fn of(ctx: &'a RunContext<'_>) -> Self {
+        Self {
+            ledger: ctx.ledger,
+            repo: ctx.repo(),
+            director: &ctx.settings.project.director,
+        }
+    }
+
+    pub fn attempt(&self, run: &RunId, attempt: u32) -> Result<RunId, RunError> {
+        RunId::new(self.repo, run.issue(), attempt).map_err(RunError::Invalid)
+    }
+
+    pub fn kept_settles(
+        &self,
+        run: &RunId,
+        pr: u64,
+        round: u32,
+    ) -> Result<Vec<ReviewSettle>, RunError> {
+        let mut rounds = BTreeMap::new();
+        let mut settles = Vec::new();
+        let mut decided = FindingIds::default();
+        for attempt in (1..=run.attempt()).rev() {
+            let held = self.attempt(run, attempt)?;
+            let events = self.ledger.read(&held)?;
+            let own = held == *run;
+            if !own && completed(&events) {
+                break;
+            }
+            rounds.extend(posted_rounds(&events, own.then_some(round)));
+            if let Some(answered) = last_answered(&events) {
+                let asked_on = posted_rounds(&self.ledger.read(&answered.run)?, None);
+                let asked_on = asked_on.into_keys().max().unwrap_or(0);
+                let already_sent = rounds.iter().any(|(at, sent)| *sent && *at > asked_on);
+                if answered.asked.pr != pr || already_sent {
+                    break;
+                }
+                let kept = answered.settled(self.director);
+                settles.extend(kept.into_iter().filter(|settle| !decided.holds(&settle.id)));
+                decided.extend(answered.ids());
+            }
+        }
+        Ok(settles)
+    }
+}
+
 pub(super) fn kept_settles(
     ctx: &RunContext<'_>,
     run: &RunId,
     pr: u64,
     round: u32,
 ) -> Result<Vec<ReviewSettle>, RunError> {
-    let mut rounds = BTreeMap::new();
-    let mut settles = Vec::new();
-    let mut decided = FindingIds::default();
-    for attempt in (1..=run.attempt()).rev() {
-        let held = RunId::new(ctx.repo(), run.issue(), attempt).map_err(RunError::Invalid)?;
-        let events = ctx.ledger.read(&held)?;
-        let own = held == *run;
-        if !own && completed(&events) {
-            break;
-        }
-        rounds.extend(posted_rounds(&events, own.then_some(round)));
-        if let Some(answered) = last_answered(&events) {
-            let asked_on = posted_rounds(&ctx.ledger.read(&answered.run)?, None);
-            let asked_on = asked_on.into_keys().max().unwrap_or(0);
-            let already_sent = rounds.iter().any(|(at, sent)| *sent && *at > asked_on);
-            if answered.asked.pr != pr || already_sent {
-                break;
-            }
-            let kept = answered.settled(&ctx.settings.project.director);
-            settles.extend(kept.into_iter().filter(|settle| !decided.holds(&settle.id)));
-            decided.extend(answered.ids());
-        }
-    }
-    Ok(settles)
+    History::of(ctx).kept_settles(run, pr, round)
 }
 
 fn posted_rounds(events: &[RunEvent], except: Option<u32>) -> BTreeMap<u64, bool> {

@@ -333,6 +333,7 @@ pub(super) use reviewing::{
 mod send_back;
 mod staying;
 pub(in crate::factory) use staying::with_its_reviewer;
+pub(crate) use staying::{KeptBecause, KeptPull, kept_by_review_gate};
 
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};

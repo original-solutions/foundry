@@ -84,7 +84,10 @@ async function show({ council = ON, routes = {}, more = {}, machines = [], href,
   };
 }
 
-const gate = () => screen.getByRole("switch", { name: "Council Review Gate" }) as HTMLInputElement;
+const gate = () => screen.getByRole("radiogroup", { name: "Council Review Gate" });
+const option = (name: string) => within(gate()).getByRole<HTMLButtonElement>("radio", { name });
+const picked = () => within(gate()).getByRole("radio", { checked: true }).textContent;
+const closed = () => within(gate()).getAllByRole<HTMLButtonElement>("radio").filter((o) => o.disabled).map((o) => o.textContent);
 const rows = () => within(screen.getByRole("list", { name: "Review seats" })).getAllByRole("listitem");
 const control = (name: string) => screen.getByLabelText(name) as HTMLSelectElement;
 const shownIn = (name: string) => control(name).options[control(name).selectedIndex]?.textContent;
@@ -101,42 +104,43 @@ const speaks = (protocol: number) => ({ protocols: { other: protocol } });
 const acting = [{ id: "other", name: "other", listed: true, status: "online", acting: true, workspaces: [] }] as unknown as MachineView[];
 
 describe("the Council Review Gate page", () => {
-  describe("the switch", () => {
+  describe("the picker", () => {
     it("turns the gate on and off, a save each", async () => {
       const { posts } = await show({ council: { members } });
       expect(screen.getByText("Council is ready")).toBeDefined();
       expect(screen.getByText("Enable this gate to use the three starting lenses below, with one seat each. You can add or remove lenses and seats.")).toBeDefined();
-      expect(gate().checked).toBe(false);
-      await click(gate());
-      expect(gate().checked).toBe(true);
+      expect(within(gate()).getAllByRole("radio").map((o) => o.textContent)).toEqual(["Off", "Advises", "Decides"]);
+      expect(picked()).toBe("Off");
+      await click(option("Advises"));
+      expect(picked()).toBe("Advises");
       expect(screen.getByText("Council reviews alongside Review Gate. Its findings never block a pull request.")).toBeDefined();
-      await click(gate());
-      expect(gate().checked).toBe(false);
+      await click(option("Off"));
+      expect(picked()).toBe("Off");
       expect(posts()).toEqual([{ gate: "advises" }, { gate: "off" }]);
     });
 
-    it("sends a person without voting members to Council, with no switch to turn", async () => {
+    it("sends a person without voting members to Council, with no value to pick", async () => {
       await show({ council: {} });
       expect(screen.getByText("Set up Council first")).toBeDefined();
       expect(screen.getByText("Council needs voting members before you can enable this gate. Setting up Council leaves the gate off.")).toBeDefined();
       expect(screen.getByRole("link", { name: "Set up Council" }).getAttribute("href")).toBe("/settings/council");
-      expect(screen.queryByRole("switch")).toBeNull();
+      expect(screen.queryByRole("radiogroup")).toBeNull();
       expect(rows()).toHaveLength(3);
       expect(screen.getByRole("button", { name: "Add seat" })).toBeDefined();
     });
 
-    it("says what the members lack while Council cannot answer, and offers no switch", async () => {
+    it("says what the members lack while Council cannot answer, and offers no picker", async () => {
       await show({ council: { members }, routes: missing("members", "The council cannot answer questions: no machine is signed in to Work.") });
       expect(screen.getByText("Set up Council first")).toBeDefined();
       expect(screen.getByText("No machine is signed in to Work.")).toBeDefined();
-      expect(screen.queryByRole("switch")).toBeNull();
+      expect(screen.queryByRole("radiogroup")).toBeNull();
     });
 
     it("stays off and says what is missing while no machine can run the seats", async () => {
       await show({ council: { members }, routes: missing("seats", "No machine can run the council's seats: no machine runs Grok.") });
       expect(screen.getByText("No machine can run the council's seats.")).toBeDefined();
       expect(screen.getByText("No machine runs Grok.")).toBeDefined();
-      expect(gate().disabled).toBe(true);
+      expect(closed()).toEqual(["Advises", "Decides"]);
       expect(document.getElementById(gate().getAttribute("aria-describedby")!)!.textContent).toContain("No machine runs Grok.");
       expect(rows()).toHaveLength(3);
     });
@@ -144,15 +148,15 @@ describe("the Council Review Gate page", () => {
     it.each(["members", "seats"])("stays off when Foundry could not check the %s", async (kind) => {
       await show({ council: { members }, routes: { [`GET /api/council/${kind}`]: () => json(500, { error: "no" }) } });
       await waitFor(() => expect(screen.getByText(`Foundry could not check the ${kind}.`)).toBeDefined());
-      expect(gate().disabled).toBe(true);
+      expect(closed()).toEqual(["Advises", "Decides"]);
     });
 
     it("stays on with a notice when Council can no longer answer, and can still be turned off", async () => {
       const { posts } = await show({ routes: missing("members", "The council cannot answer questions: no machine is signed in to Work.") });
       expect(screen.getByText("Council cannot answer questions. This gate stays on until you turn it off.")).toBeDefined();
       expect(screen.getByText("No machine is signed in to Work.")).toBeDefined();
-      expect(gate().disabled).toBe(false);
-      await click(gate());
+      expect(closed()).toEqual(["Decides"]);
+      await click(option("Off"));
       expect(posts()).toEqual([{ gate: "off" }]);
     });
 
@@ -160,21 +164,21 @@ describe("the Council Review Gate page", () => {
       await show({ council: { gate: "advises" } });
       expect(screen.getByText("Council cannot answer questions. This gate stays on until you turn it off.")).toBeDefined();
       expect(screen.getByText("Council has no voting members.")).toBeDefined();
-      expect(gate().disabled).toBe(false);
+      expect(closed()).toEqual(["Decides"]);
     });
 
     it("stays on with a notice when no machine can run the seats", async () => {
       await show({ routes: missing("seats", "No machine can run the council's seats: no machine runs Grok.") });
       expect(screen.getByText("No machine can run these seats, so no review can start.")).toBeDefined();
       expect(screen.getByText("No machine runs Grok.")).toBeDefined();
-      expect(gate().disabled).toBe(false);
+      expect(closed()).toEqual(["Decides"]);
     });
 
     it("shows the daemon's refusal and stays as it was", async () => {
       await show({ council: { members }, routes: { "POST /api/council/settings": () => json(422, { error: "No machine can run the council's seats: no machine runs Grok.", field: "gate" }) } });
-      await click(gate());
+      await click(option("Advises"));
       expect(screen.getByRole("alert").textContent).toContain("no machine runs Grok");
-      expect(gate().checked).toBe(false);
+      expect(picked()).toBe("Off");
     });
 
     it("asks again what is missing once the seats are saved", async () => {
@@ -227,6 +231,148 @@ describe("the Council Review Gate page", () => {
       await show({ ...withProjects(council, project("p-1", "foundry", { merge_queue: queue as ProjectFactory["merge_queue"] })), routes: factoryConfig(review) });
       await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
       expect(screen.queryByText(/No seat checks/)).toBeNull();
+    });
+  });
+
+  describe("where the council decides", () => {
+    const foundry = { id: "p-1", name: "foundry", passed: [41], open_finding: [42, 43], in_review: [44] };
+    const site = { id: "p-3", name: "site" };
+    const decides = (answer: object, post: Reply = () => json(200, { saved: true })): Record<string, Reply> => ({ "GET /api/council/decides": () => json(200, answer), "POST /api/council/decides": post });
+    const projects = (own: Partial<Record<"p-1" | "p-3", Partial<ProjectFactory>>>, council: CouncilSettings = ON) => ({
+      council,
+      more: {
+        settings: settings({
+          council,
+          projects: [
+            { id: "p-1", name: "foundry", repo: "https://github.com/acme/foundry" },
+            { id: "p-3", name: "site", repo: "https://github.com/acme/site" },
+          ] as FleetState["settings"]["projects"],
+          project_factory: own as Record<string, ProjectFactory>,
+        }),
+      },
+    });
+    const dialog = () => screen.getByRole("dialog", { name: "Make Council the only gate?" });
+    const agree = () => within(dialog()).getByRole<HTMLButtonElement>("button", { name: "Let Council decide" });
+    const ask = async (answer: object, post?: Reply) => {
+      const shown = await show({ ...projects({}), routes: decides(answer, post) });
+      await click(option("Decides"));
+      await waitFor(() => expect(within(dialog()).queryByText("Reading the pull requests…")).toBeNull());
+      return shown;
+    };
+    const pulls = (name: string) => within(within(dialog()).getByRole("list", { name })).getAllByRole("link").map((a) => [a.textContent, a.getAttribute("href")]);
+
+    it("names each project and the pull requests that stay with Review Gate, and saves nothing", async () => {
+      const { posts } = await ask({ projects: [foundry, site] });
+      expect(within(dialog()).getByText("Review Gate stops running on foundry and site, except on the pull requests that stay with it.")).toBeDefined();
+      expect(pulls("Passed by Review Gate on foundry")).toEqual([["#41", "https://github.com/acme/foundry/pull/41"]]);
+      expect(pulls("With an open finding on foundry").map(([pr]) => pr)).toEqual(["#42", "#43"]);
+      expect(pulls("In Review Gate now on foundry").map(([pr]) => pr)).toEqual(["#44"]);
+      expect(within(dialog()).getByText("These can still merge on that pass.", { exact: false })).toBeDefined();
+      expect(within(dialog()).getByText("These go back to Review Gate.", { exact: false })).toBeDefined();
+      expect(within(dialog()).getByText("These finish with Review Gate.", { exact: false })).toBeDefined();
+      expect(within(dialog()).getAllByText("No pull request stays with Review Gate.")).toHaveLength(1);
+      await press("Cancel", within(dialog()));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(posts()).toEqual([]);
+      expect(picked()).toBe("Advises");
+    });
+
+    it("sends the projects the person agreed to, once", async () => {
+      const { reads } = await ask({ projects: [foundry, site] });
+      await click(agree());
+      expect(reads.filter((c) => c.method === "POST").map((c) => [c.url, c.body])).toEqual([["/api/council/decides", { projects: ["p-1", "p-3"] }]]);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("stays open with the daemon's refusal", async () => {
+      await ask({ projects: [foundry] }, () => json(422, { error: "foundry has changed.", field: "council_gate" }));
+      await click(agree());
+      expect(within(dialog()).getByRole("alert").textContent).toBe("foundry has changed.");
+      expect(agree().disabled).toBe(false);
+    });
+
+    it("cannot be confirmed while the council is refused, and says why", async () => {
+      await ask({ projects: [], refused: "No machine can run the council's seats: no machine runs Grok." });
+      expect(within(dialog()).getByRole("alert").textContent).toContain("no machine runs Grok");
+      expect(agree().disabled).toBe(true);
+    });
+
+    it("names a project it cannot be chosen for, and changes the others", async () => {
+      const { posts } = await ask({ projects: [site], left: [{ id: "p-1", name: "foundry", why: "foundry sets review in .dw/config.yml." }] });
+      expect(within(within(dialog()).getByRole("region", { name: "Not changed" })).getByText("foundry sets review in .dw/config.yml.")).toBeDefined();
+      await click(agree());
+      expect(posts()).toEqual([{ projects: ["p-3"] }]);
+    });
+
+    it("says so when it can be chosen for no project", async () => {
+      await ask({ projects: [] });
+      expect(within(dialog()).getByText("Council advises on no project it can decide for. Choose Advises first.")).toBeDefined();
+      expect(agree().disabled).toBe(true);
+    });
+
+    it("offers to read again when the pull requests could not be read", async () => {
+      let answers = 0;
+      await show({ ...projects({}), routes: { ...decides({}), "GET /api/council/decides": () => (answers++ === 0 ? json(500, { error: "no" }) : json(200, { projects: [site] })) } });
+      await click(option("Decides"));
+      await waitFor(() => expect(within(dialog()).getByRole("alert")).toBeDefined());
+      expect(agree().disabled).toBe(true);
+      await press("Try again", within(dialog()));
+      await waitFor(() => expect(agree().disabled).toBe(false));
+    });
+
+    it("says the council is the only gate, and on which projects", async () => {
+      await show(projects({ "p-1": { council_gate: "decides" }, "p-3": { council_gate: "off" } }));
+      const panel = screen.getByRole("region", { name: "Council is the only gate" });
+      expect(within(panel).getByText("Review Gate does not run. A Council finding sends the pull request back.")).toBeDefined();
+      expect(panel.textContent).toContain("On foundry.");
+      expect(panel.textContent).not.toContain("site");
+      expect(within(panel).getByRole("link", { name: "Change in Projects" }).getAttribute("href")).toBe("/settings/projects");
+      expect(screen.getByText(/Council makes the final decision on foundry\. Review Gate makes it elsewhere\./)).toBeDefined();
+    });
+
+    const inFile = (answer: object, id = "p-1"): Record<string, Reply> => ({ [`GET /api/projects/${id}/factory-config`]: () => json(200, { text: "", head: "h", branch: "main", errors: [], ...answer }) });
+
+    it.each([
+      ["sets Review Gate", { review: "review-gate", review_set: true }],
+      ["sets a shadow review", { review: "shadow", review_set: true }],
+      ["sets no review", { review: "off" }],
+    ])("does not say so of a project whose file %s", async (_, answer) => {
+      const own = { council_gate: "decides" } as const;
+      await show({ ...projects({ "p-1": own, "p-3": own }), routes: { ...inFile(answer), ...inFile({ review: "council" }, "p-3") } });
+      await waitFor(() => expect(screen.getByRole("region", { name: "Council is the only gate" }).textContent).toContain("On site."));
+      expect(screen.getByText(/Council makes the final decision on site\. Review Gate makes it elsewhere\./)).toBeDefined();
+    });
+
+    it("has no such panel where the file of the only project overrides its value", async () => {
+      await show({ ...projects({ "p-1": { council_gate: "decides" } }), routes: inFile({ review: "review-gate", review_set: true }) });
+      await waitFor(() => expect(screen.queryByText("Council is the only gate")).toBeNull());
+      expect(screen.getByText(/Review Gate makes the final decision\./)).toBeDefined();
+    });
+
+    it.each([
+      ["sets Council too", { review: "council", review_set: true }],
+      ["was read before the value changed", { review: "shadow" }],
+    ])("still says so where the file %s", async (_, answer) => {
+      await show({ ...projects({ "p-1": { council_gate: "decides" } }), routes: inFile(answer) });
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(screen.getByRole("region", { name: "Council is the only gate" }).textContent).toContain("On foundry.");
+    });
+
+    it("says it while the default is off too", async () => {
+      await show(projects({ "p-1": { council_gate: "decides" } }, { members }));
+      expect(screen.getByRole("region", { name: "Council is the only gate" })).toBeDefined();
+      expect(picked()).toBe("Off");
+    });
+
+    it("has no such panel where the council only advises", async () => {
+      await show(projects({ "p-1": { council_gate: "advises" } }));
+      expect(screen.queryByText("Council is the only gate")).toBeNull();
+    });
+
+    it("says which lens no seat checks as soon as the project's own value is Decides", async () => {
+      const council = { ...ON, seats: [{ lens: "correctness" }, { lens: "intent" }] } as CouncilSettings;
+      await show({ ...projects({ "p-1": { council_gate: "decides", merge_queue: "auto" } }, council), routes: factoryConfig("shadow") });
+      expect(await screen.findByText("No seat checks shipping risk. foundry can merge without it.")).toBeDefined();
     });
   });
 
@@ -679,7 +825,7 @@ describe("the Council Review Gate page", () => {
     it("locks every control and says why", async () => {
       const { posts } = await show({ more: speaks(COUNCIL_GATE_SINCE - 1), machines: acting });
       expect(screen.getByText(new RegExp(`speaks protocol ${COUNCIL_GATE_SINCE}`))).toBeDefined();
-      expect(gate().disabled).toBe(true);
+      expect(closed()).toEqual(["Off", "Advises", "Decides"]);
       for (const name of ["Correctness lens", "Correctness agent and account", "Correctness model", "Correctness effort", "Remove Correctness"]) expect(control(name).matches(":disabled")).toBe(true);
       for (const button of screen.getAllByRole("button", { name: /Add (seat|lens)/ })) expect((button as HTMLButtonElement).disabled).toBe(true);
       expect(posts()).toEqual([]);
@@ -786,10 +932,10 @@ describe("the Council Review Gate page", () => {
       expect(screen.getAllByRole("button", { name: /^Edit / })).toHaveLength(2);
     });
 
-    it("keeps the switch off and leads to Council without members", async () => {
+    it("keeps the gate off and leads to Council without members", async () => {
       await show({ council: {}, narrow: true });
       expect(screen.getByText("Set up Council to enable review.")).toBeDefined();
-      expect(gate().disabled).toBe(true);
+      expect(closed()).toEqual(["Advises", "Decides"]);
       expect(screen.getByRole("link", { name: "Set up Council" }).getAttribute("href")).toBe("/settings/council");
     });
   });

@@ -76,6 +76,12 @@ describe("director", () => {
       expect(disputed.map((o) => o.getAttribute("aria-checked"))).toEqual(["true", "false"]);
     });
 
+    it("says a disputed Council finding goes to the person", async () => {
+      await show(defaults);
+      const answer = screen.getByRole("region", { name: "What it may answer" });
+      expect(within(answer).getByText("A disputed Council finding goes to you, because the Director does not rule on Council findings yet.")).toBeDefined();
+    });
+
     it("reads a saved Rule", async () => {
       await show({ ...defaults, disputed_finding: "rule" });
       expect(within(kind("Disputed finding")).getByRole("radio", { name: "Rule" }).getAttribute("aria-checked")).toBe("true");

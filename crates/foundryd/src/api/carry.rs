@@ -429,7 +429,10 @@ fn target(path: &str) -> Option<Target> {
             issue.parse::<foundry_proto::factory::IssueKey>().ok()?;
             Some(Target::View)
         }
-        ["factory", "room"] | ["issues", "search"] => Some(Target::View),
+        ["factory", "room"]
+        | ["issues", "search"]
+        | ["council", "decides"]
+        | ["council", "decides", "read"] => Some(Target::View),
         ["attention", id, "retry"] => {
             id.strip_prefix("run_stuck:")?
                 .parse::<foundry_proto::factory::RunId>()
@@ -1309,6 +1312,26 @@ mod tests {
         ] {
             assert!(carries(&path), "{path}");
             assert!(worker(&path).is_none(), "{path}");
+        }
+    }
+
+    mod the_council_decides {
+        use super::*;
+
+        #[test]
+        fn its_question_and_its_save_are_taken_from_a_peer_and_carried_by_their_handlers() {
+            for path in ["/api/council/decides", "/api/council/decides/read"] {
+                assert!(carries(path), "{path}");
+                assert!(worker(path).is_none(), "{path}");
+            }
+            for path in [
+                "/api/council",
+                "/api/council/decides/more",
+                "/api/council/decides/read/more",
+                "/api/council/decides?project=p",
+            ] {
+                assert!(!carries(path), "{path}");
+            }
         }
     }
 

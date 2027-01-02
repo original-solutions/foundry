@@ -1,3 +1,4 @@
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useRef, useState, type FC } from "react";
 import { PlusIcon } from "./accountIcons";
@@ -5,16 +6,18 @@ import { focusRing, outlined } from "./AccountDialog";
 import { ApiError } from "./api";
 import { useReadiness } from "./councilReadiness";
 import { BranchIcon, GateOffIcon, GateOnIcon, LockIcon, OneProviderIcon, ProvidersIcon } from "./councilIcons";
-import { saveCouncil, type CouncilBody, type LensSent } from "./councilSave";
-import { fillButton, FlowSide, GateNotice, GateSaved, GateSwitch, HowReviewsWork, LensLibrary, narrowButton, outlineButton, seatColumns, SeatNarrowRow, SeatTableRow, type SeatView } from "./gateParts";
+import { saveCouncil, saveDecides, type CouncilBody, type LensSent } from "./councilSave";
+import { fillButton, FlowSide, GateNotice, GatePicker, GateSaved, HowReviewsWork, LensLibrary, narrowButton, outlineButton, seatColumns, SeatNarrowRow, SeatTableRow, type SeatView } from "./gateParts";
+import { DecidesDialog } from "./DecidesDialog";
 import { allSeats, backToClaude, diversityOf, draftsOf, inWords, isBuiltIn, seatChanges, seatMissing, seatsNow, seatsSent, type SeatDraft } from "./gateSeats";
+import type { FactoryConfig } from "./generated/rest";
 import type { CouncilGate, CouncilLens, CouncilSettings } from "./generated/wire";
 import { plural } from "./labels";
 import { useLanding } from "./landing";
 import { LensDialog } from "./LensDialog";
 import { useWidth } from "./media";
 import { accentLink, Alert, card, gateWords, heading, narrowHeading, providerBar, small, type Fleet } from "./memberParts";
-import { useFactoryConfig } from "./ProjectFactoryConfig";
+import { factoryConfigQuery, useFactoryConfig } from "./ProjectFactoryConfig";
 import { useLeaveGuard } from "./ReviewBar";
 import { newSeat, SeatDialog } from "./SeatDialog";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
@@ -54,9 +57,11 @@ interface Draft {
 
 const stored = (rows: SeatRow[]) => JSON.stringify(rows.map(({ lens, seat }) => [lens, seat]));
 
-function Unseated({ project, name, lenses }: { project: string; name: string; lenses: string[] }) {
+const overridesDecides = (file: FactoryConfig | undefined) => !!file && file.review !== "council" && (!!file.review_set || file.review === "off");
+
+function Unseated({ project, name, decides, lenses }: { project: string; name: string; decides: boolean; lenses: string[] }) {
   const { data } = useFactoryConfig(project);
-  if (data?.review !== "council") return null;
+  if (!data || (data.review !== "council" && (!decides || overridesDecides(data)))) return null;
   return lenses.map((lens) => (
     <GateNotice key={lens} tone="warn" title={`No seat checks ${lens.toLowerCase()}. ${name} can merge without it.`} className="mt-3 items-center" />
   ));
@@ -82,7 +87,14 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
   const gate: CouncilGate = saved.gate ?? "off";
   const on = gate !== "off";
 
+  const choseDecides = state.settings.projects.filter((project) => state.settings.project_factory?.[project.id]?.council_gate === "decides");
+  const files = useQueries({ queries: choseDecides.map((project) => factoryConfigQuery(project.id)) });
+  const deciding = choseDecides.filter((_, at) => !overridesDecides(files[at]?.data));
+  const running = on || deciding.length > 0;
+  const queries = useQueryClient();
+
   const [draft, setDraft] = useState<Draft>();
+  const [asking, setAsking] = useState(false);
   const [open, setOpen] = useState<Open>();
   const [pending, setPending] = useState(false);
   const [asked, setAsked] = useState(false);
@@ -147,10 +159,18 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
     setProblem(undefined);
   };
 
-  const turn = (next: boolean) => {
-    if (next === on || locked || (next && !canTurnOn)) return;
+  const pick = (next: CouncilGate) => {
+    if (next === gate || locked || (next !== "off" && !canTurnOn)) return;
     setDone(undefined);
-    void store({ gate: next ? "advises" : "off" }, "gate");
+    setProblem(undefined);
+    if (next === "decides") setAsking(true);
+    else void store({ gate: next }, "gate");
+  };
+
+  const decide = async (projects: string[]) => {
+    await saveDecides(projects);
+    setAsking(false);
+    void queries.invalidateQueries({ queryKey: ["factory-config"] });
   };
 
   const remove = (at: number) => {
@@ -209,24 +229,41 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
   const merging = unseated.length === 0 ? [] : state.settings.projects.filter(({ id: project }) => state.settings.project_factory?.[project]?.merge_queue === "auto");
   const differing = state.settings.projects.flatMap(({ id: project, name }) => {
     const own = state.settings.project_factory?.[project]?.council_gate;
-    return own && own !== gate ? [`On ${name} it ${gateWords(own)}.`] : [];
+    return own && own !== gate && own !== "decides" ? [`On ${name} it ${gateWords(own)}.`] : [];
   });
 
   const missing = `${id}-missing`;
   const notices = (
     <div id={missing}>
+      {deciding.length > 0 && (
+        <section aria-labelledby={`${id}-only`} className={`mt-3 flex items-start rounded-[10px] bg-(--set-raised) py-[18px] pr-[26px] pl-5 max-md:px-4 ${outlined}`}>
+          <GateOnIcon className="mt-3.5 shrink-0 text-(--set-accent-text)" />
+          <div className="ml-[15px] min-w-0 flex-1">
+            <h2 id={`${id}-only`} className="text-[16px] leading-[19px] font-semibold text-(--set-text)">
+              Council is the only gate
+            </h2>
+            <p className={`mt-[9px] leading-[18px] ${small}`}>Review Gate does not run. A Council finding sends the pull request back.</p>
+            <p className={`mt-1 leading-[18px] break-words ${small}`}>
+              On {inWords(deciding.map((project) => project.name))}.{" "}
+              <Link {...projectsPage} className={`rounded-sm ${accentLink} ${focusRing}`}>
+                Change in Projects
+              </Link>
+            </p>
+          </div>
+        </section>
+      )}
       {voting.state === "missing" && members.length > 0 && (
-        <GateNotice tone="warn" title={on ? MEMBERS_STAY : voting.title} className="mt-3">
+        <GateNotice tone="warn" title={running ? MEMBERS_STAY : voting.title} className="mt-3">
           {voting.detail}
         </GateNotice>
       )}
-      {on && members.length === 0 && (
+      {running && members.length === 0 && (
         <GateNotice tone="warn" title={MEMBERS_STAY} className="mt-3">
           Council has no voting members.
         </GateNotice>
       )}
       {seated.state === "missing" && (
-        <GateNotice tone="warn" title={on ? SEATS_STAY : seated.title} className="mt-3">
+        <GateNotice tone="warn" title={running ? SEATS_STAY : seated.title} className="mt-3">
           {seated.detail}
         </GateNotice>
       )}
@@ -236,7 +273,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
         </Alert>
       ))}
       {merging.map((project) => (
-        <Unseated key={project.id} project={project.id} name={project.name} lenses={unseated} />
+        <Unseated key={project.id} project={project.id} name={project.name} decides={deciding.includes(project)} lenses={unseated} />
       ))}
       {general?.on === "gate" && <Alert className="mt-3">{general.message}</Alert>}
       {differing.length > 0 && (
@@ -251,8 +288,9 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
     </div>
   );
 
-  const power = <GateSwitch on={on} disabled={locked || (!on && !canTurnOn)} describedBy={missing} onChange={turn} />;
+  const power = <GatePicker gate={gate} disabled={locked} canTurnOn={canTurnOn} describedBy={missing} onPick={pick} />;
   const shadowText = gate === "decides" ? "Council decides whether a pull request passes." : "Council reviews alongside Review Gate. Its findings never block a pull request.";
+  const finalWord = deciding.length > 0 ? `Council makes the final decision on ${inWords(deciding.map((project) => project.name))}. Review Gate makes it elsewhere.` : gate === "decides" ? "Council makes the final decision." : "Review Gate makes the final decision.";
   const shadowTitle = gate === "decides" ? "Council review" : "Shadow review";
 
   const availability = on ? (
@@ -262,7 +300,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
         <h2 className="text-[16px] leading-[19px] font-semibold text-(--set-text)">{shadowTitle}</h2>
         <p className={`mt-[9px] leading-4 ${small}`}>{shadowText}</p>
       </div>
-      <div className="mt-[31px] flex">{power}</div>
+      <div className="mt-[27px] ml-4 flex shrink-0">{power}</div>
     </section>
   ) : (
     <section aria-labelledby={`${id}-state`} className={`mt-[31px] flex min-h-[109px] items-start rounded-[10px] bg-(--set-raised) pr-[26px] pl-[22px] ${outlined}`}>
@@ -278,21 +316,21 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
           Set up Council
         </Link>
       ) : (
-        <div className="mt-[41px] flex shrink-0">{power}</div>
+        <div className="mt-[37px] ml-4 flex shrink-0">{power}</div>
       )}
     </section>
   );
 
   const narrowAvailability = (
     <>
-      <section aria-label="Shadow review" className={`flex min-h-[69px] items-start gap-3 rounded-xl px-4 pt-3 pb-[17px] ${card}`}>
-        <div className="min-w-0 flex-1">
+      <section aria-label="Shadow review" className={`flex min-h-[69px] flex-wrap items-start gap-3 rounded-xl px-4 pt-3 pb-[17px] ${card}`}>
+        <div className="min-w-[180px] flex-1">
           <p className="text-[15px] leading-[18px] text-(--set-text)">{shadowTitle}</p>
           <p className="mt-[7px] text-[12.5px] leading-[15px] text-(--set-muted)">{gate === "decides" ? shadowText : on ? "Findings never block a PR." : unable ? "Set up Council to enable review." : voting.state === "ready" ? "Council is ready for review." : voting.title}</p>
         </div>
-        <div className="mt-2 flex">{power}</div>
+        <div className="mt-1 flex">{power}</div>
       </section>
-      <p className="mt-3 ml-0.5 text-[13px] leading-[18px] text-(--set-muted)">Each seat reviews the PR independently. Review Gate makes the final decision.</p>
+      <p className="mt-3 ml-0.5 text-[13px] leading-[18px] text-(--set-muted)">Each seat reviews the PR independently. {finalWord}</p>
       {!on && unable && (
         <Link {...councilPage} className={`mt-3.5 ${fillButton} ${narrowButton}`}>
           Set up Council
@@ -452,7 +490,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
     </Link>
   );
 
-  const intro = on ? "Each seat reviews the pull request independently in a read-only session. Review Gate makes the final decision." : "Run Council in shadow mode alongside Review Gate. Only Review Gate decides whether a pull request passes.";
+  const intro = running ? `Each seat reviews the pull request independently in a read-only session. ${finalWord}` : "Run Council in shadow mode alongside Review Gate. Only Review Gate decides whether a pull request passes.";
 
   return (
     <div ref={root}>
@@ -461,7 +499,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
           <div className="-mt-2">
             {narrowAvailability}
             {notices}
-            {!on && <HowReviewsWork narrow />}
+            {!on && <HowReviewsWork narrow decides={deciding.length > 0} />}
             {narrowSeats}
             {membersLink}
           </div>
@@ -469,7 +507,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
           <>
             {availability}
             {notices}
-            {!on && <HowReviewsWork narrow={false} />}
+            {!on && <HowReviewsWork narrow={false} decides={deciding.length > 0} />}
             {wideSeats}
           </>
         )}
@@ -513,6 +551,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
           onAddSeat={() => show({ kind: "seat", seat: { ...newSeat(fleet), lens: open.lens!.lens }, list })}
         />
       )}
+      {asking && <DecidesDialog projects={state.settings.projects} back="Council Review Gate" onConfirm={decide} onClose={() => setAsking(false)} />}
     </div>
   );
 }

@@ -172,6 +172,8 @@ function Pause({ saved, send, access }: { saved: DirectorSettings; send: Send; a
   );
 }
 
+const COUNCIL_DISPUTES = "A disputed Council finding goes to you, because the Director does not rule on Council findings yet.";
+
 const onlyOff = (offered: Mode[]) => offered.length === 1 && offered[0] === "off";
 
 const asText = (offered: Mode[], value: Mode, stored: Mode) => onlyOff(offered) && value === "off" && stored === "off";
@@ -285,6 +287,7 @@ function Form({ saved, send, access, counted, between }: { saved: DirectorSettin
             {disputed.reset}
           </Locked>
         </Row>
+        <p className="mt-3 text-[13px] leading-[18px] text-(--set-muted)">{COUNCIL_DISPUTES}</p>
       </Section>
       {between}
       <Section title="Limits" sub="What stops it from going round in circles" className="mt-8">
