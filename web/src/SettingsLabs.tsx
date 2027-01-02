@@ -213,7 +213,7 @@ const faces: Record<ExperimentKey, Face> = {
   },
 };
 
-function CardHead({ id, title, help, on, heading: Heading = "h3", disabled, pending, onChange }: { id: string; title: string; help: string; on: boolean; heading?: "h3" | "h5"; disabled?: boolean; pending?: boolean; onChange: (on: boolean) => void }) {
+function CardHead({ id, title, help, on, heading: Heading = "h3", disabled, pending, onChange }: { id: string; title: string; help: string; on: boolean; heading?: "h3" | "h4"; disabled?: boolean; pending?: boolean; onChange: (on: boolean) => void }) {
   return (
     <>
       <div className="mt-[5px] mr-0.5 flex items-start gap-4 max-[719px]:mt-2 max-[719px]:mr-0">
@@ -300,11 +300,11 @@ function EveryMachine({ fleet, seq, access }: { fleet: boolean; seq: number; acc
   const { on, pending, error, choose } = useDetailedSessions(fleet, seq);
   return (
     <section aria-labelledby={id} className="mt-7 flex flex-col gap-4 max-[719px]:mt-4">
-      <h4 id={id} className="text-[18px] leading-[normal] font-semibold text-(--set-text)">
+      <h3 id={id} className="text-[18px] leading-[normal] font-semibold text-(--set-text)">
         On every machine
-      </h4>
+      </h3>
       <section aria-labelledby={`${id}-card`} data-land={detailedSessionsCopy.key} data-row="" className={`${CARD} pb-[27px]`}>
-        <CardHead id={`${id}-card`} title={detailedSessionsCopy.label} help={detailedSessionsCopy.help} on={on} heading="h5" disabled={!access.editable} pending={pending} onChange={(next) => void choose(next)} />
+        <CardHead id={`${id}-card`} title={detailedSessionsCopy.label} help={detailedSessionsCopy.help} on={on} heading="h4" disabled={!access.editable} pending={pending} onChange={(next) => void choose(next)} />
         <p className="mt-[11px] text-[14px] text-(--set-muted) max-[719px]:mt-1.5 max-[719px]:text-[13px]">Applies to every machine and to Claude sessions started from now on. Sessions already running don’t change.</p>
         <LockedReason reason={access.editable ? undefined : access.reason} className="mt-[11px]" />
         {error && <Refusal message={error} className="mt-[11px]" />}
