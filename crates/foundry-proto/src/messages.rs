@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = DETAILED_SESSIONS_SINCE;
+pub const PROTOCOL: u16 = BUILT_IN_REVIEW_SINCE;
 
 pub const MIN_PROTOCOL: u16 = LESSONS_SINCE;
 
@@ -147,6 +147,7 @@ pub const SCHEDULED_CREATE_SINCE: u16 = 99;
 pub const CODEX_PLANS_SINCE: u16 = 100;
 pub const COUNCIL_ASK_SINCE: u16 = 101;
 pub const DETAILED_SESSIONS_SINCE: u16 = 102;
+pub const BUILT_IN_REVIEW_SINCE: u16 = 103;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2636,8 +2637,19 @@ mod detailed_sessions {
     use super::*;
 
     #[test]
-    fn the_detailed_sessions_setting_is_the_newest_thing_this_build_speaks() {
+    fn the_detailed_sessions_setting_follows_a_question_to_the_council() {
         assert_eq!(DETAILED_SESSIONS_SINCE, COUNCIL_ASK_SINCE + 1);
-        assert_eq!(PROTOCOL, DETAILED_SESSIONS_SINCE);
+        const { assert!(PROTOCOL >= DETAILED_SESSIONS_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod built_in_review {
+    use super::*;
+
+    #[test]
+    fn the_built_in_review_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(BUILT_IN_REVIEW_SINCE, DETAILED_SESSIONS_SINCE + 1);
+        assert_eq!(PROTOCOL, BUILT_IN_REVIEW_SINCE);
     }
 }

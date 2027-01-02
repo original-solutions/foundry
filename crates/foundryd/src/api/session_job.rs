@@ -427,8 +427,14 @@ pub(super) async fn plain_factory(worktree: &Path) -> Result<(), String> {
 }
 
 pub(super) async fn clear_result(worktree: &Path, path: &str, writing: &str) -> Result<(), String> {
-    remove_stale(worktree, path).await?;
-    remove_stale(worktree, writing).await
+    remove_all(worktree, &[path, writing]).await
+}
+
+pub(super) async fn remove_all(worktree: &Path, paths: &[&str]) -> Result<(), String> {
+    for path in paths {
+        remove_stale(worktree, path).await?;
+    }
+    Ok(())
 }
 
 pub(super) async fn cleared_unless_held<K: Kind>(

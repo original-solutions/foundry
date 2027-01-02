@@ -1,5 +1,4 @@
 use super::super::finding::{Earlier, Severity, Site, State, Told};
-use super::super::prompts::Prompts;
 use super::super::rules::{Did, Held, How, Left};
 use super::super::run::{Raised, Reviewed};
 use super::super::state::{Past, RoundLine, Unread, blocks_without, read};
@@ -7,6 +6,7 @@ use super::{earlier, finding, site};
 use crate::factory::review::{POSTED_HANDED_OFF, POSTED_MARKER, POSTED_STATE, POSTED_STATE_END};
 use crate::factory::review::{last_state_block, posted_pass};
 use crate::review_gate::tests::posted::{comments, pr_2659, pr_2735};
+use crate::review_prompts::Prompts;
 
 const HEAD: &str = "4f1c2d3e5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d";
 
@@ -36,6 +36,7 @@ pub(super) fn review(before: &Past) -> Reviewed {
         binary: Vec::new(),
         earlier: before.earlier(),
         whole: None,
+        ran: "what ran".to_owned(),
         score: 5,
     }
 }
@@ -170,6 +171,7 @@ fn what_is_written_reads_back_the_same() {
         ..review(&Past::default())
     };
     let mut first = Past::default().after(HEAD, &reviewed, &Prompts::built_in());
+    assert_eq!(first.ran, "what ran");
     first.last_comment = 12;
     first.findings[0].earlier.state = State::Settled;
     first.last_review = Some("2027-01-01T10:00:00Z".to_owned());
