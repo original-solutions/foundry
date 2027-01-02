@@ -22,6 +22,10 @@ use crate::api::files::MAX_FILE;
 use crate::factory::director_thread::acts::MOST_ACTIONS;
 use crate::factory::pass::NO_SLOT;
 use crate::machine::SAMPLE_EVERY;
+use crate::secrets::service_tokens::{
+    ACCOUNT_MAX, BITBUCKET_HOST, GITHUB_HOST, GITLAB_HOST, GITLAB_PREFIX, HOST_MAX, LABEL_MAX,
+    SERVICE_PREFIX, is_service_token,
+};
 use crate::secrets::{LOGIN_MAX, LOGIN_RULE, is_login};
 use crate::sessions::STUCK_AFTER;
 use crate::sessions::claude::ARBITER_MODEL;
@@ -30,7 +34,7 @@ use crate::sync::OFFLINE_AFTER;
 const REGENERATE: &str = "FOUNDRY_BLESS=1 cargo nextest run -p foundryd web_limits";
 
 fn build() -> String {
-    let login = format!("^[{}]{{1,{LOGIN_MAX}}}$", login_class());
+    let login = format!("^[{}]{{1,{LOGIN_MAX}}}$", class_of(is_login));
     let constants: Vec<(&str, Option<&str>, Value)> = vec![
         (
             "SCROLLBACK_LINES",
@@ -55,6 +59,14 @@ fn build() -> String {
         ("NO_MIN_FREE_DISK", None, json!(Limits::NO_MIN_FREE_DISK.0)),
         ("LOGIN_PATTERN", None, json!(login)),
         ("LOGIN_RULE", None, json!(LOGIN_RULE)),
+        (
+            "SERVICE_ACCOUNT_PATTERN",
+            None,
+            json!(service_account_pattern()),
+        ),
+        ("SERVICE_ACCOUNT_RULE", None, json!(service_account_rule())),
+        ("SERVICE_HOST_PATTERN", None, json!(service_host_pattern())),
+        ("SERVICE_HOST_RULE", None, json!(service_host_rule())),
         ("NO_RUN_SLOT", None, json!(NO_SLOT)),
         (
             "NO_MAX_LOAD_PER_CORE",
@@ -166,10 +178,35 @@ fn build() -> String {
     text
 }
 
-fn login_class() -> String {
+fn service_account_rule() -> String {
+    format!("letters, digits, -, _ and ., at most {ACCOUNT_MAX} characters")
+}
+
+fn service_host_rule() -> String {
+    format!(
+        "letters, digits and -, in parts joined by dots that neither start nor end with -, at most {LABEL_MAX} characters a part and {HOST_MAX} in all, and not {GITHUB_HOST}, {GITLAB_HOST} or {BITBUCKET_HOST}"
+    )
+}
+
+fn service_account_pattern() -> String {
+    let class = class_of(|c| is_service_token(&format!("{GITLAB_PREFIX}{c}")));
+    format!("^[{class}]{{1,{ACCOUNT_MAX}}}$")
+}
+
+fn service_host_pattern() -> String {
+    let edge = class_of(|c| is_service_token(&format!("{SERVICE_PREFIX}{c}")));
+    let inner = class_of(|c| c != "." && is_service_token(&format!("{SERVICE_PREFIX}a{c}a")));
+    let label = format!("[{edge}](?:[{inner}]{{0,{}}}[{edge}])?", LABEL_MAX - 2);
+    let taken = [GITHUB_HOST, GITLAB_HOST, BITBUCKET_HOST]
+        .map(|host| host.replace('.', "\\."))
+        .join("|");
+    format!("^(?=.{{1,{HOST_MAX}}}$)(?!(?:{taken})$){label}(?:\\.{label})*$")
+}
+
+fn class_of(takes: impl Fn(&str) -> bool) -> String {
     let taken: Vec<char> = (0..=127u8)
         .map(char::from)
-        .filter(|c| is_login(&c.to_string()))
+        .filter(|c| takes(&c.to_string()))
         .collect();
     let atom = |c: char| match c {
         '\\' | ']' | '[' | '^' | '-' => format!("\\{c}"),
@@ -389,6 +426,48 @@ mod login_pattern {
     #[test]
     fn the_login_rule_reaches_the_web_in_the_daemon_words() {
         assert_eq!(emitted(&build(), "LOGIN_RULE"), LOGIN_RULE);
+    }
+}
+
+mod service_patterns {
+    use super::build;
+    use crate::secrets::is_service_token;
+
+    fn names(kind: &str, answer: &str) -> Vec<String> {
+        let table: serde_json::Value =
+            serde_json::from_str(include_str!("../../../web/src/service_name_cases.json")).unwrap();
+        serde_json::from_value(table[kind][answer].clone()).unwrap()
+    }
+
+    #[test]
+    fn the_service_patterns_reach_the_web_as_the_daemon_rule_has_them() {
+        let text = build();
+        for line in [
+            r#"export const SERVICE_ACCOUNT_PATTERN = "^[\\-.0-9_a-z]{1,255}$";"#,
+            r#"export const SERVICE_HOST_PATTERN = "^(?=.{1,253}$)(?!(?:github\\.com|gitlab\\.com|bitbucket\\.org)$)[0-9a-z](?:[\\-0-9a-z]{0,61}[0-9a-z])?(?:\\.[0-9a-z](?:[\\-0-9a-z]{0,61}[0-9a-z])?)*$";"#,
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line} in {text}");
+        }
+    }
+
+    #[test]
+    fn the_names_the_web_checks_its_patterns_with_are_answered_by_the_daemon_alike() {
+        for (kind, prefixes) in [
+            ("account", &["gitlab:", "bitbucket:"][..]),
+            ("host", &["service:"][..]),
+        ] {
+            for prefix in prefixes {
+                for (answer, taken) in [("taken", true), ("refused", false)] {
+                    for name in names(kind, answer) {
+                        assert_eq!(
+                            is_service_token(&format!("{prefix}{name}")),
+                            taken,
+                            "{prefix}{name:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 
