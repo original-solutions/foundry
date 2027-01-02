@@ -3,10 +3,6 @@
 //! last turn, and the trail of every step it took,
 //! the newest [`TRAIL_LONGEST`] of them. Kept in memory for the session's life and never written
 //! to a record, so it does not sync and does not outlive the daemon.
-//!
-//! Prompts and commands can hold anything a person typed, so every text is cut to one short
-//! line, the secrets this daemon knows are hidden, and so are any word shaped like a token and
-//! the password of any URL.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -15,6 +11,7 @@ use serde::Serialize;
 
 use super::state::Hook;
 use crate::secrets::{Hider, Secrets, hide_with, redact};
+use crate::tail::plain;
 
 /// The longest text kept, in characters, before an ellipsis.
 const LONGEST: usize = 120;
@@ -127,7 +124,7 @@ impl Known {
     }
 
     fn hide_or_say_why(&self, text: &str) -> String {
-        let text = live_hidden(&plain(text), &self.live);
+        let text = live_hidden(&plain(&newlines(text)), &self.live);
         tokens_hidden(&hide_with(self.stored.as_deref(), &text))
     }
 
@@ -220,7 +217,8 @@ impl Brief {
             }
             Hook::UserPromptSubmit => {
                 let prompt = field("prompt").unwrap_or_default();
-                if self.title.is_none() && !prompt.trim_start().starts_with('/') {
+                let names_it = known.stored.is_some() && !prompt.trim_start().starts_with('/');
+                if self.title.is_none() && names_it {
                     self.title = step(StepKind::Prompt, prompt).map(|s| s.text);
                 }
                 self.now = step(StepKind::Prompt, prompt);
@@ -449,40 +447,8 @@ fn said_in_short(text: &str) -> Option<String> {
     Some(format!("{}…", cut.trim_end()))
 }
 
-fn plain(text: &str) -> String {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let mut out = String::with_capacity(text.len());
-    let mut state = Escape::None;
-    for c in text.chars() {
-        state = match (state, c) {
-            (Escape::Esc, '[') => Escape::Csi,
-            (Escape::Esc, ']' | 'P' | 'X' | '^' | '_') => Escape::Str,
-            (Escape::Esc | Escape::EscIntermediate, ' '..='/') => Escape::EscIntermediate,
-            (Escape::Esc | Escape::EscIntermediate, '0'..='~') => Escape::None,
-            (Escape::Csi, ' '..='?') => Escape::Csi,
-            (Escape::Csi, '@'..='~') => Escape::None,
-            (Escape::Str, '\u{7}' | '\u{9c}') => Escape::None,
-            (Escape::Str, c) if c != '\n' && c != '\u{1b}' => Escape::Str,
-            (_, '\u{1b}') => Escape::Esc,
-            (_, '\u{9b}') => Escape::Csi,
-            (_, '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}') => Escape::Str,
-            (_, c) if c.is_control() && c != '\t' && c != '\n' => Escape::None,
-            (_, c) => {
-                out.push(c);
-                Escape::None
-            }
-        };
-    }
-    out
-}
-
-#[derive(Clone, Copy)]
-enum Escape {
-    None,
-    Esc,
-    EscIntermediate,
-    Csi,
-    Str,
+fn newlines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// `text` with each run of letters, digits, `-` and `_` that is at least [`TOKEN_LENGTH`] long
@@ -1258,6 +1224,9 @@ mod tests {
                 ])
             );
             assert!(!format!("{brief:?}").contains("stored-pass"));
+            assert_eq!(brief.title, None);
+            brief.note(&prompt("fix the build"), &Known::of(&[]), 0);
+            assert_eq!(brief.title.as_deref(), Some("fix the build"));
         }
 
         #[test]

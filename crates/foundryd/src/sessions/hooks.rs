@@ -466,6 +466,7 @@ pub(super) async fn answered(
     let arrived = crate::wall::system_ms();
     let (applied_now, applied_before) = tokio::sync::oneshot::channel::<()>();
     let before = lock(&live.hook_applied).replace(applied_before);
+    let noting = (!on_codex_for_the_factory).then(|| noted(&inner, &live, &payload, arrived));
     let answer_by = started + SEAT_ANSWER_WITHIN;
     let decided = decided(&inner, &live, hook, &payload, answer_by).await;
     let (applied_inner, applied_live) = (inner.clone(), live.clone());
@@ -496,10 +497,10 @@ pub(super) async fn answered(
         } else {
             hook
         };
-        let noted = if late {
-            Noted::Counts
-        } else {
-            note(&inner, &live, &payload, arrived).await
+        let noted = match noting {
+            Some(noting) => noting.await.unwrap_or(Noted::Counts),
+            None if late => Noted::Counts,
+            None => note(&inner, &live, &payload, arrived).await,
         };
         if noted == Noted::OnlyMarks || (is_a_failure(&payload) && hook == Hook::Other) {
             return StatusCode::NO_CONTENT;
@@ -2064,6 +2065,25 @@ fn asked(payload: &serde_json::Value) -> String {
         lines.push(format!("Asked by: a {kind} subagent"));
     }
     lines.join("\n")
+}
+
+fn noted(
+    inner: &Arc<Inner>,
+    live: &Arc<Live>,
+    payload: &Arc<serde_json::Value>,
+    at: u64,
+) -> tokio::task::JoinHandle<Noted> {
+    let (noted_now, noted_before) = tokio::sync::oneshot::channel::<()>();
+    let before = lock(&live.hook_noted).replace(noted_before);
+    let (inner, live, payload) = (inner.clone(), live.clone(), payload.clone());
+    tokio::spawn(async move {
+        if let Some(before) = before {
+            let _ = before.await;
+        }
+        let noted = note(&inner, &live, &payload, at).await;
+        drop(noted_now);
+        noted
+    })
 }
 
 async fn note(

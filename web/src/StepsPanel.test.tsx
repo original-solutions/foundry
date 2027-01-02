@@ -179,6 +179,7 @@ describe("StepsPanel on what failed and what the agent said", () => {
     expect(said.className).not.toContain("line-clamp");
     expect(said.textContent).toBe(long);
     expect(within(panel).queryByRole("button", { name: "Show all" })).toBeNull();
+    expect(document.activeElement).toBe(said);
     expect(calls.length).toBe(before);
   });
 
@@ -352,6 +353,24 @@ describe("StepsPanel reading again", () => {
     await watch(working);
     await wait(5 * STEPS_EVERY + 100);
     expect(reads).toBe(6);
+  });
+
+  it("stays at the bottom when the newest step gains its error", async () => {
+    const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(500);
+    try {
+      const command: Mark = { kind: "tool", tool: "Bash", text: "$ npm test", at };
+      answer = () => json(200, { steps: [command] });
+      await watch(working);
+      const scroller = (await screen.findByText("npm test")).closest(".overflow-y-auto")!;
+      expect(scroller.scrollTop).toBe(500);
+      height.mockReturnValue(600);
+      answer = () => json(200, { steps: [{ ...command, outcome: "failed", code: 1, error: "1 failing" }] });
+      await wait(STEPS_EVERY + 100);
+      await screen.findByText("1 failing");
+      expect(scroller.scrollTop).toBe(600);
+    } finally {
+      height.mockRestore();
+    }
   });
 
   it("does not read a waiting or stuck session on a timer, only when its state changes, under one entry", async () => {

@@ -99,7 +99,7 @@ No hook says the denial was taken, so the test reads the screen after the answer
 
 ### A failed tool call
 
-`PostToolUseFailure` is registered for every Claude session, with the matcher `*`. While a turn runs it counts as a `PostToolUse` for the session's state and for everything else that reads hooks, and only the trail tells them apart ([readable-steps.md](specs/readable-steps.md), RS2). One that comes after its turn ended, and one with `is_interrupt: true`, only marks its step.
+`PostToolUseFailure` is registered for every Claude session on a fleet machine, with the matcher `*`. A session on Vims does not register it: its relay keeps no steps, and reads no failure. While a turn runs it counts as a `PostToolUse` for the session's state and for everything else that reads hooks, and only the trail tells them apart ([readable-steps.md](specs/readable-steps.md), RS2). One that comes after its turn ended, and one with `is_interrupt: true`, only marks its step.
 
 Two tests in `mod readable_steps` look at it. Both give the real hooks to the daemon's own `Brief`. Both passed on 2027-01-02, on macOS with **Claude Code 2.1.358** and the `sonnet` model through the gateway, in 31 s together:
 

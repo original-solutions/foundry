@@ -54,5 +54,6 @@ export const KNOWN_MODELS = ["opus","sonnet","haiku","fable","claude-opus-5-6","
 export const DIRECTOR_MODEL = "fable";
 export const DIRECTOR_MESSAGE_LIMIT = 8000;
 export const DIRECTOR_MOST_ACTIONS = 20;
+export const TRAIL_LONGEST = 200;
 export const FACTORY_DEFAULTS: FactorySettings = {"effort":"high","feedback_seconds":600,"max_gates":2,"max_runs":3,"model":"opus","paused":false,"poll_seconds":30};
 export const DIRECTOR_DEFAULTS: DirectorSettings = {"answers_per_issue":1,"compact_at":150000,"days_kept":7,"disputed_finding":"off","needs_info":"off","paused":false,"stuck_retry":"off"};

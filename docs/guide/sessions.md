@@ -195,7 +195,7 @@ Each step has a small mark: `$` for a command, `±` for an edit or write, `R` fo
 
 A step that failed shows in red, with `Exit 1` beside it, or `Failed` when there is no exit code. Under a failed command is the end of its error; scroll it to read more. A step the agent reports as interrupted reads `Stopped` and does not count as failed. Claude Code does not report a command you stop with `Esc`, so that step has no mark. A turn's count says how many failed, such as "12 commands · 3 edits · 2 failed". Steps tells you this for Claude sessions, and for Grok sessions when Grok reports the failure. Codex and Antigravity do not report failures, so a step without a mark may still have failed. A Claude session that was already running when its machine was updated reports none either.
 
-A turn ends with what the agent said. A long message shows its first 12 lines; click **Show all** for the rest. A turn that ended because a request to the model failed says `The model request failed`.
+A turn ends with what the agent said. A long message shows its first 12 lines; click **Show all** for the rest. A turn that ended because a request to the model failed says `The model request failed`. A Codex session you started yourself does not show this.
 
 Steps keeps a session's newest 200 steps. Once it has that many, the top says `Only the newest 200 steps are kept.` Secrets Foundry knows are hidden in every step. If the machine cannot read its secrets, Steps shows that instead of the steps.
 

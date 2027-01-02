@@ -10,9 +10,8 @@ const A_FAILED_COMMAND: &str = "
 - wait_input
 ";
 
-#[tokio::test]
-async fn the_trail_route_tells_a_failed_step_and_answers_503_while_the_store_cannot_be_read() {
-    let daemon = Daemon::new(A_FAILED_COMMAND).await;
+async fn stepped(script: &str) -> (Daemon, String, serde_json::Value) {
+    let daemon = Daemon::new(script).await;
     let project = daemon.project();
     let workspace = daemon.create_workspace(project, "stepped").await;
     let reply = daemon
@@ -26,7 +25,7 @@ async fn the_trail_route_tells_a_failed_step_and_answers_503_while_the_store_can
     let session: SessionId = reply.id();
     let path = format!("/api/sessions/{session}/trail");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    let mut steps = loop {
+    let steps = loop {
         let reply = daemon.call("GET", &path, None).await;
         assert_eq!(reply.status, 200, "{}", reply.body);
         let steps = reply.json()["steps"].clone();
@@ -39,6 +38,12 @@ async fn the_trail_route_tells_a_failed_step_and_answers_503_while_the_store_can
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
+    (daemon, path, steps)
+}
+
+#[tokio::test]
+async fn the_trail_route_tells_a_failed_step_and_answers_503_while_the_store_cannot_be_read() {
+    let (daemon, path, mut steps) = stepped(A_FAILED_COMMAND).await;
     for step in steps.as_array_mut().unwrap() {
         assert!(step.as_object_mut().unwrap().remove("at").is_some());
     }
@@ -67,4 +72,23 @@ async fn the_trail_route_tells_a_failed_step_and_answers_503_while_the_store_can
     }
     daemon.unreadable.store(false, Ordering::SeqCst);
     assert_eq!(daemon.call("GET", &path, None).await.status, 200);
+}
+
+#[tokio::test]
+async fn a_kept_step_is_hidden_again_from_a_secret_stored_after_it() {
+    const LATER: &str = "stored-after-the-step";
+    let script = A_FAILED_COMMAND
+        .replace("command: \"make\"", &format!("command: \"echo {LATER}\""))
+        .replace("boom", LATER)
+        .replace("See above.", LATER);
+    let (daemon, path, steps) = stepped(&script).await;
+    assert_eq!(steps.to_string().matches(LATER).count(), 3, "{steps}");
+
+    daemon.secrets.set("github:later", LATER).unwrap();
+    for method in ["GET", "POST"] {
+        let reply = daemon.call(method, &path, None).await;
+        assert_eq!(reply.status, 200, "{method}: {}", reply.body);
+        assert!(!reply.body.contains(LATER), "{method}: {}", reply.body);
+        assert!(reply.body.contains("It failed."), "{}", reply.body);
+    }
 }

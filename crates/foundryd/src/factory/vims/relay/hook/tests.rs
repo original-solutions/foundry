@@ -221,6 +221,7 @@ mod settings_files {
                 "UserPromptSubmit": one,
                 "PreToolUse": tool,
                 "PostToolUse": tool,
+                "PostToolUseFailure": tool,
                 "Notification": one,
                 "Stop": one,
                 "StopFailure": one,
@@ -229,6 +230,12 @@ mod settings_files {
             "enableAllProjectMcpServers": true,
             "attribution": {"commit": "", "pr": "", "sessionUrl": false},
         })
+    }
+
+    fn relayed(mut settings: Value) -> Value {
+        let hooks = settings["hooks"].as_object_mut().unwrap();
+        hooks.remove("PostToolUseFailure").unwrap();
+        settings
     }
 
     fn refusal() -> String {
@@ -279,7 +286,7 @@ mod settings_files {
     #[test]
     fn a_manual_session_s_settings_append_to_the_journal_and_hold_no_permission_flag() {
         let settings = settings(&Kind::Manual, "/root/.foundry/s", REPO);
-        assert_eq!(settings, plain(&command("/root/.foundry/s", REPO)));
+        assert_eq!(settings, relayed(plain(&command("/root/.foundry/s", REPO))));
         assert_eq!(settings["enableAllProjectMcpServers"], json!(true));
         assert!(settings.get("skipDangerousModePermissionPrompt").is_none());
         assert!(settings["hooks"].get("PermissionRequest").is_none());
@@ -297,7 +304,10 @@ mod settings_files {
             builder: String::new(),
         };
         let settings = settings(&kind, "/root/.foundry/s", REPO);
-        assert_eq!(settings, factory(&command("/root/.foundry/s", REPO)));
+        assert_eq!(
+            settings,
+            relayed(factory(&command("/root/.foundry/s", REPO)))
+        );
         assert!(settings.get("sandbox").is_none());
         assert!(settings.get("permissions").is_none());
         assert_eq!(settings["skipDangerousModePermissionPrompt"], json!(true));

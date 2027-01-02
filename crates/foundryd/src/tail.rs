@@ -14,6 +14,41 @@ pub fn stderr_tail(text: &str) -> String {
     tail_bytes(&said, STDERR_TAIL).to_owned()
 }
 
+pub(crate) fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut state = Escape::None;
+    for c in text.chars() {
+        state = match (state, c) {
+            (Escape::Esc, '[') => Escape::Csi,
+            (Escape::Esc, ']' | 'P' | 'X' | '^' | '_') => Escape::Str,
+            (Escape::Esc | Escape::EscIntermediate, ' '..='/') => Escape::EscIntermediate,
+            (Escape::Esc | Escape::EscIntermediate, '0'..='~') => Escape::None,
+            (Escape::Csi, ' '..='?') => Escape::Csi,
+            (Escape::Csi, '@'..='~') => Escape::None,
+            (Escape::Str, '\u{7}' | '\u{9c}') => Escape::None,
+            (Escape::Str, c) if c != '\n' && c != '\u{1b}' => Escape::Str,
+            (_, '\u{1b}') => Escape::Esc,
+            (_, '\u{9b}') => Escape::Csi,
+            (_, '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}') => Escape::Str,
+            (_, c) if c.is_control() && c != '\t' && c != '\n' => Escape::None,
+            (_, c) => {
+                out.push(c);
+                Escape::None
+            }
+        };
+    }
+    out
+}
+
+#[derive(Clone, Copy)]
+enum Escape {
+    None,
+    Esc,
+    EscIntermediate,
+    Csi,
+    Str,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

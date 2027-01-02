@@ -3,6 +3,7 @@ use serde_json::Value;
 
 use super::scripts::{JOURNAL, Kind};
 use crate::sessions::claude::{self, shell_quote};
+use crate::sessions::state::Hook;
 
 macro_rules! hider {
     () => {
@@ -388,10 +389,14 @@ pub fn command(folder: &str, repo: &str) -> String {
 
 pub fn settings(kind: &Kind, folder: &str, repo: &str) -> Value {
     let command = command(folder, repo);
-    match kind {
+    let mut settings = match kind {
         Kind::Manual => claude::settings_around(&command),
         Kind::Factory { .. } => claude::factory_settings_around(&command, None),
+    };
+    if let Some(hooks) = settings["hooks"].as_object_mut() {
+        hooks.remove(claude::event_name(Hook::PostToolUseFailure));
     }
+    settings
 }
 
 #[cfg(test)]

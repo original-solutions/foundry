@@ -10,7 +10,8 @@ import { StateGlyph } from "./StateGlyph";
 import { StepsFiles, type Lens } from "./StepsFiles";
 import { readStored, store } from "./storage";
 import { pathOf } from "./touched";
-import { agoText, kindOf, tally, took, TRAIL_LONGEST, turns, type StepKind, type Turn } from "./trail";
+import { TRAIL_LONGEST } from "./generated/limits";
+import { agoText, kindOf, tally, took, turns, type StepKind, type Turn } from "./trail";
 import { STEPS_EVERY, trailQuery } from "./trailRead";
 import { createListeners } from "./listeners";
 
@@ -113,7 +114,7 @@ function Trail({ session, lens, onFile }: { session: Extract<StepsOf, { kind: "s
   if (isPending) return <Note>Reading steps…</Note>;
   return (
     <>
-      {data.length >= TRAIL_LONGEST && <p className="shrink-0 border-b border-neutral-800 px-3 py-1.5 text-xs text-neutral-500">Only the newest 200 steps are kept.</p>}
+      {data.length >= TRAIL_LONGEST && <p className="shrink-0 border-b border-neutral-800 px-3 py-1.5 text-xs text-neutral-500">Only the newest {TRAIL_LONGEST} steps are kept.</p>}
       {lens === "files" && data.length > 0 ? (
         <StepsFiles trail={data} workspace={session.workspace} glyph={session.glyph} onFile={onFile} />
       ) : (
@@ -130,7 +131,7 @@ function Turns({ trail, session, onFile }: { trail: Mark[]; session: Extract<Ste
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [trail.length, session.id]);
+  }, [trail, session.id]);
   const all = turns(trail);
   if (all.length === 0) return <Note>No steps yet. Each prompt you send, tool it runs and question it asks shows here as it happens.</Note>;
   return (
@@ -252,13 +253,17 @@ function Said({ text }: { text: string }) {
     seen.observe(el);
     return () => seen.disconnect();
   }, [text, whole]);
+  const showAll = () => {
+    setWhole(true);
+    box.current?.focus({ preventScroll: true });
+  };
   return (
     <div className="mt-1.5">
-      <p ref={box} className={`text-xs leading-5 break-words whitespace-pre-wrap text-neutral-300 ${whole ? "" : "line-clamp-12"}`}>
+      <p ref={box} tabIndex={-1} className={`text-xs leading-5 break-words whitespace-pre-wrap text-neutral-300 ${whole ? "" : "line-clamp-12"}`}>
         {text}
       </p>
       {cut && !whole && (
-        <button type="button" onClick={() => setWhole(true)} className="mt-0.5 rounded-sm text-xs text-sky-300 hover:text-sky-200">
+        <button type="button" onClick={showAll} className="mt-0.5 rounded-sm text-xs text-sky-300 hover:text-sky-200">
           Show all
         </button>
       )}

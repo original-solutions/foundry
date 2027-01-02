@@ -215,7 +215,7 @@ async fn a_failed_edit_keeps_no_word_of_its_error() {
 }
 
 #[tokio::test]
-async fn a_stored_secret_split_by_a_colour_code_is_in_no_step() {
+async fn a_stored_secret_split_by_a_colour_code_where_the_error_is_cut_is_in_no_step() {
     let f = Fixture::new(TURN_OF_TWO).await;
     f.secrets.set("github:other", STORED).unwrap();
     let id = two_running(&f).await;
@@ -225,13 +225,20 @@ async fn a_stored_secret_split_by_a_colour_code_is_in_no_step() {
         id,
         fails(
             "two",
-            &format!("Exit code 1\ntoken {head}\u{1b}[31m{tail}\u{1b}[0m end"),
+            &format!(
+                "Exit code 1\n{}{head}\u{1b}[31m{tail}\u{1b}[0m{}",
+                "before ".repeat(100),
+                " after".repeat(164)
+            ),
         ),
     )
     .await;
-    let steps = steps(&f, id).to_string();
-    assert!(!steps.contains(tail), "{steps}");
-    assert!(steps.contains(" end"), "{steps}");
+    let steps = steps(&f, id);
+    let error = steps[2]["error"].as_str().unwrap();
+    assert!(error.ends_with("after after"), "{error}");
+    for part in STORED.split('-') {
+        assert!(!steps.to_string().contains(part), "{part} in {steps}");
+    }
 }
 
 #[tokio::test]
@@ -274,4 +281,45 @@ async fn with_a_store_that_cannot_be_read_no_text_is_kept() {
     assert_eq!(steps[4]["text"], "");
     assert_eq!(steps[4].get("said"), None);
     assert!(!steps.to_string().contains(STORED));
+}
+
+#[tokio::test]
+async fn a_failure_in_a_running_turn_ends_the_wait_as_a_used_tool_does() {
+    let f = Fixture::new(TURN_OF_TWO).await;
+    let id = two_running(&f).await;
+    takes(
+        &f,
+        id,
+        json!({
+            "hook_event_name": "Notification",
+            "notification_type": "permission_prompt",
+            "message": "Claude needs your permission",
+        }),
+    )
+    .await;
+    f.until_state(id, SessionState::WaitingForYou).await;
+
+    takes(&f, id, fails("two", "Exit code 1\nno")).await;
+    assert_eq!(steps(&f, id)[2]["outcome"], "failed");
+    assert_eq!(f.state(id), Some(SessionState::Working));
+}
+
+#[tokio::test]
+async fn a_kept_step_is_hidden_again_from_a_key_given_to_a_later_session() {
+    const LATER: &str = "given-to-the-next-session";
+    let f = Fixture::new(TURN_OF_TWO).await;
+    let id = two_running(&f).await;
+    takes(&f, id, fails("two", &format!("Exit code 1\n{LATER}"))).await;
+    takes(
+        &f,
+        id,
+        json!({"hook_event_name": "Stop", "last_assistant_message": LATER}),
+    )
+    .await;
+    assert_eq!(steps(&f, id).to_string().matches(LATER).count(), 2);
+
+    f.secrets.set(GATEWAY, LATER).unwrap();
+    f.start().await;
+    let steps = steps(&f, id).to_string();
+    assert!(!steps.contains(LATER), "{steps}");
 }

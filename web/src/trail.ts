@@ -9,8 +9,6 @@ export interface Turn {
   failed?: boolean;
 }
 
-export const TRAIL_LONGEST = 200;
-
 export function turns(trail: Mark[]): Turn[] {
   const all: Turn[] = [];
   let open: Turn | undefined;

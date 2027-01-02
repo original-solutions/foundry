@@ -592,6 +592,32 @@ async fn a_manual_session_does_not_change_on_a_dead_connection_or_a_failed_compa
     }
 }
 
+mod readable_steps {
+    use super::*;
+    use crate::sessions::brief::StepOutcome;
+
+    #[tokio::test]
+    async fn a_failed_request_marks_the_end_of_its_turn_and_not_of_the_next() {
+        let (f, id, _) = on_a_key(Runs::Build, AccountStatus::Ready).await;
+        let mut next_end = payload(STOP);
+        next_end["turn_id"] = json!("01a29fb0-0000-7000-8000-000000000002");
+        for hook in [payload(PROMPT), failed(BAD_KEY), payload(PROMPT), next_end] {
+            post(&f, id, &hook).await;
+        }
+
+        let steps = f.sessions.trail(id).unwrap();
+        let ends: Vec<_> = steps
+            .iter()
+            .filter(|step| step.kind == StepKind::Done)
+            .collect();
+        assert_eq!(ends.len(), 2, "{ends:?}");
+        assert_eq!(ends[0].outcome, Some(StepOutcome::Failed));
+        assert_eq!(ends[0].said, None);
+        assert_eq!(ends[1].outcome, None);
+        assert!(ends[1].said.is_some());
+    }
+}
+
 mod on_a_plan {
     use super::*;
 
