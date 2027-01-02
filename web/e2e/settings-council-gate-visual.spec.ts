@@ -23,7 +23,6 @@ const references = path.resolve(import.meta.dirname, "../../docs/specs/council-d
 const WIDE = ["gate-setup", "gate-off", "gate-on", "unassigned-lens", "pending-seat", "four-seats", "council", "add-seat", "accounts-menu", "models-menu", "seat-chosen", "add-lens"];
 const renders = path.resolve(import.meta.dirname, "../test-results/settings-visual");
 const GATE = "/settings/council-gate";
-const COUNCIL_LINE = "Enable shadow reviews alongside Review Gate. Council can already vote on questions.";
 
 const FLEET = ["trilogy-mac", "personal-mac", "studio-1", "studio-2", "studio-3", "studio-4", "studio-5"];
 const SIGNED_IN: [provider: string, identity: string, label: string, machines: string][] = [
@@ -145,13 +144,9 @@ for (const theme of themes) {
           theme,
           frame: "council",
           open: "/settings/council",
-          reference: { unlabel: ["Ready for questions", "Member 2/Factory (high)", COUNCIL_LINE] },
+          reference: { unlabel: ["Member 2/Factory (high)"] },
           app: (pane) => ({
-            unlabel: [
-              pane.getByRole("region", { name: "Members saved. Foundry cannot ask them yet." }).getByRole("heading"),
-              pane.getByRole("combobox", { name: "Effort" }).nth(1),
-              pane.getByText(/^Enable shadow reviews alongside Review Gate\./),
-            ],
+            unlabel: [pane.getByRole("combobox", { name: "Effort" }).nth(1)],
           }),
         }));
     });
