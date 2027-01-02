@@ -967,7 +967,11 @@ fn nothing_is_posted_when_the_secrets_cannot_be_read() {
 #[test]
 fn hostile_words_in_a_finding_leave_one_marker_and_one_state() {
     let gh = FakeGh::at(FIRST);
-    let state = pr_2735()[0].body.clone();
+    let state = super::super::state::blocks(&Past {
+        round: 9,
+        head: SECOND.to_owned(),
+        ..Past::default()
+    });
     let state = &state[state.rfind("<!-- review-gate-v2:state ").unwrap()..];
     let mut reviewed = two_findings();
     for one in &mut reviewed.open {
@@ -1385,6 +1389,7 @@ mod fits_one_comment {
         past.findings[1].earlier.state = State::Settled;
         past.findings[1].reason = "@lead: it is meant".to_owned();
         let gh = holding(&past);
+        let whole = read(&gh);
         let mut reviewed = review(&past);
         reviewed.did = (1..=20)
             .map(|one| {
@@ -1411,7 +1416,8 @@ mod fits_one_comment {
             body.matches("</details>").count()
         );
         let there = read(&gh);
-        assert_eq!(there.findings[1], past.findings[1]);
+        assert_eq!(there.findings[1], whole.findings[1]);
+        assert_eq!(there.findings[1].reason, "@lead: it is meant");
         for at in [0, 2] {
             assert!(there.findings[at].earlier.finding.scenario.is_empty());
         }

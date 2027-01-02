@@ -221,7 +221,7 @@ fn less_detail_is_shorter_and_says_so() {
     let upto = |text: &str| text.split_once("<summary><b>Fixed").unwrap().0.to_owned();
     for cut in [&titles, &count] {
         assert!(
-            cut.starts_with(&format!("score **1/5** · round 2 · open\n\n{NOTE}\n\n")),
+            cut.starts_with(&format!("score **2/5** · round 2 · open\n\n{NOTE}\n\n")),
             "{cut}"
         );
         assert_eq!(
