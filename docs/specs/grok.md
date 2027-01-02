@@ -107,7 +107,7 @@ One issue (A) lands all of it, behind `GROK_SINCE` (*new*), set as `AGENTS.md` s
 
 This is for a start. A resume follows GK6.
 
-**Settings, AI accounts** has a Grok section with one row for each account: its label, machine and status, with "Sign in again" and "Remove". There are no arrows and no Disable. Add account shows a machine without `grok` as `online, installs Grok`, or as `Grok not installed` when it is at least `GROK_SINCE` and below `INSTALL_GROK_SINCE`. A machine below `GROK_SINCE` is shown as `older Foundry`. Neither of the last two can be picked. The form's help reads: "A Grok plan runs the sessions you start on this machine, and council seats set to Grok, which start on their own. Use your own plan: xAI does not allow an account to be shared."
+**Settings, AI accounts** has a second page, Account access (`/settings/accounts/access`), with a Grok section with one row for each account: its label, machine and status, with "Sign in again", or "Sign in" when it is signed out, and "Remove" ([settings-design.md](settings-design.md), "AI accounts"). There are no arrows and no Disable. Add account shows a machine without `grok` as `online, installs Grok`, or as `Grok not installed` when it is at least `GROK_SINCE` and below `INSTALL_GROK_SINCE`. A machine below `GROK_SINCE` is shown as `older Foundry`. Neither of the last two can be picked. The form's help reads: "A Grok plan runs the sessions you start on this machine, and council seats set to Grok, which start on their own. Use your own plan: xAI does not allow an account to be shared."
 
 ## xAI's terms
 

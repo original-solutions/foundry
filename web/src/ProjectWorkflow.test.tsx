@@ -180,7 +180,7 @@ describe("ProjectWorkflow", () => {
     await settled();
     expect(link(stage("Gate"), "Factory config")).toBe("/settings/projects#project:p2/factory-config");
     expect(link(stage("Review"), "Open Review Gate")).toBe("/settings/projects#project:p2/factory-config");
-    expect(link(stage("Review"), "Open Council")).toBe("/settings/council#correctness_agent");
+    expect(link(stage("Review"), "Open Council")).toBe("/settings/council-gate#correctness_agent");
     expect(link(stage("Land"), "Run settings")).toBe("/settings/projects#project:p2/merge-queue");
     expect(link(stage("Recover"), "Director")).toBe("/settings/director#paused");
     expect(link(stage("Build"), "Change build workflow")).toBe("/settings/projects#project:p2/build-workflow");

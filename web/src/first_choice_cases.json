@@ -1,0 +1,475 @@
+{
+  "about": "The account a start on the machine `here` takes, and whether the start goes through. The daemon's start rule (crates/foundryd/src/sessions/account_choice/tests/first_choice.rs) and the accounts page's first choice (web/src/accountMatrix.test.ts) both run every case.",
+  "cases": [
+    {
+      "name": "the first account in the order that is ready there",
+      "provider": "claude",
+      "order": [
+        "work",
+        "home"
+      ],
+      "accounts": [
+        {
+          "identity": "home",
+          "machine": "here",
+          "status": "ready"
+        },
+        {
+          "identity": "work",
+          "machine": "here",
+          "status": "ready"
+        }
+      ],
+      "chosen": "work",
+      "starts": true
+    },
+    {
+      "name": "a swapped order",
+      "provider": "claude",
+      "order": [
+        "home",
+        "work"
+      ],
+      "accounts": [
+        {
+          "identity": "home",
+          "machine": "here",
+          "status": "ready"
+        },
+        {
+          "identity": "work",
+          "machine": "here",
+          "status": "ready"
+        }
+      ],
+      "chosen": "home",
+      "starts": true
+    },
+    {
+      "name": "a first account that is signed out",
+      "provider": "claude",
+      "order": [
+        "work",
+        "home"
+      ],
+      "accounts": [
+        {
+          "identity": "work",
+          "machine": "here",
+          "status": "signed_out"
+        },
+        {
+          "identity": "home",
+          "machine": "here",
+          "status": "ready"
+        }
+      ],
+      "chosen": "work",
+      "starts": false
+    },
+    {
+      "name": "a first account at its limit",
+      "provider": "claude",
+      "order": [
+        "work",
+        "home"
+      ],
+      "accounts": [
+        {
+          "identity": "work",
+          "machine": "here",
+          "status": "at_limit"
+        },
+        {
+          "identity": "home",
+          "machine": "here",
+          "status": "ready"
+        }
+      ],
+      "chosen": "work",
+      "starts": false
+    },
+    {
+      "name": "a first sign-in that failed",
+      "provider": "claude",
+      "order": [
+        "work",
+        "home"
+      ],
+      "accounts": [
+        {
+          "identity": "work",
+          "machine": "here",
+          "status": "failed"
+        },
+        {
+          "identity": "home",
+          "machine": "here",
+          "status": "ready"
+        }
+      ],
+      "chosen": "work",
+      "starts": false
+    },
+    {
+      "name": "a first key that failed",
+      "provider": "claude",
+      "order": [
+        "work",
+        "home"
+      ],
+      "accounts": [
+        {
+          "identity": "work",
+          "machine": "here",
+          "status": "failed",
+          "kind": "api_key"
+        },
+        {
+          "identity": "home",
+          "machine": "here",
+          "status": "ready"
+        }
+      ],
+      "chosen": "work",
+      "starts": false
+    },
+    {
+      "name": "a first account with no status yet",
+      "provider": "claude",
+      "order": [
+        "work",
+        "home"
+      ],
+      "accounts": [
+        {
+          "identity": "work",
+          "machine": "here",
+          "status": "unknown"
+        },
+        {
+          "identity": "home",
+          "machine": "here",
+          "status": "ready"
+        }
+      ],
+      "chosen": "work",
+      "starts": false
+    },
+    {
+      "name": "a first account that is disabled",
+      "provider": "claude",
+      "order": [
+        "work",
+        "home"
+      ],
+      "accounts": [
+        {
+          "identity": "work",
+          "machine": "here",
+          "status": "ready"
+        },
+        {
+          "identity": "home",
+          "machine": "here",
+          "status": "ready"
+        }
+      ],
+      "chosen": "home",
+      "starts": true,
+      "disabled": [
+        "work"
+      ]
+    },
+    {
+      "name": "a first account that is removed",
+      "provider": "claude",
+      "order": [
+        "work",
+        "home"
+      ],
+      "accounts": [
+        {
+          "identity": "work",
+          "machine": "here",
+          "status": "ready"
+        },
+        {
+          "identity": "home",
+          "machine": "here",
+          "status": "ready"
+        }
+      ],
+      "chosen": "home",
+      "starts": true,
+      "removed": [
+        "work"
+      ]
+    },
+    {
+      "name": "a first account never added on the machine",
+      "provider": "claude",
+      "order": [
+        "work",
+        "home"
+      ],
+      "accounts": [
+        {
+          "identity": "work",
+          "machine": "other",
+          "status": "ready"
+        },
+        {
+          "identity": "home",
+          "machine": "here",
+          "status": "ready"
+        }
+      ],
+      "chosen": "home",
+      "starts": true
+    },
+    {
+      "name": "a first account never added there and a second signed out there",
+      "provider": "claude",
+      "order": [
+        "work",
+        "home"
+      ],
+      "accounts": [
+        {
+          "identity": "work",
+          "machine": "other",
+          "status": "ready"
+        },
+        {
+          "identity": "home",
+          "machine": "here",
+          "status": "signed_out"
+        }
+      ],
+      "chosen": "home",
+      "starts": false
+    },
+    {
+      "name": "a first account ready elsewhere and signed out there",
+      "provider": "claude",
+      "order": [
+        "work",
+        "home"
+      ],
+      "accounts": [
+        {
+          "identity": "work",
+          "machine": "other",
+          "status": "ready"
+        },
+        {
+          "identity": "work",
+          "machine": "here",
+          "status": "signed_out"
+        },
+        {
+          "identity": "home",
+          "machine": "here",
+          "status": "ready"
+        }
+      ],
+      "chosen": "work",
+      "starts": false
+    },
+    {
+      "name": "a first account whose kind this build does not know",
+      "provider": "claude",
+      "order": [
+        "work",
+        "home"
+      ],
+      "accounts": [
+        {
+          "identity": "work",
+          "machine": "here",
+          "status": "ready",
+          "kind": "unknown"
+        },
+        {
+          "identity": "home",
+          "machine": "here",
+          "status": "ready"
+        }
+      ],
+      "chosen": "home",
+      "starts": true
+    },
+    {
+      "name": "accounts outside the order, a subscription before a key",
+      "provider": "claude",
+      "order": [],
+      "accounts": [
+        {
+          "identity": "a-key",
+          "machine": "here",
+          "status": "ready",
+          "kind": "api_key"
+        },
+        {
+          "identity": "z-plan",
+          "machine": "here",
+          "status": "ready"
+        }
+      ],
+      "chosen": "z-plan",
+      "starts": true
+    },
+    {
+      "name": "accounts outside the order, by identity",
+      "provider": "claude",
+      "order": [],
+      "accounts": [
+        {
+          "identity": "b",
+          "machine": "here",
+          "status": "ready"
+        },
+        {
+          "identity": "a",
+          "machine": "here",
+          "status": "ready"
+        }
+      ],
+      "chosen": "a",
+      "starts": true
+    },
+    {
+      "name": "an account in the order before one outside it",
+      "provider": "claude",
+      "order": [
+        "work",
+        "home"
+      ],
+      "accounts": [
+        {
+          "identity": "a",
+          "machine": "here",
+          "status": "ready"
+        },
+        {
+          "identity": "work",
+          "machine": "here",
+          "status": "ready"
+        }
+      ],
+      "chosen": "work",
+      "starts": true
+    },
+    {
+      "name": "only disabled accounts",
+      "provider": "claude",
+      "order": [
+        "work",
+        "home"
+      ],
+      "accounts": [
+        {
+          "identity": "work",
+          "machine": "here",
+          "status": "ready"
+        },
+        {
+          "identity": "home",
+          "machine": "here",
+          "status": "ready"
+        }
+      ],
+      "chosen": null,
+      "starts": false,
+      "disabled": [
+        "work",
+        "home"
+      ]
+    },
+    {
+      "name": "no account on the machine",
+      "provider": "claude",
+      "order": [
+        "work",
+        "home"
+      ],
+      "accounts": [
+        {
+          "identity": "work",
+          "machine": "other",
+          "status": "ready"
+        }
+      ],
+      "chosen": null,
+      "starts": false
+    },
+    {
+      "name": "another provider's account",
+      "provider": "claude",
+      "order": [
+        "work",
+        "home"
+      ],
+      "accounts": [
+        {
+          "identity": "work",
+          "machine": "here",
+          "status": "ready",
+          "provider": "codex"
+        },
+        {
+          "identity": "home",
+          "machine": "here",
+          "status": "ready"
+        }
+      ],
+      "chosen": "home",
+      "starts": true
+    },
+    {
+      "name": "a Codex order",
+      "provider": "codex",
+      "order": [
+        "home",
+        "work"
+      ],
+      "accounts": [
+        {
+          "identity": "work",
+          "machine": "here",
+          "status": "ready"
+        },
+        {
+          "identity": "home",
+          "machine": "here",
+          "status": "ready"
+        }
+      ],
+      "chosen": "home",
+      "starts": true
+    },
+    {
+      "name": "a first Codex account that failed",
+      "provider": "codex",
+      "order": [
+        "work",
+        "home"
+      ],
+      "accounts": [
+        {
+          "identity": "work",
+          "machine": "here",
+          "status": "failed"
+        },
+        {
+          "identity": "home",
+          "machine": "here",
+          "status": "ready"
+        }
+      ],
+      "chosen": "work",
+      "starts": false
+    }
+  ]
+}

@@ -21,7 +21,7 @@ use super::factory::{
 };
 use super::{ApiError, Body, on_store, unprocessable, unprocessable_field};
 use crate::coordinator::Coordinator;
-use crate::factory::council::ready::{cannot_advise, members_lack};
+use crate::factory::council::ready::{cannot_advise, members_lack, seats_lack};
 use crate::factory::director_thread::acts::{Results, project_of};
 use crate::factory::worker::StoreView;
 use crate::store::Store;
@@ -39,6 +39,7 @@ pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router
     Router::new()
         .route("/api/council/settings", post(save))
         .route("/api/council/members", get(members))
+        .route("/api/council/seats", get(seats))
         .with_state(Arc::new(Held { coordinator, store }))
 }
 
@@ -116,6 +117,14 @@ fn newest_question(results: &Results, settings: &SharedSettings) -> Option<Counc
         decided: council.decided,
         state: known(&newest.state),
     })
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct CouncilReviewSeats {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    missing: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -657,6 +666,17 @@ async fn members(State(held): State<Arc<Held>>) -> Result<Json<CouncilMembers>, 
     })
     .await?;
     Ok(Json(answer))
+}
+
+async fn seats(State(held): State<Arc<Held>>) -> Result<Json<CouncilReviewSeats>, ApiError> {
+    let me = held.coordinator.me();
+    let missing = on_store(&held.store, move |store| {
+        let settings = store.settings()?;
+        let view = StoreView::read_ready(store, me, &settings)?;
+        Ok(seats_lack(&settings.council, &settings, &view))
+    })
+    .await?;
+    Ok(Json(CouncilReviewSeats { missing }))
 }
 
 async fn save(

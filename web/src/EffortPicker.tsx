@@ -1,4 +1,4 @@
-import type { KeyboardEventHandler, MouseEventHandler } from "react";
+import type { KeyboardEventHandler, MouseEventHandler, ReactNode } from "react";
 import { ChevronIcon } from "./accountIcons";
 import { EFFORTS } from "./accounts";
 
@@ -12,10 +12,12 @@ export function EffortPicker({
   id,
   className,
   chevron = "text-(--set-muted)",
+  icon: Icon = ChevronIcon,
   disabled,
   "aria-label": label,
   "aria-labelledby": labelledBy,
   "aria-disabled": ariaDisabled,
+  "data-land": spot,
 }: {
   value?: string;
   unset?: string;
@@ -26,10 +28,12 @@ export function EffortPicker({
   id?: string;
   className?: string;
   chevron?: string;
+  icon?: (props: { className?: string }) => ReactNode;
   disabled?: boolean;
   "aria-label"?: string;
   "aria-labelledby"?: string;
   "aria-disabled"?: boolean;
+  "data-land"?: string;
 }) {
   const unknown = value !== undefined && value !== "" && !efforts.includes(value);
   const dim = disabled || ariaDisabled ? "opacity-50" : "";
@@ -40,6 +44,7 @@ export function EffortPicker({
         aria-label={label}
         aria-labelledby={labelledBy}
         aria-disabled={ariaDisabled || undefined}
+        data-land={spot}
         disabled={disabled}
         value={value ?? ""}
         onChange={(event) => onChange(event.target.value)}
@@ -55,7 +60,7 @@ export function EffortPicker({
         ))}
         {unknown && <option value={value}>{`${value} (not a known effort)`}</option>}
       </select>
-      <ChevronIcon className={`pointer-events-none mr-2.5 -ml-6 ${chevron}`} />
+      <Icon className={`pointer-events-none mr-2.5 -ml-6 ${chevron}`} />
     </div>
   );
 }
