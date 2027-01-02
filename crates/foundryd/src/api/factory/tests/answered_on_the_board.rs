@@ -81,6 +81,7 @@ fn asked() -> Asked {
             title: "The draft is lost.".into(),
             reasoning: "The issue does not say how long.".into(),
             objection: "The issue asks for one day.".into(),
+            council: String::new(),
         }],
         report: "I dispute F1 and F2.".into(),
     }

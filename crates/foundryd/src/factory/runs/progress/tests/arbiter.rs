@@ -82,6 +82,28 @@ fn reopened(ms: u64) -> Vec<Line> {
     ]
 }
 
+mod the_council_votes {
+    use super::*;
+
+    #[test]
+    fn the_clock_is_held_until_the_councils_ruling_is_saved() {
+        let unsure = step(
+            20 * MINUTE,
+            r#"ruling-saved 1 - [{"id":"f1","ruling":"unsure","reason":"r"}]"#,
+        );
+        let waiting = vec![requested(10 * MINUTE, 1), unsure];
+        let seen = seen_of(&plus(&building(), waiting.clone()));
+        assert_eq!(seen.worked_ms, 10 * MINUTE);
+        assert_eq!(seen.working_since, None);
+        let seen = seen_of(&plus(
+            &building(),
+            plus(&waiting, vec![saved(70 * MINUTE, 1)]),
+        ));
+        assert_eq!(seen.worked_ms, 10 * MINUTE);
+        assert_eq!(seen.working_since, Some(70 * MINUTE));
+    }
+}
+
 mod secret_wait {
     use super::*;
 
