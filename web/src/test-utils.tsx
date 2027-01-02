@@ -258,7 +258,7 @@ export function accountOptions(label: string) {
   return [...screen.getByRole("menu", { name: label }).querySelectorAll<HTMLElement>("[role=menuitemradio], [role=menuitemcheckbox]")];
 }
 
-const fieldOf: Record<string, string> = { Claude: "Provider", Codex: "Provider", Grok: "Provider", "Sign-in": "Account type", "API key": "Account type", Endpoint: "Account type" };
+const fieldOf: Record<string, string> = { Claude: "Provider", Codex: "Provider", Grok: "Provider", Antigravity: "Provider", "Sign-in": "Account type", "API key": "Account type", Endpoint: "Account type" };
 
 export const optionName = (option: HTMLElement) => document.getElementById(option.getAttribute("aria-labelledby") ?? "")?.textContent;
 

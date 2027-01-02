@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NewSession } from "./NewSession";
 import { emptyState } from "./fleet";
@@ -41,7 +41,9 @@ let refresh: (facts: Facts) => void;
 
 function Page(start: Facts) {
   const [{ agent, accounts }, set] = useState(start);
-  refresh = (facts) => act(() => set(facts));
+  useEffect(() => {
+    refresh = (facts) => act(() => set(facts));
+  }, []);
   return withFleet(<NewSession workspace="w1" project="acme-web" branch="main" machine={{ id: "m1", name: "foundry-w4" }} />, {
     here: "m1",
     state: {
@@ -68,9 +70,10 @@ async function menu(dialog: HTMLElement) {
   fireEvent.keyDown(account(dialog), { key: "Enter" });
   return within(await screen.findByTestId("account-menu"));
 }
-const labels = (shown: ReturnType<typeof within>) => shown.getAllByRole("menuitemradio").map((item) => item.textContent);
+const labels = (shown: ReturnType<typeof within>) => shown.getAllByRole("menuitemradio").map((item: HTMLElement) => item.textContent);
 async function pick(dialog: HTMLElement, label: RegExp) {
   fireEvent.click((await menu(dialog)).getByRole("menuitemradio", { name: label }));
+  await waitFor(() => expect(screen.queryByTestId("account-menu")).toBeNull());
 }
 const startButton = (dialog: HTMLElement) => within(dialog).getByRole<HTMLButtonElement>("button", { name: "Start session", hidden: true });
 async function sent(dialog: HTMLElement, calls: { body?: unknown }[]) {
@@ -122,13 +125,14 @@ describe("New Session with Antigravity accounts", () => {
     expect(startButton(dialog).disabled).toBe(true);
     fireEvent.click(within(dialog).getByRole("button", { name: "Sign in again" }));
     const form = await screen.findByRole("dialog", { name: "Sign in as Work" });
-    expect(within(form).getByText("About this sign-in")).toBeDefined();
+    expect(within(form).getByRole("note", { name: "About this sign-in" })).toBeDefined();
   });
 
   it("keeps a picked machine login when that login becomes signed out", async () => {
     const dialog = await opened({ agent: agy, accounts: [work] });
     await pick(dialog, /^Work/);
     await pick(dialog, /^Machine login/);
+    expect(account(dialog).textContent).toBe("AccountMachine login");
     refresh({ agent: signedOut, accounts: [work] });
     expect(account(dialog).textContent).toBe("AccountMachine login");
     expect(startButton(dialog).disabled).toBe(true);
