@@ -477,7 +477,7 @@ A removal cannot be undone, and for now a removed machine cannot rejoin.
 
 Which model new sessions start with, and which accounts they run on. A council seat runs on the agent you pick for it under [Council](#council).
 
-Under **Manual sessions and schedules start with**, **Provider**, **Model** and **Effort** set what a session you start from **New session** starts with. **Provider** offers only **Claude**; you pick [Codex](sessions.md#start-codex), [Antigravity](sessions.md#start-antigravity) or [Grok](sessions.md#start-grok) for one session at a time, when you start it. Pick the model from the list, or type another under **Custom model…**, and the effort from `low`, `medium`, `high`, `xhigh` and `max`. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. With none set, it starts on `opus` at `high`, and an effort saved before that is not one of the five also starts at `high`. A pick is saved the moment you make it. You can change the model and effort in **New session** for that one session. A new task in the Composer takes its model and effort from here, unless you pick others, and so does a schedule you save from it. A schedule then keeps the model and effort it was saved with. The factory does not use them: its sessions start with what [Factory](#factory) sets.
+Under **Session defaults**, **Provider**, **Model** and **Effort** set what a session you start from **New session** starts with. **Provider** offers only **Claude**; you pick [Codex](sessions.md#start-codex), [Antigravity](sessions.md#start-antigravity) or [Grok](sessions.md#start-grok) for one session at a time, when you start it. Pick the model from the list, or type another under **Custom model…**, and the effort from `low`, `medium`, `high`, `xhigh` and `max`. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. With none set, it starts on `opus` at `high`, and an effort saved before that is not one of the five also starts at `high`. A pick is saved the moment you make it. You can change the model and effort in **New session** for that one session. A new task in the Composer takes its model and effort from here, unless you pick others, and so does a schedule you save from it. A schedule then keeps the model and effort it was saved with. The factory does not use them: its sessions start with what [Factory](#factory) sets.
 
 Under **Account priority**, a table has a row for each account that is turned on and a column for each machine. Claude, Codex and Antigravity each have their own rows. An account's name is the email of a Claude sign-in, or the label of a Codex sign-in, a key or an endpoint, with its plan or its kind under it. The order is top to bottom within a provider: drag a row by its handle, or focus the handle and press the up or down arrow key. With more machines than fit, the table scrolls sideways and the accounts stay in view.
 
@@ -492,11 +492,11 @@ A cell shows what an account is for one machine. Point at it, or move to it with
 
 A dimmed column is an offline machine, with its last report. On a machine that runs through a gateway, the Claude cells are dimmed, because its sessions do not use these accounts.
 
-**…** at the end of a row opens its menu: **Sign in on another machine** or **Add to another machine**, **Disable** and **Remove**. **Disable** stops new sessions on an account on every machine and takes its row off the table. A line under the table then says how many are disabled.
+**…** at the end of a row opens its menu: **Disable** and **Remove**. Above them is **Sign in on another machine**, or **Add to another machine** for a key or an endpoint, while the account is **Ready** everywhere it was added and another machine does not have it. **Disable** stops new sessions on an account on every machine and takes its row off the table. A line under the table then says how many are disabled.
 
-**Provider access →** opens **Account access**. It lists every Claude and Codex account, also the disabled ones, each with a switch that turns it on or off, **Remove** and **Sign in elsewhere**. [Grok](#grok) accounts and each machine's [Antigravity](#antigravity) sign-in are there too. **Account priority →** goes back.
+**Provider access →** opens **Account access**. It lists every Claude and Codex account, also the disabled ones, each with a switch that turns it on or off and **Remove**. **Sign in elsewhere** is there too for an account that is turned on, is **Ready** everywhere it was added, and is missing from another machine. [Grok](#grok) accounts and each machine's [Antigravity](#antigravity) sign-in are there too. **Account priority →** goes back.
 
-On a phone, each machine has a card in place of the table.
+On a phone, each provider has a card in place of its rows. It lists the provider's accounts in order. Tap an account to see its state on each machine and its actions.
 
 What each state means, and what to do about it:
 
@@ -514,7 +514,7 @@ What each state means, and what to do about it:
 - **API key** takes a **Label** and the key, and stores the key on each machine you pick in **Machine**, which takes several. Set a spending limit with the vendor before you add it, because factory builds in this fleet can reach the key. **Remove** deletes it on every machine that has it; an offline machine deletes it when it next joins. To stop a key at once, revoke it with its vendor.
 - **Endpoint**, for Codex only, takes an **Endpoint URL** as well, for an endpoint that speaks OpenAI's Responses API. It is for upstreams you are permitted to call, and never for one that routes calls through a subscription. Foundry does not check what is behind it. Claude's endpoint is the machine's gateway, which you set [on that machine's page](#route-a-machine-through-a-gateway).
 
-To put an account on one more machine, press that machine's **Sign in** cell in its row. Or open the row's **…** menu and press **Sign in on another machine** for a sign-in, or **Add to another machine** for a key or an endpoint. For a key or an endpoint you paste the key again.
+To put an account on one more machine, press that machine's **Sign in** cell in its row. Or, while the account is **Ready** everywhere it was added, open the row's **…** menu and press **Sign in on another machine** for a sign-in, or **Add to another machine** for a key or an endpoint. For a key or an endpoint you paste the key again.
 
 **Where a key joins the order.** A new key or endpoint is used after every sign-in, whatever its place on the page, until you drag a row in that list. The drag saves the list as you see it, with the key in the place you gave it. A sign-in you add after that goes behind the key. A machine with no sign-in, and no default login of its own, uses the key.
 
@@ -564,13 +564,13 @@ When it is done, the dialog says `Signed in as <label> on <machine>.` A new sign
 
 Under **Grok**, each account has a row with its label, its machine and its status:
 
-- **Ready**: a session can start on it.
-- **Signed out**: the account's folder holds no sign-in. Foundry checks this at each start and every five minutes. Press **Sign in again**.
-- **Failed**: xAI refused the sign-in during a turn. The next turn that completes, or a new sign-in, makes it **Ready**. A start is refused until then, with **Try again** beside it: see [Try a failed account again](sessions.md#try-a-failed-account-again).
+- **Signed in**: a session can start on it.
+- **Signed out**: the account's folder holds no sign-in. Foundry checks this at each start and every five minutes. Press **Sign in**.
+- **Failed**: xAI refused the sign-in during a turn. The next turn that completes, or a new sign-in, makes it **Signed in**. A start is refused until then, with **Try again** beside it: see [Try a failed account again](sessions.md#try-a-failed-account-again).
 
 A Grok account never shows **At limit**. Grok reports a busy server and a used-up plan in the same way, so read its own message in the terminal.
 
-**Sign in again** signs the account in to the same folder, so its conversations stay. When it does not finish, the account's status does not change, unless Grok had already dropped the old sign-in: the dialog says so, and the account becomes **Signed out** at the next check.
+**Sign in**, or **Sign in again** in any other status, signs the account in to the same folder, so its conversations stay. When it does not finish, the account's status does not change, unless Grok had already dropped the old sign-in: the dialog says so, and the account becomes **Signed out** at the next check.
 
 **Remove** takes the account off the list. Its folder on the machine stays, with its sign-in and conversations, and running sessions are not touched. Add an account with the same label on that machine and it comes back with its old folder.
 
