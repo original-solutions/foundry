@@ -739,4 +739,4 @@ Nothing is sent until these have been saved once. Until then the page says so, a
 
 New features you can try before they change Foundry for everyone. Every experiment starts off. Its switch saves at once, for this browser only, and you can turn it off at any time. The top of the page says how many are on, such as `1 of 1 enabled`. If the browser refuses to store the choice, it lasts until you reload the page.
 
-**What this unlocks** names the waiting issues under each blocker in **Up next**, where the board otherwise shows only how many there are. The page has a preview of it, and **Open Up next** takes you to that column. [Set what is up next](board.md#set-what-is-up-next) says how to read the names.
+**What this unlocks** names the waiting issues under each blocker on the board, whichever column it is in. Without it, **Up next** shows only how many there are. The page has a preview of it, and **Open the board** takes you to the column with the first names. [Set what is up next](board.md#set-what-is-up-next) says how to read the names.
