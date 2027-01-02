@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import type { DragEvent, KeyboardEvent } from "react";
+import type { DragEvent } from "react";
 import { GripIcon } from "./accountIcons";
 import type { MachineSample, Limits } from "./api";
 import type { MachineView } from "./fleet";
@@ -8,6 +8,7 @@ import { isPaused } from "./machineApi";
 import { ArrowRightIcon, GitBranchIcon } from "./machineIcons";
 import { standing, type MachineProvider } from "./machineFacts";
 import { limitFields, shownLimit, type LimitField } from "./machineLimits";
+import { ReorderGrip } from "./ReorderGrip";
 import type { Reorder } from "./useMachineOrder";
 import { ChevronRightIcon } from "./workflowIcons";
 
@@ -64,24 +65,13 @@ export const dropping = (machine: MachineView, reorder: Reorder) => {
   };
 };
 
-export const gripping = (machine: MachineView, position: number, of: number, reorder: Reorder) => ({
-  draggable: !reorder.pending,
-  "aria-disabled": reorder.pending || undefined,
-  "aria-label": `Reorder ${machine.name}, ${position} of ${of}. Use the arrow keys or drag.`,
-  onDragStart: (e: DragEvent<HTMLButtonElement>) => {
-    reorder.start(machine.id);
-    e.dataTransfer?.setData("text/plain", machine.name);
-    const row = e.currentTarget.closest("li");
-    if (row) e.dataTransfer?.setDragImage(row, 0, 0);
-  },
-  onDragEnd: reorder.end,
-  onKeyDown: (e: KeyboardEvent) => {
-    const by = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
-    if (by === 0) return;
-    e.preventDefault();
-    reorder.step(machine.id, by);
-  },
-});
+export function MachineGrip({ machine, position, of, reorder, className, children }: { machine: MachineView; position: number; of: number; reorder: Reorder; className: string; children: React.ReactNode }) {
+  return (
+    <ReorderGrip id={machine.id} name={machine.name} label={`Reorder ${machine.name}, ${position} of ${of}. Use the arrow keys or drag.`} reorder={reorder} pending={reorder.pending} className={className}>
+      {children}
+    </ReorderGrip>
+  );
+}
 
 function Rail({ broken, children }: { broken: boolean; children: React.ReactNode }) {
   const line = "absolute left-1/2 w-0.5 -translate-x-1/2 bg-(--set-rail)";
@@ -125,13 +115,15 @@ export function MachineRow({ machine, position, of, sample, providers, reorder, 
     >
       <span className="flex w-[58px] shrink-0 items-center gap-1.5 pb-px pl-[13px]">
         {movable ? (
-          <button
-            type="button"
-            {...gripping(machine, position, of, reorder)}
+          <MachineGrip
+            machine={machine}
+            position={position}
+            of={of}
+            reorder={reorder}
             className="relative z-10 flex cursor-grab rounded-sm text-(--set-dim) hover:text-(--set-text) active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-50"
           >
             <GripIcon />
-          </button>
+          </MachineGrip>
         ) : (
           <span className="w-3.5" />
         )}

@@ -11,7 +11,7 @@ import { useLanding } from "./landing";
 import { button } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
 import { diff, type Change, type Refusal } from "./reviewDiff";
-import { ReviewBar, useLeaveGuard, useWholeFormDraft } from "./ReviewBar";
+import { ReviewBar, useUnsaved, useWholeFormDraft } from "./ReviewBar";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { SettingEffort, SettingInput, SettingPick, SettingSelect } from "./SettingSelect";
 import { CHOOSE_MODEL, CodexControl, DefaultHelp, Locked, OfferedSelect, UseDefault } from "./SettingsFactory";
@@ -195,8 +195,7 @@ function Form({ saved, access, models, antigravityModels, factoryModel, factoryE
   const shown = seatsShown(values, rows);
   const changes = seatChanges(now, values, rows, shown);
   const unseen = replaced && JSON.stringify(seen) !== JSON.stringify(saved);
-  const stale = changes.map((c) => c.key).filter((key) => unseen || draft.moved.has(key));
-  useLeaveGuard(changes.length > 0);
+  const stale = useUnsaved(changes, (key) => unseen || draft.moved.has(key));
 
   const edit = (patch: CouncilTexts, touched: (key: string) => boolean) => {
     if (!access.editable) return;

@@ -5,8 +5,8 @@ use std::time::Duration;
 use foundry_proto::ids::{SessionId, WorkspaceId};
 
 use super::session_job::{
-    self, Heard, Kind, Reader, Running, SessionHost, head_line, holds_result, names_head,
-    plain_factory, remove_stale, write_new, write_result,
+    self, Heard, Kind, Reader, Running, SessionHost, cleared_unless_held, head_line, holds_result,
+    names_head, write_new, write_result,
 };
 use crate::factory::messages::Message;
 use crate::factory::release_manager::{self, Candidate, Noted};
@@ -66,12 +66,10 @@ impl Kind for ReleaseManager {
 }
 
 pub(crate) async fn write_files(worktree: &Path, files: &Files) -> Result<(), String> {
-    plain_factory(worktree).await?;
-    if held(worktree, &files.head).await {
+    let held = held(worktree, &files.head);
+    if !cleared_unless_held::<ReleaseManager>(worktree, held).await? {
         return Ok(());
     }
-    remove_stale(worktree, RESULT_PATH).await?;
-    remove_stale(worktree, RESULT_WRITING).await?;
     write_new(worktree, release_manager::BODY_PATH, files.body.as_bytes()).await
 }
 
