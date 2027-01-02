@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use super::*;
 use crate::messages::{
     ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE,
-    DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, FLEET_LIMITS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE,
+    DETAILED_SESSIONS_SINCE, DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, FLEET_LIMITS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE,
     MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROTOCOL, QUEUE_RECORD_SINCE, REVIEW_PERSONAS_SINCE,
 };
 
@@ -36,10 +36,11 @@ fn variant(key: &SettingKey) -> (&'static str, Option<Family>) {
         SettingKey::Dismissed(_) => ("dismissed", Some(Family::Dismissed)),
         SettingKey::FleetLimits => ("fleet_limits", Some(Family::FleetLimits)),
         SettingKey::ReviewGate => ("review_gate", Some(Family::ReviewGate)),
+        SettingKey::DetailedSessions => ("detailed_sessions", Some(Family::DetailedSessions)),
     }
 }
 
-const VARIANTS: usize = 27;
+const VARIANTS: usize = 28;
 
 fn account_values(held: &ProviderAccounts) -> usize {
     usize::from(!held.order.is_empty())
@@ -110,6 +111,10 @@ fn held(settings: &SharedSettings, family: Family) -> (usize, BTreeMap<MachineId
             usize::from(!settings.review_gate.is_default()),
             &settings.review_gate_seen,
         ),
+        Family::DetailedSessions => (
+            usize::from(settings.detailed_sessions),
+            &settings.detailed_sessions_seen,
+        ),
     };
     (values, (**seen).clone())
 }
@@ -121,6 +126,7 @@ fn every_key_and_family() -> SharedSettings {
     super::dismissed::hold_dismissed(&mut settings);
     super::fleet_limits::hold(&mut settings);
     super::review_gate::hold(&mut settings);
+    super::detailed_sessions::hold(&mut settings);
     let (mac, vps) = (settings.machines[0].id, settings.machines[1].id);
     let project = settings.projects[0].id;
     let plain = [
@@ -232,6 +238,7 @@ fn every_family_is_carried_by_today_s_protocol_and_they_rise_in_order() {
             Family::Dismissed,
             Family::FleetLimits,
             Family::ReviewGate,
+            Family::DetailedSessions,
         ]
     );
     assert_eq!(
@@ -253,6 +260,7 @@ fn every_family_is_carried_by_today_s_protocol_and_they_rise_in_order() {
             DISMISSED_SINCE,
             FLEET_LIMITS_SINCE,
             REVIEW_PERSONAS_SINCE,
+            DETAILED_SESSIONS_SINCE,
         ]
     );
     assert_eq!(
@@ -273,7 +281,8 @@ fn every_family_is_carried_by_today_s_protocol_and_they_rise_in_order() {
             "merge queue",
             "dismissed card",
             "fleet limit",
-            "review gate"
+            "review gate",
+            "detailed sessions"
         ]
     );
     for family in Family::ALL {

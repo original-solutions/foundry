@@ -2612,8 +2612,19 @@ mod codex_plans {
     use super::*;
 
     #[test]
-    fn a_plan_that_pays_for_factory_work_is_the_newest_thing_this_build_speaks() {
+    fn a_plan_that_pays_for_factory_work_follows_a_create_for_a_scheduled_session() {
         assert_eq!(CODEX_PLANS_SINCE, SCHEDULED_CREATE_SINCE + 1);
-        assert_eq!(PROTOCOL, CODEX_PLANS_SINCE);
+        const { assert!(PROTOCOL >= CODEX_PLANS_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod detailed_sessions {
+    use super::*;
+
+    #[test]
+    fn the_detailed_sessions_setting_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(DETAILED_SESSIONS_SINCE, CODEX_PLANS_SINCE + 1);
+        assert_eq!(PROTOCOL, DETAILED_SESSIONS_SINCE);
     }
 }
