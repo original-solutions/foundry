@@ -123,15 +123,15 @@ The Director puts a question to the members when it is unsure what to do (see [t
 
 The list starts empty. Click **Add member** and choose:
 
-- **Agent & connected account**: the agent the member runs on, and the account it uses. An agent named with no account, such as `Claude`, uses whichever account Foundry finds on the machine. **AI accounts** in the dialog takes you to the page where you [connect another](#ai-accounts).
-- **Model**: for Claude, the models Foundry knows, or another typed under **Custom model…**, whatever the account. For Codex or Grok, the models your machines report. Once you name an account, only the ones its own machines report are listed. An agent with no reported models takes a name you type.
-- **Effort**: a Claude member may leave its model and effort to **Factory**. A Codex or Grok member needs both, and is refused without them: `Choose a Codex model and an effort for this member.` A Codex member runs on any Codex account you connect: a ChatGPT plan, an OpenAI API key or an endpoint. On a ChatGPT plan it can answer only on a machine whose Foundry supports that, so update an older one first.
+- **Agent**: what the member runs on, such as `Claude`, `Codex` or `Grok`. You do not pick an account: the machine the council runs on uses its own sign-in. The line under the field says where the agent can run, such as `Runs on build-1, build-2.`, or `No machine can run Grok now.` You can still choose and save an agent that no machine can run yet. **AI accounts** in the dialog takes you to the page where you [connect an account](#ai-accounts) and set which one is used first.
+- **Model**: for Claude, the models Foundry knows, or another typed under **Custom model…**. For Codex or Grok, every model your machines report. An agent with no reported models takes a name you type.
+- **Effort**: a Claude member may leave its model and effort to **Factory**. A Codex or Grok member needs both, and is refused without them: `Choose a Codex model and an effort for this member.` A Codex member runs on the first Codex account in your **AI accounts** order that its machine can use: a ChatGPT plan, an OpenAI API key or an endpoint. On a ChatGPT plan it can answer only on a machine whose Foundry supports that, so update an older one first.
 
 Each member is a row you can change in place, and the trash can at the end of the row removes it. A change made in the row saves the moment you make it, not through the bar. A Codex or Grok row that still lacks a model or an effort waits, unsaved, until you choose both. Changing a member's agent clears its model and effort.
 
 On a phone, tap a member to open **Edit member**. What you change there is saved only when you press **Save member**; **Cancel**, or closing the dialog, drops it. **Remove member** removes the member at once.
 
-The council can answer once it has at least two members on different models, and one machine can run all of them. Until then the page says what is missing and names the agent or account, such as `The council cannot answer questions: it needs at least two members on different models.` or `The council cannot answer questions: one@example.com is not signed in.` You can save a list that is not ready yet.
+The council can answer once it has at least two members on different models, and one machine can run all of them. Until then the page says what is missing and names the agent, such as `The council cannot answer questions: it needs at least two members on different models.` or `The council cannot answer questions: no Grok account is signed in.` You can save a list that is not ready yet.
 
 **Newest decision** shows the last question the council decided: the question, each member's model, choice and reason, and the result. If it has decided none, the last question it was asked stands there. Before the first question, **Example vote** shows what an answer will look like. It is not a real question. After you add or change a member, `Claude will vote on the next question sent to Council.` stands in its place until you remove a member or open the page again.
 
@@ -168,7 +168,7 @@ You can open a built-in lens to read its question, but you cannot edit or remove
 
 Read-only sessions review each pull request on their own, one per seat. There are three seats, one per lens, until you change the list. You can change the seats whether the gate is on or off.
 
-Each row is one seat, with its lens, its agent and account, its model and its effort. Several seats can share one lens, and those are numbered in list order. **Add seat** adds a seat, and the trash can at the end of a row removes it. The last seat cannot be removed. On a phone, tap a seat to change it or remove it.
+Each row is one seat, with its lens, its agent, its model and its effort. Several seats can share one lens, and those are numbered in list order. **Add seat** adds a seat, and the trash can at the end of a row removes it. The last seat cannot be removed. On a phone, tap a seat to change it or remove it.
 
 What you change waits in a panel on the page, which lists each change and holds **Discard** and **Save**. A review that is already running keeps the seats it started with. A review that waits to start takes the seats Settings names when it starts again.
 
@@ -176,10 +176,10 @@ Each seat you add costs its own model calls on every review. There is no upper l
 
 Keep a seat on each built-in lens if the factory [merges on its own](factory.md#let-the-factory-merge) where the council decides. Without one, its pull request waits for you. For a project the council decides for, whose merge queue is on `auto`, the page names a built-in lens with no seat: `No seat checks intent. shop can merge without it.`
 
-**Agent & account** sets what a seat runs on. A seat on **Claude**, **Codex** or **Grok** with no account named uses whichever account Foundry finds on the machine. A seat on a named account runs only where that account is signed in. Changing a seat's agent clears its account, its model and its effort. Foundry keeps the model and effort a saved seat last had on Claude, and fills them in again when you move the seat back to Claude.
+**Agent** sets what a seat runs on: **Claude**, **Codex** or **Grok**. You do not pick an account: the machine that runs the review uses its own sign-in, and the line under the field names the machines that can run the agent. Changing a seat's agent clears its model and its effort. Foundry keeps the model and effort a saved seat last had on Claude, and fills them in again when you move the seat back to Claude.
 
 - A seat on **Claude** with no model or effort of its own uses the **Model** and **Effort** on [Factory](#factory).
-- A seat on **Codex** needs a model and an effort: a save without one is refused with `Choose a Codex model and an effort for this seat.` With no account named, it runs on your first Codex account under [AI accounts](#ai-accounts). A named account or the first one can be a ChatGPT plan, an OpenAI API key or an endpoint.
+- A seat on **Codex** needs a model and an effort: a save without one is refused with `Choose a Codex model and an effort for this seat.` It runs on your first Codex account under [AI accounts](#ai-accounts), which can be a ChatGPT plan, an OpenAI API key or an endpoint.
 - A seat on **Grok** needs both too: `Choose a Grok model and an effort for this seat.` It runs on a Grok plan. One machine runs every seat of a review, and for a Grok seat that machine needs `grok` 1.0.116 or later, a **Ready** [Grok account](#grok) and, on Linux, `bwrap`. When no machine in the fleet has them, the review could not run: it is tried again after longer and longer waits, and then the run is [stuck with `gate-could-not-run`](factory.md#how-the-council-reviews). When only a machine outside a project's **Allowed machines** has them, the run [waits until an allowed one can take it](#projects). When the machine already chosen for a review loses one of them before its seats start, the review could not run and is tried again in the same way.
 
 Update every machine in the fleet before you set a seat to Codex or Grok. Until then Foundry refuses the save and names the machine that is in the way, such as `studio runs an older Foundry, which cannot run Codex. Update it, or remove it from the fleet, then try again.` You can always set a seat back to Claude.
@@ -485,7 +485,7 @@ To resume, turn the switch on. It reads **Taking work**.
 
 ### Route a machine through a gateway
 
-Under **Kept on this machine**, click **Change** beside **Model gateway**. **Route this machine's Claude sessions through a gateway** is **Off · default** or **On · shown below**. Off, the machine's sessions sign in with the accounts in [AI accounts](#ai-accounts). Pick **On** and type the **Gateway URL**, then click **Save**: sessions that start after that use the gateway, and the accounts list does not apply on the machine. A council seat that names an account is the one exception: it runs on that account. The model and effort defaults still do. Pick **Off** to clear the stored URL. The gateway key is set in the same section. A URL set at install, with `FOUNDRY_GATEWAY_URL`, cannot be changed here, and the page says so.
+Under **Kept on this machine**, click **Change** beside **Model gateway**. **Route this machine's Claude sessions through a gateway** is **Off · default** or **On · shown below**. Off, the machine's sessions sign in with the accounts in [AI accounts](#ai-accounts). Pick **On** and type the **Gateway URL**, then click **Save**: sessions that start after that use the gateway, and the accounts list does not apply on the machine. The model and effort defaults still do. Pick **Off** to clear the stored URL. The gateway key is set in the same section. A URL set at install, with `FOUNDRY_GATEWAY_URL`, cannot be changed here, and the page says so.
 
 ### What a machine keeps
 

@@ -97,7 +97,7 @@ Out: see "Considered and left out".
   - The nav summary counts the voting members, such as "2 voting members", and reads "Setup required" with none.
   - Below `COUNCIL_MEMBERS_SINCE` the controls are disabled (SC12).
 - **Council Review Gate** ([council-decisions.md](council-decisions.md), "The screens"; [council.md](council.md), CN1)
-  - A switch between off and advising, a list of lenses, and a list of seats of any length. Each seat has a lens, an agent and account, and the model and effort pickers (SC2, SC3). The pictures and the spec set the words.
+  - A switch between off and advising, a list of lenses, and a list of seats of any length. Each seat has a lens, an agent, and the model and effort pickers (SC2, SC3). The pictures and the spec set the words.
   - A Claude seat with nothing set uses Factory's model and effort, and its pickers say so.
   - Below `COUNCIL_GATE_SINCE` the controls are disabled (SC12).
   - The nav summary reads "Off · requires Council", "Off · optional" or "Shadow · 3 seats · 3 lenses".

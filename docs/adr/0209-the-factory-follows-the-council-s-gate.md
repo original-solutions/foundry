@@ -1,6 +1,6 @@
 # 209. The factory follows the council's gate
 
-Status: accepted, 2027-01-01
+Status: accepted, 2027-01-01. Amended by [ADR 0220](0220-a-council-entry-names-an-agent-and-the-machine-picks-the-account.md): a seat and a member name no account, so no entry narrows where a review runs to one account, and no new session goes past its machine's gateway.
 
 Amends [ADR 0148](0148-the-factory-merges-only-under-the-councils-merge-rule.md), [ADR 0180](0180-a-council-review-keeps-the-seats-it-started-with.md) and [ADR 0195](0195-the-council-s-members-lenses-and-gate-are-stored-before-they-work.md).
 
