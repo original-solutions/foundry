@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { FactorySettings, Lesson, MachineHeld, MachineSample, Project, Schedule } from "./api";
 import type { MachineView } from "./fleet";
 import type { AccountRecord, AwaySettings } from "./generated/wire";
+import { gateView } from "./review-gate-fixtures";
 import { categories, categoryOf, movedToBrowser, navEntries, watchingLine, type NavEntry, type NavInput } from "./settingsNav";
 
 const factory: FactorySettings = { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" };
@@ -118,11 +119,16 @@ describe("navEntries", () => {
     expect(groups.map((g) => [g.title, g.entries.map((e) => e.category)])).toEqual([
       ["Operations", ["factory", "projects", "schedules", "machines"]],
       ["Intelligence", ["accounts", "skills", "director", "council"]],
-      ["Review Gates", ["council-gate"]],
+      ["Review Gates", ["review-gate", "council-gate"]],
       ["Integrations", ["credentials", "vims"]],
       ["Personal", ["browser", "labs"]],
     ]);
-    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Schedules", "Machines", "AI accounts", "Skills", "Director", "Council", "Council Review Gate", "Credentials", "Vims", "This browser", "Labs"]);
+    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Schedules", "Machines", "AI accounts", "Skills", "Director", "Council", "Review Gate", "Council Review Gate", "Credentials", "Vims", "This browser", "Labs"]);
+  });
+
+  it("summarises the Review Gate with the personas that are on, and nothing before they are read", () => {
+    expect(entry("review-gate").summary).toBeUndefined();
+    expect(entry("review-gate", { reviewGate: gateView() }).summary).toBe("10 of 11 personas");
   });
 
   it("says Labs holds experimental features", () => {

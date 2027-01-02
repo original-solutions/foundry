@@ -1737,6 +1737,7 @@ fn status_body(project: ProjectId, pass: u64, generation: u64) -> FactoryStatus 
         app_to_install: None,
         runs_unlisted: false,
         config_missing: false,
+        app_lacks_actions: false,
         queue: None,
     }
 }
@@ -5841,6 +5842,7 @@ mod thread_revision {
                 actions: Vec::new(),
                 left: 0,
                 follow_up: false,
+                decision: None,
             }),
             FactoryBody::DirectorEvent(DirectorEvent {
                 place,
@@ -5904,6 +5906,7 @@ mod thread_revision {
                     releases: Vec::new(),
                     result: None,
                     state: DirectorActionState::Asked,
+                    council: None,
                 }),
             )
             .unwrap();

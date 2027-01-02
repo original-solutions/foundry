@@ -17,7 +17,10 @@ import { FindSkill, Marked } from "./SkillFinder";
 import { useCopyCommand } from "./useCopyCommand";
 
 const LESSON_LINES = 3;
-const NO_WRITER = "No machine writes lessons. Run foundryd lessons write-here on on the machine that holds your skills source.";
+const NO_WRITER = "No machine writes lessons yet. To have them written to your skills automatically, run this once on the machine that holds your skills source:";
+const WRITE_HERE = "foundryd lessons write-here on";
+const AFTER_WRITE_HERE = "From then on, that machine adds each new lesson to the skill's references/field-lessons.md by itself. It never commits.";
+const SELECTED = "Selected: press Ctrl+C or ⌘C to copy it.";
 const NAME_RULE = "a skill name is lowercase letters, digits and hyphens.";
 
 const INTRO = "Named by slash command. Claude sessions use their own machine's skills.";
@@ -89,13 +92,14 @@ export function SettingsSkills({ state, machines, here }: PageProps) {
             )}
             {freshCount > 0 && (
               <div className={`flex flex-col gap-2 rounded-[13px] bg-(--set-card) px-[15px] py-[15px] leading-[normal] @3xl:flex-row @3xl:items-center @3xl:gap-3 @3xl:rounded-lg @3xl:bg-(--set-accent-wash) @3xl:px-3.5 @3xl:py-3 @3xl:outline-(--flow-accent-line) ${outlined}`}>
-                <LucideSparkles className="hidden size-[15px] shrink-0 text-(--set-accent-text) @3xl:block [&_path]:fill-current" />
+                <LucideSparkles className={`hidden size-[15px] shrink-0 text-(--set-accent-text) @3xl:block [&_path]:fill-current ${writers.length === 0 ? "self-start" : ""}`} />
                 <p className="text-[13px] text-(--set-muted) @3xl:hidden">{plural(ranked.length, "skill")}</p>
                 <section aria-label="Lessons" className="min-w-0 flex-1">
                   <p className="flex flex-col gap-2 @3xl:gap-0.5">
                     <span className="text-[22px] text-(--set-text) @3xl:text-[13px] @3xl:font-semibold">{`${plural(freshCount, "new lesson")} in ${plural(fresh.size, "skill")}.`}</span>{" "}
                     <span className="text-[13px] leading-[17px] text-(--set-muted) @3xl:text-xs @3xl:leading-[normal]">{writerLine(writers)}</span>
                   </p>
+                  {writers.length === 0 && <WriteHereCommand />}
                 </section>
               </div>
             )}
@@ -144,14 +148,38 @@ function Library({ rows, fresh, lessonsRead, lessonReason }: { rows: HubRow[]; f
   );
 }
 
-function LibraryRow({ row, words, lessons, lessonsRead, lessonReason }: { row: HubRow; words: string[]; lessons: HeldLesson[]; lessonsRead: boolean; lessonReason: string | undefined }) {
-  const [open, setOpen] = useState(false);
+function useBriefCopy() {
   const { copied, command, copy, forget } = useCopyCommand();
   useEffect(() => {
     if (copied !== "copied") return;
     const back = setTimeout(forget, 2000);
     return () => clearTimeout(back);
   }, [copied, forget]);
+  return { copied, command, copy };
+}
+
+function WriteHereCommand() {
+  const { copied, command, copy } = useBriefCopy();
+  const label = copied === "copied" ? "Copied" : "Copy";
+  return (
+    <div className="mt-2.5 flex flex-col items-start gap-2 text-[13px] leading-[17px] text-(--set-muted) @3xl:text-xs @3xl:leading-[normal]">
+      <div data-testid="lessons-command" className={`flex max-w-full min-w-0 items-center gap-2.5 rounded-lg bg-(--set-raised) py-1.5 pr-1.5 pl-2.5 ${outlined}`}>
+        <code ref={command} className="min-w-0 font-flow-mono text-xs wrap-anywhere text-(--set-text) @3xl:text-[13px]">
+          {WRITE_HERE}
+        </code>
+        <button type="button" onClick={() => void copy(WRITE_HERE)} aria-label={`${label} ${WRITE_HERE}`} className={`${rowButton} bg-(--set-card)`}>
+          {label}
+        </button>
+      </div>
+      {copied === "selected" && <p>{SELECTED}</p>}
+      <p>{AFTER_WRITE_HERE}</p>
+    </div>
+  );
+}
+
+function LibraryRow({ row, words, lessons, lessonsRead, lessonReason }: { row: HubRow; words: string[]; lessons: HeldLesson[]; lessonsRead: boolean; lessonReason: string | undefined }) {
+  const [open, setOpen] = useState(false);
+  const { copied, command, copy } = useBriefCopy();
   const any = lessons.length > 0;
   const text = `/${row.name}`;
   const firstLine = row.description.split("\n")[0];
@@ -188,7 +216,7 @@ function LibraryRow({ row, words, lessons, lessonsRead, lessonReason }: { row: H
               {firstLine}
             </p>
           )}
-          {copied === "selected" && <p className="col-span-2 row-start-5 text-xs text-(--set-dim)">Selected: press Ctrl+C or ⌘C to copy it.</p>}
+          {copied === "selected" && <p className="col-span-2 row-start-5 text-xs text-(--set-dim)">{SELECTED}</p>}
         </div>
         <div className="col-start-1 row-start-2 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[12.5px] text-(--set-muted) @3xl:w-[220px] @3xl:shrink-0 @3xl:text-xs @3xl:leading-[normal]">
           {any && (

@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 import path from "node:path";
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
+import { gateView } from "../src/review-gate-fixtures";
 import { appUrl, fromApi, own, REFERENCE, settle, SHOT, size, snapshotOf, TEST_CSS, themedPages, THRESHOLD, writeRenders, type Api, type Guard, type Snapshot } from "./visual";
 
 export type Theme = "light" | "dark";
@@ -44,7 +45,7 @@ export function settingsTest({ frames, api: drawnApi, snapshot: drawnSnapshot, e
     api: [drawnApi, { option: true }],
     snapshot: [drawnSnapshot, { option: true }],
     guard: async ({ page, api, snapshot }, provide) => {
-      const guard = await own(page, { pages: themedPages(references, frames), answer: fromApi(api), events: [snapshot, ...events] });
+      const guard = await own(page, { pages: themedPages(references, frames), answer: fromApi({ "GET /api/review-gate/settings": gateView(), ...api }), events: [snapshot, ...events] });
       await provide(guard);
       guard.check();
     },

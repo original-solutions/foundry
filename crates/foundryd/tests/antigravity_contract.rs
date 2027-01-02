@@ -2396,7 +2396,7 @@ mod seat {
             let start = CouncilStart {
                 provider: Provider::Antigravity,
                 project: ProjectId::random(),
-                lens: CouncilLens::Correctness,
+                lens: Some(CouncilLens::Correctness),
                 label: "correctness".into(),
                 model: rig.model.clone(),
                 effort: String::new(),
@@ -5714,7 +5714,7 @@ mod rig {
         fn a_build_denies_what_the_spec_lists_in_its_order() {
             let spec = include_str!("../../../docs/specs/provider-builds.md");
             let (_, after) = spec
-                .split_once("**The deny list of an Antigravity build**, in full:")
+                .split_once("**The list the first version had.**")
                 .unwrap();
             let (_, block) = after.split_once("```text\n").unwrap();
             let (block, _) = block.split_once("```").unwrap();

@@ -27,6 +27,7 @@ struct Github {
     installed: AtomicBool,
     app: AtomicU16,
     slug: Mutex<String>,
+    permissions: Mutex<String>,
     calls: Mutex<Vec<String>>,
 }
 
@@ -72,7 +73,10 @@ impl Http for Github {
                 let expires = format_ts(self.wall.load(Ordering::SeqCst) + HOUR);
                 reply(
                     201,
-                    format!(r#"{{"token":"ghs_{n}","expires_at":"{expires}"}}"#),
+                    format!(
+                        r#"{{"token":"ghs_{n}","expires_at":"{expires}"{}}}"#,
+                        self.permissions.lock().unwrap()
+                    ),
                 )
             }
             "GET /installation/repositories?per_page=100&page=1" => {
@@ -136,6 +140,7 @@ impl Rig {
             installed: AtomicBool::new(true),
             app: AtomicU16::new(200),
             slug: Mutex::new("original-solutions-foundry".into()),
+            permissions: Mutex::default(),
             calls: Mutex::default(),
         });
         let clock_of = wall.clone();
@@ -255,6 +260,52 @@ mod project_connection {
             posting.could_post(),
             Err(github::NoPoster::Never(_))
         ));
+    }
+}
+
+mod app_lacks_actions {
+    use super::*;
+
+    fn lacking(permissions: &str) -> bool {
+        let rig = Rig::new(true, true);
+        *rig.github.permissions.lock().unwrap() = permissions.into();
+        let (_, acting) = rig.trackers.tracker(REPO, &names(&["rawphp"])).unwrap();
+        assert_eq!(acting.to_string(), "app original-solutions-foundry");
+        rig.trackers.app_lacks_actions(REPO)
+    }
+
+    #[test]
+    fn the_app_lacks_actions_only_when_its_installation_answers_it_may_not_write_them() {
+        assert!(lacking(r#","permissions":{"actions":"read"}"#));
+        assert!(lacking(r#","permissions":{"contents":"write"}"#));
+        assert!(!lacking(r#","permissions":{"actions":"write"}"#));
+        assert!(!lacking(""));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_daemon_says_it_of_the_repo_it_watches() {
+        let rig = Rig::new(true, true);
+        *rig.github.permissions.lock().unwrap() = r#","permissions":{}"#.into();
+        let data = tempfile::tempdir().unwrap();
+        let mut host = room_grants::daemon(data.path());
+        host.trackers = rig.trackers.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut watched = Watched {
+                project: project(1),
+                repo: REPO.into(),
+                login: "rawphp".into(),
+                logins: names(&["rawphp"]),
+                host: None,
+                host_login: None,
+                director: String::new(),
+            };
+            host.tracker(&watched).unwrap();
+            assert!(host.app_lacks_actions(&watched));
+            watched.repo = "rawphp/foundry".into();
+            assert!(!host.app_lacks_actions(&watched));
+        })
+        .await
+        .unwrap();
     }
 }
 

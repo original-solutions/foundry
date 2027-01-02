@@ -47,9 +47,9 @@ test.describe.configure({ mode: "serial" });
 test.beforeAll(async () => {
   test.setTimeout(300_000);
   factory = await startFactory([REPO], { "README.md": "The first text.\n" }, played);
-  await expect.poll(() => STUCK.map((issue) => factory.github.labels(REPO, issue).includes("factory:stuck")), { timeout: 240_000 }).toEqual(STUCK.map(() => true));
-  await expect.poll(() => factory.github.labels(REPO, UNSURE), { timeout: 60_000 }).toContain("factory:needs-info");
-  await expect.poll(cards, { timeout: 60_000 }).toEqual(expect.arrayContaining(STUCK.map((issue) => `run_stuck:${run(issue, 1)}`)));
+  await factory.advancing(() => expect.poll(() => STUCK.map((issue) => factory.github.labels(REPO, issue).includes("factory:stuck")), { timeout: 240_000 }).toEqual(STUCK.map(() => true)));
+  await factory.advancing(() => expect.poll(() => factory.github.labels(REPO, UNSURE), { timeout: 60_000 }).toContain("factory:needs-info"));
+  await factory.advancing(() => expect.poll(cards, { timeout: 60_000 }).toEqual(expect.arrayContaining(STUCK.map((issue) => `run_stuck:${run(issue, 1)}`))));
 });
 
 test.afterAll(async () => {
@@ -64,13 +64,13 @@ test("a message starts both stuck runs again and asks one question about the thi
   await page.getByRole("button", { name: "Send", exact: true }).click();
 
   const reply = page.getByRole("article", { name: "The Director's reply", exact: true });
-  await expect(reply).toBeVisible({ timeout: 90_000 });
+  await factory.advancing(() => expect(reply).toBeVisible({ timeout: 90_000 }));
   const lines = reply.getByRole("list", { name: "Actions" }).getByRole("listitem");
-  await expect(lines).toHaveText(STUCK.map((issue) => `Retry${REPO}#${issue}, run 1Done`), { timeout: 60_000 });
+  await factory.advancing(() => expect(lines).toHaveText(STUCK.map((issue) => `Retry${REPO}#${issue}, run 1Done`), { timeout: 60_000 }));
   await expect(reply.getByText(QUESTION, { exact: true })).toHaveCount(1);
   await expect(reply).not.toContainText('"do"');
 
-  await expect.poll(() => [...built].sort(), { timeout: 90_000 }).toEqual(["fac/12-1", "fac/12-2", "fac/13-1", "fac/13-2", "fac/14-1"]);
+  await factory.advancing(() => expect.poll(() => [...built].sort(), { timeout: 90_000 }).toEqual(["fac/12-1", "fac/12-2", "fac/13-1", "fac/13-2", "fac/14-1"]));
   expect(factory.github.labels(REPO, UNSURE)).toContain("factory:needs-info");
   expect(asked).toHaveLength(1);
   expect(asked[0].body).toContain(MESSAGE);

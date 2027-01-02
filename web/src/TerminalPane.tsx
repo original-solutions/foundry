@@ -1,5 +1,4 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal, type ILink } from "@xterm/xterm";
@@ -7,7 +6,7 @@ import "@xterm/xterm/css/xterm.css";
 import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { agentLabel } from "./accounts";
 import { SCROLLBACK_LINES } from "./generated/limits";
-import { ApiError, forgetSession, MAX_FILE, sendFile, unsettleSession, type AnyRecord, type FileChange } from "./api";
+import { ApiError, forgetSession, MAX_FILE, sendFile, type FileChange } from "./api";
 import { changesQuery } from "./changesRead";
 import { FindBar } from "./FindBar";
 import { DropOverlay, SendingChip } from "./Handoff";
@@ -16,9 +15,10 @@ import { NextSteps } from "./NextSteps";
 import { useFleetView } from "./FleetView";
 import { holdTerminalFocus, releaseTerminalFocus } from "./panes";
 import { endOf } from "./ends";
-import { locate, rows, RUN_ENDED, settledSessions, settledUntil, stuckBuild, workspaceIn, type SettledRecord } from "./fleet";
+import { locate, RUN_ENDED, settledSessions, settledUntil, stuckBuild, type SettledRecord } from "./fleet";
+import { gone, reasonOf, resumableOn, useResume } from "./resume";
 import { StuckRun } from "./ResumeRun";
-import { couldNot, sessionEnded, type Glyph } from "./labels";
+import { sessionEnded, type Glyph } from "./labels";
 import { LinkPeek, type Peeked } from "./LinkPeek";
 import { Dialog } from "radix-ui";
 import { button, dangerButton, lostFocus, Modal } from "./Modal";
@@ -54,6 +54,7 @@ type PaneProps = {
   machine?: string;
   onEnded?: () => void;
   statusLine?: boolean;
+  resumeOnRow?: boolean;
 };
 
 export const TerminalPane = memo(function TerminalPane(props: PaneProps) {
@@ -73,40 +74,9 @@ export const TerminalPane = memo(function TerminalPane(props: PaneProps) {
   );
   const settled = settledSessions(state.records, now).find((s) => s.terminal === props.id);
   if (settled?.run) return <RunEndedPane session={settled} flow={props.look === "flow"} />;
-  if (settled) return <SettledPane session={settled} flow={props.look === "flow"} active={props.active ?? true} />;
+  if (settled) return <SettledPane session={settled} flow={props.look === "flow"} active={props.active ?? true} resumeOnRow={props.resumeOnRow} />;
   return <LivePane {...props} {...callbacks} renaming={renaming} />;
 });
-
-function workspaceOf(records: AnyRecord[], session: string): string | undefined {
-  for (const r of records) if (r.kind === "session" && r.body.id === session) return r.body.workspace;
-  return undefined;
-}
-
-const gone = (error: unknown) => error instanceof ApiError && error.status === 404;
-
-function useResume(session: string, leaveWhenGone: boolean) {
-  const navigate = useNavigate();
-  const { state, machines } = useFleetView();
-  const workspace = workspaceOf(state.records, session);
-  const leave = () => {
-    const found = workspace === undefined ? undefined : workspaceIn(machines, workspace)?.workspace;
-    const next = found ? rows(found)[0]?.terminal : undefined;
-    void navigate(next ? { to: "/terminals/$terminalId", params: { terminalId: next } } : { to: "/" });
-  };
-  const resume = useMutation({
-    mutationFn: () => unsettleSession(session),
-    onSuccess: (terminalId) => void navigate({ to: "/terminals/$terminalId", params: { terminalId } }),
-    onError: (error) => {
-      if (leaveWhenGone && gone(error)) leave();
-    },
-  });
-  const failed = resume.isError && !(leaveWhenGone && gone(resume.error)) ? resume.error : undefined;
-  return { resume, failed, leave };
-}
-
-function reasonOf(error: unknown, what = "resume"): string {
-  return error instanceof ApiError ? error.message : couldNot(what, error);
-}
 
 function useForget(session: string, leave: () => void) {
   const [asking, setAsking] = useState(false);
@@ -167,16 +137,16 @@ function RunEndedPane({ session, flow }: { session: SettledRecord; flow: boolean
   );
 }
 
-function SettledPane({ session, flow, active }: { session: SettledRecord; flow: boolean; active: boolean }) {
+function SettledPane({ session, flow, active, resumeOnRow = false }: { session: SettledRecord; flow: boolean; active: boolean; resumeOnRow?: boolean }) {
   const { machines, link } = useFleetView();
-  const { resume, failed, leave } = useResume(session.id, true);
+  const { start, pending, failed, leave } = useResume(session.id, true);
   const forget = useForget(session.id, leave);
   const stuck = failed instanceof ApiError && failed.status === 409;
   const ended = sessionEnded(session.state);
   const until = settledUntil(session);
   const unreachable = machines.find((m) => m.id === session.owner)?.status === "offline";
   const resumeButton = useRef<HTMLButtonElement>(null);
-  const shut = !ended || unreachable || link.lostAt !== undefined || resume.isPending;
+  const shut = !ended || unreachable || link.lostAt !== undefined || pending;
   useEffect(() => {
     if (flow || !active || shut) return;
     const focus = () => {
@@ -192,19 +162,21 @@ function SettledPane({ session, flow, active }: { session: SettledRecord; flow: 
         <h2 className={`text-base font-medium ${flow ? "text-(--flow-term-text)" : "text-neutral-100"}`}>{session.name}</h2>
         <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-400"}`}>{session.workspace}</p>
         {ended && <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-300"}`}>{until === undefined ? "Ended." : `Ended. You can resume it until ${untilText(until)}.`}</p>}
-        <button
-          ref={resumeButton}
-          type="button"
-          onClick={() => {
-            forget.forget.reset();
-            resume.mutate();
-          }}
-          disabled={shut}
-          title={unreachable ? "Its machine is unreachable" : undefined}
-          className={`${button} mt-3 text-neutral-100 disabled:cursor-not-allowed pointer-coarse:min-h-10 pointer-coarse:px-5`}
-        >
-          {resume.isPending ? "Resuming…" : "Resume"}
-        </button>
+        {!resumeOnRow && (
+          <button
+            ref={resumeButton}
+            type="button"
+            onClick={() => {
+              forget.forget.reset();
+              start();
+            }}
+            disabled={shut}
+            title={unreachable ? "Its machine is unreachable" : undefined}
+            className={`${button} mt-3 text-neutral-100 disabled:cursor-not-allowed pointer-coarse:min-h-10 pointer-coarse:px-5`}
+          >
+            {pending ? "Resuming…" : "Resume"}
+          </button>
+        )}
         {failed !== undefined && (
           <p role="alert" className="mt-2 text-xs text-red-400">
             {stuck && forget.failed !== undefined ? reasonOf(forget.failed, "forget it") : reasonOf(failed)}
@@ -228,7 +200,7 @@ function SettledPane({ session, flow, active }: { session: SettledRecord; flow: 
 }
 
 function ResumeBeside({ session }: { session: string }) {
-  const { resume, failed } = useResume(session, false);
+  const { start, pending, failed } = useResume(session, false);
   return (
     <>
       {failed !== undefined && (
@@ -239,30 +211,20 @@ function ResumeBeside({ session }: { session: string }) {
       <button
         type="button"
         title="Open its last conversation in a new terminal"
-        onClick={() => resume.mutate()}
-        disabled={resume.isPending}
-        className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100 disabled:opacity-50"
+        onClick={start}
+        disabled={pending}
+        className={`${button} shrink-0 text-neutral-100 disabled:cursor-not-allowed pointer-coarse:min-h-10 pointer-coarse:px-5`}
       >
-        {resume.isPending ? "Resuming…" : "Resume"}
+        {pending ? "Resuming…" : "Resume"}
       </button>
     </>
   );
 }
 
-function resumableOn(records: AnyRecord[], terminal: string, now: number): string | undefined {
-  for (const r of records) {
-    if (r.kind !== "session" || r.deleted || r.body.terminal !== terminal || !r.body.conversation || r.body.run) continue;
-    const until = settledUntil({ state: r.body.state, since: r.body.since ?? undefined });
-    if (until === undefined || until <= now) continue;
-    return r.body.id;
-  }
-  return undefined;
-}
-
-function EndedFooter({ id, text, flow }: { id: string; text: string; flow: boolean }) {
+function EndedFooter({ id, text, flow, resumeOnRow }: { id: string; text: string; flow: boolean; resumeOnRow: boolean }) {
   const actions = useTerminalActions();
   const { state, machines, now } = useFleetView();
-  const resumable = resumableOn(state.records, id, now);
+  const resumable = resumeOnRow ? undefined : resumableOn(state.records, id, now);
   const stuck = flow ? undefined : stuckBuild(state.records, state.factory, id);
   const place = locate(machines, id);
   const told = place && endOf(place.glyph) === "clear" ? place : undefined;
@@ -270,12 +232,12 @@ function EndedFooter({ id, text, flow }: { id: string; text: string; flow: boole
     <>
       <div className={statusRow(flow)}>
         <span className={`min-w-0 truncate ${told ? glyphText[told.glyph] : ""}`}>{told ? told.label : text}</span>
+        {resumable !== undefined && <ResumeBeside session={resumable} />}
         {actions && (
           <button type="button" title="Remove this ended terminal and its final screen" onClick={() => actions.clear([id])} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
             Clear
           </button>
         )}
-        {resumable !== undefined && <ResumeBeside session={resumable} />}
       </div>
       {stuck && (
         <div className="max-h-1/2 shrink-0 overflow-y-auto border-t border-neutral-800 bg-neutral-950 px-3 py-2">
@@ -308,6 +270,7 @@ const LivePane = memo(function LivePane({
   machine,
   onEnded,
   statusLine = true,
+  resumeOnRow = false,
   renaming,
 }: PaneProps & { onFindClose: () => void; renaming: boolean }) {
   const host = useRef<HTMLDivElement>(null);
@@ -607,7 +570,7 @@ const LivePane = memo(function LivePane({
           <span className="min-w-0 truncate">{status.text}</span>
         </div>
       )}
-      {status?.ended && statusLine && <EndedFooter id={id} text={status.text} flow={flow} />}
+      {status?.ended && statusLine && <EndedFooter id={id} text={status.text} flow={flow} resumeOnRow={resumeOnRow} />}
     </div>
   );
 });

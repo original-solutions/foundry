@@ -292,6 +292,10 @@ impl Host for Rigged {
         self.inner.app_to_install(watched)
     }
 
+    fn app_lacks_actions(&self, watched: &Watched) -> bool {
+        self.inner.app_lacks_actions(watched)
+    }
+
     fn lease(&self, watched: &Watched) -> Arc<dyn Leasing> {
         self.inner.lease(watched)
     }

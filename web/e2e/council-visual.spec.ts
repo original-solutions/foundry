@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
+import { gateView } from "../src/review-gate-fixtures";
 import { appUrl, diff, fromApi, lines, own, REFERENCE, settle, SHOT, size, snapshotOf, TEST_CSS, themedPages, THRESHOLD, writeRenders, type Api, type Guard, type Served } from "./visual";
 
 interface Fixture {
@@ -35,7 +36,7 @@ const renders = path.resolve(import.meta.dirname, "../test-results/council-visua
 const WIDTH = 1440;
 const CONTENT = 1100;
 const MAX_DIFF_PIXELS = 100;
-const WAITING = "Members saved. Foundry cannot ask them yet.";
+const QUESTIONS = "Ready for questions";
 
 const { settings } = fixture.snapshot;
 const fourMembers = { ...fixture.snapshot, settings: { ...settings, council: { members: [...settings.council.members, fixture.personal] } } };
@@ -43,19 +44,19 @@ const fourMembers = { ...fixture.snapshot, settings: { ...settings, council: { m
 const council: Within = (page) => page.getByRole("region", { name: "Council", exact: true });
 const roster: Within = (page) => page.getByTestId("voting-roster");
 const dialog: Within = (page) => page.getByTestId("member-dialog");
-const readiness: Within = (page) => page.getByRole("region", { name: WAITING });
+const readiness: Within = (page) => page.getByRole("region", { name: QUESTIONS });
 const codexEffort = { layer: "Factory (high)", text: "high" };
 const codexRows: Within = (page) => roster(page).getByRole("listitem").filter({ has: page.locator("option:checked", { hasText: /^Codex/ }) });
 
 const HEADER: Part = { name: "page-header", board: "council", layer: "Page Head", app: (page) => council(page).locator("header").first() };
-const READY: Part = { name: "readiness", board: "council", layer: "Council readiness", app: readiness, leftOut: { layer: "Ready for questions", app: (page) => readiness(page).getByRole("heading"), text: WAITING } };
+const READY: Part = { name: "readiness", board: "council", layer: "Council readiness", app: readiness };
 const ROSTER: Part = { name: "members", board: "council", layer: "Voting roster", app: roster, leftOut: { ...codexEffort, app: (page) => codexRows(page).getByRole("combobox", { name: "Effort" }) } };
 const FOUR: Part = { ...ROSTER, name: "four-members", board: "four-members" };
 const EXAMPLE: Part = { name: "example-vote", board: "council", layer: "Example decision", app: (page) => page.getByTestId("example-vote") };
 const DIALOG: Part = { name: "add-member", board: "add-member", layer: "Add member dialog", app: dialog, anyOrder: true, leftOut: { ...codexEffort, app: (page) => dialog(page).getByRole("combobox", { name: "Effort" }) } };
 
 function served(snapshot: unknown): Served {
-  return { pages: themedPages(references, ["council", "four-members", "add-member", "mobile-council", "mobile-add-member"]), answer: fromApi(fixture.api), events: [snapshot] };
+  return { pages: themedPages(references, ["council", "four-members", "add-member", "mobile-council", "mobile-add-member"]), answer: fromApi({ "GET /api/review-gate/settings": gateView(), ...fixture.api }), events: [snapshot] };
 }
 
 const test = base.extend<{ snapshot: unknown; guard: Guard }>({
@@ -213,7 +214,7 @@ test.describe("on a phone", () => {
 
   for (const theme of ["dark", "light"] as const) {
     test(`${theme}: the page follows its picture with no sideways scroll`, async ({ page, guard }) => {
-      const texts = ["3 members · 2 providers", "Each member votes on the same question.", "Voting members", "01", "Claude · Work", "02", "Codex · Work", "03", "Claude · Team", "Example vote", "Should the demo seed keep the original bill amounts?", "Director / #2384", "3 yes · 0 no", "All three members voted independently.", "Keep the bill amounts", "Raise the seeded funding to cover them."];
+      const texts = [QUESTIONS, "3 members · 2 providers", "Each member votes on the same question.", "Voting members", "01", "Claude · Work", "02", "Codex · Work", "03", "Claude · Team", "Example vote", "Should the demo seed keep the original bill amounts?", "Director / #2384", "3 yes · 0 no", "All three members voted independently.", "Keep the bill amounts", "Raise the seeded funding to cover them."];
       await follows(page, guard, `mobile-council-${theme}`, "3 members · 2 providers", texts, async () => {
         await phone(page, guard, theme);
         return council(page);
