@@ -15,7 +15,7 @@ import { addLearning, directorCountsKey, directorLearningsKey } from "../directo
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
 import { newId } from "../projectApi";
-import { reasonOf, resumableOn, useResume, useResumeAsked } from "../resume";
+import { reasonOf, resumableOn, useResume } from "../resume";
 import { actingCoordinator } from "../settingAccess";
 import { useNow } from "../StepsPanel";
 import { type Act, actsFor, shellKey, useTerminalActions } from "../TerminalMenu";
@@ -175,12 +175,10 @@ function RowHead({ terminal, now, children }: { terminal: FlowTerminal; now: num
 function SessionHead({ session, terminal, now, children }: { session: string; terminal: string; now: number; children: ReactNode }) {
   const { state, machines, link } = useFleetView();
   const resuming = useTerminalActions()?.resuming ?? NONE_RESUMING;
-  const { resume } = useResume(session, false);
-  const { pending, failed } = useResumeAsked(session);
+  const { start, pending, failed } = useResume(session, false);
   const resumable = resumableOn(state.records, terminal, now) === session;
   const owner = state.records.find((r) => r.kind === "session" && r.body.id === session)?.owner;
   const unreachable = machines.find((m) => m.id === owner)?.status === "offline";
-  const waits = pending || resuming.has(session);
   return (
     <>
       <div className={`flex items-center ${resumable ? "pr-3" : ""}`}>
@@ -188,12 +186,12 @@ function SessionHead({ session, terminal, now, children }: { session: string; te
         {resumable && (
           <button
             type="button"
-            onClick={() => resume.mutate()}
-            disabled={waits || link.lostAt !== undefined || !resumesHere({ id: session }, unreachable, resuming)}
+            onClick={start}
+            disabled={pending || link.lostAt !== undefined || !resumesHere({ id: session }, unreachable, resuming)}
             title={unreachable ? "Its machine is unreachable" : undefined}
             className={`${OUTLINED} text-(--flow-text)`}
           >
-            {waits ? "Resuming…" : "Resume"}
+            {pending ? "Resuming…" : "Resume"}
           </button>
         )}
       </div>

@@ -5,6 +5,7 @@ import { useFleetView } from "./FleetView";
 import { forgetNow, keepRefused } from "./flow/forgetRefused";
 import { rows, settledUntil, workspaceIn } from "./fleet";
 import { couldNot } from "./labels";
+import { useTerminalActions } from "./TerminalMenu";
 
 function workspaceOf(records: AnyRecord[], session: string): string | undefined {
   for (const r of records) if (r.kind === "session" && r.body.id === session) return r.body.workspace;
@@ -36,13 +37,10 @@ export function useResume(session: string, leaveWhenGone: boolean) {
       if (leaveWhenGone && gone(error)) leave();
     },
   });
-  const failed = resume.isError && !(leaveWhenGone && gone(resume.error)) ? resume.error : undefined;
-  return { resume, failed, leave };
-}
-
-export function useResumeAsked(session: string): { pending: boolean; failed: Error | undefined } {
-  const last = useMutationState({ filters: { mutationKey: resumeKey(session), exact: true }, select: (m) => m.state }).at(-1);
-  return { pending: last?.status === "pending", failed: last?.error ?? undefined };
+  const last = useMutationState({ filters: { mutationKey, exact: true }, select: (m) => m.state }).at(-1);
+  const elsewhere = useTerminalActions()?.resuming.has(session) ?? false;
+  const failed = last?.error && !(leaveWhenGone && gone(last.error)) ? last.error : undefined;
+  return { start: () => resume.mutate(), pending: last?.status === "pending" || elsewhere, failed, leave };
 }
 
 export function reasonOf(error: unknown, what = "resume"): string {

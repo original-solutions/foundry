@@ -381,6 +381,20 @@ describe("flow peek Resume on a terminal's row (#3018)", () => {
     expect(within(rows()[0]).queryByRole("alert")).toBeNull();
   });
 
+  it("still shows, ten minutes later, a refusal that came while the peek was closed", async () => {
+    const sent = unanswered();
+    const daemon = fakeDaemon({ "POST /api/sessions/:id/unsettle": sent.route });
+    await renderApp(<Board first={record()} />);
+    fireEvent.click(resume());
+    await waitFor(() => expect(unsettles(daemon)).toHaveLength(1));
+    await longBefore(async () => {
+      shut();
+      await sent.answer(json(409, { error: "Another worktree has it" }));
+    });
+    reopen();
+    expect(within(rows()[0]).getByRole("alert").textContent).toBe("Another worktree has it");
+  });
+
   it("keeps the reason of a 410 when the session then loses its conversation, and the row keeps the keyboard", async () => {
     fakeDaemon({ "POST /api/sessions/:id/unsettle": () => json(410, { error: "The conversation is gone" }) });
     await renderApp(<Board first={record()} />);

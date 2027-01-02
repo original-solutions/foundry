@@ -139,14 +139,14 @@ function RunEndedPane({ session, flow }: { session: SettledRecord; flow: boolean
 
 function SettledPane({ session, flow, active, resumeOnRow = false }: { session: SettledRecord; flow: boolean; active: boolean; resumeOnRow?: boolean }) {
   const { machines, link } = useFleetView();
-  const { resume, failed, leave } = useResume(session.id, true);
+  const { start, pending, failed, leave } = useResume(session.id, true);
   const forget = useForget(session.id, leave);
   const stuck = failed instanceof ApiError && failed.status === 409;
   const ended = sessionEnded(session.state);
   const until = settledUntil(session);
   const unreachable = machines.find((m) => m.id === session.owner)?.status === "offline";
   const resumeButton = useRef<HTMLButtonElement>(null);
-  const shut = !ended || unreachable || link.lostAt !== undefined || resume.isPending;
+  const shut = !ended || unreachable || link.lostAt !== undefined || pending;
   useEffect(() => {
     if (flow || !active || shut) return;
     const focus = () => {
@@ -168,13 +168,13 @@ function SettledPane({ session, flow, active, resumeOnRow = false }: { session: 
             type="button"
             onClick={() => {
               forget.forget.reset();
-              resume.mutate();
+              start();
             }}
             disabled={shut}
             title={unreachable ? "Its machine is unreachable" : undefined}
             className={`${button} mt-3 text-neutral-100 disabled:cursor-not-allowed pointer-coarse:min-h-10 pointer-coarse:px-5`}
           >
-            {resume.isPending ? "Resuming…" : "Resume"}
+            {pending ? "Resuming…" : "Resume"}
           </button>
         )}
         {failed !== undefined && (
@@ -200,7 +200,7 @@ function SettledPane({ session, flow, active, resumeOnRow = false }: { session: 
 }
 
 function ResumeBeside({ session }: { session: string }) {
-  const { resume, failed } = useResume(session, false);
+  const { start, pending, failed } = useResume(session, false);
   return (
     <>
       {failed !== undefined && (
@@ -211,11 +211,11 @@ function ResumeBeside({ session }: { session: string }) {
       <button
         type="button"
         title="Open its last conversation in a new terminal"
-        onClick={() => resume.mutate()}
-        disabled={resume.isPending}
+        onClick={start}
+        disabled={pending}
         className={`${button} shrink-0 text-neutral-100 disabled:cursor-not-allowed pointer-coarse:min-h-10 pointer-coarse:px-5`}
       >
-        {resume.isPending ? "Resuming…" : "Resume"}
+        {pending ? "Resuming…" : "Resume"}
       </button>
     </>
   );
