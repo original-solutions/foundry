@@ -2843,3 +2843,64 @@ mod unsettle {
         .await;
     }
 }
+
+mod detailed_sessions {
+    use super::*;
+
+    async fn switched(addr: SocketAddr, on: bool) -> u16 {
+        tokio::task::spawn_blocking(move || {
+            ureq::post(format!("http://{addr}/api/labs/detailed-sessions"))
+                .send_json(json!({"on": on}))
+                .unwrap()
+                .status()
+                .as_u16()
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn details(on_b: &Served, workspace: &str) -> [Value; 2] {
+        let path = format!("/api/workspaces/{workspace}/sessions");
+        let (status, answer) = on_b.post(&path, Some(json!({"model": "test-model"}))).await;
+        assert_eq!(status, 201, "{answer}");
+        let file = format!("sessions/{}.json", id_of(&answer));
+        let text = std::fs::read(on_b.data.path().join(file)).unwrap();
+        let settings: Value = serde_json::from_slice(&text).unwrap();
+        ["verbose", "showThinkingSummaries"].map(|key| settings[key].clone())
+    }
+
+    #[tokio::test]
+    async fn a_session_started_on_b_follows_the_switch_turned_on_from_a() {
+        let fleet = Fleet::start_coordinated(2);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        let remotes = tempfile::tempdir().unwrap();
+        let project = project(&fleet, remotes.path());
+        let on_b = Served::of(b).await;
+        hears(&a.peers, b.id).await;
+        hears(&b.peers, a.id).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let routes = api::labs::router(a.coordinator());
+        let labs = Task(tokio::spawn(async move {
+            axum::serve(listener, routes).await.unwrap();
+        }));
+        let made = json!({"project": project, "base": "main", "name": "far work", "machine": b.id});
+        let (status, answer) = on_b.post("/api/workspaces", Some(made)).await;
+        assert_eq!(status, 201, "{answer}");
+        let workspace = id_of(&answer);
+
+        for (on, wanted) in [(true, Value::Bool(true)), (false, Value::Null)] {
+            assert_eq!(switched(addr, on).await, 204);
+            until(WAIT, "B holds the switch as A set it", || {
+                b.settings().detailed_sessions == on
+            })
+            .await;
+            assert_eq!(
+                details(&on_b, &workspace).await,
+                [wanted.clone(), wanted],
+                "{on}"
+            );
+        }
+        drop(labs);
+    }
+}

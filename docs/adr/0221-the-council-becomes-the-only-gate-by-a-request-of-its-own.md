@@ -22,7 +22,7 @@ Amends [ADR 0195](0195-the-council-s-members-lenses-and-gate-are-stored-before-t
 ## Consequences
 
 - `decides` gives no right to merge. `autonomy: merge` still needs `review: council` in the file. A merge queue on `auto` merges on a council pass, and the page names a built-in lens with no seat.
-- The list costs one read of each project's file on GitHub, each time the dialog opens.
+- The list costs one read of each project's file on GitHub, each time the dialog opens. It also costs one pull request read for each stopped run, or new attempt without a pull request, that still has an open review-gate finding.
 
 ## Code
 

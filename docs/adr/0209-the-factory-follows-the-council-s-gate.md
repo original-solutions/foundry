@@ -1,6 +1,6 @@
 # 209. The factory follows the council's gate
 
-Status: accepted, 2027-01-01. Amended by [ADR 0220](0220-the-council-becomes-the-only-gate-by-a-request-of-its-own.md): `decides` can be chosen for a project.
+Status: accepted, 2027-01-01. Amended by [ADR 0221](0221-the-council-becomes-the-only-gate-by-a-request-of-its-own.md): `decides` can be chosen for a project.
 
 Amends [ADR 0148](0148-the-factory-merges-only-under-the-councils-merge-rule.md), [ADR 0180](0180-a-council-review-keeps-the-seats-it-started-with.md) and [ADR 0195](0195-the-council-s-members-lenses-and-gate-are-stored-before-they-work.md).
 
