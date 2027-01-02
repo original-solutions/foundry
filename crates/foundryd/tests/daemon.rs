@@ -4300,7 +4300,9 @@ AGENT --script "$steps" "$@" | tee "$seen.out"
         }
 
         fn trying_from(&mut self, base: &str, more: &[&str]) -> Command {
-            self.fixture.start();
+            if self.fixture.daemon.is_none() {
+                self.fixture.start();
+            }
             let repo = self.src.to_str().unwrap().to_owned();
             let mut args = vec![
                 "review-round",
@@ -4363,7 +4365,7 @@ AGENT --script "$steps" "$@" | tee "$seen.out"
         assert!(
             !held
                 .iter()
-                .any(|record| matches!(record, AnyRecord::Workspace(_))),
+                .any(|record| matches!(record, AnyRecord::Workspace(one) if !one.deleted)),
             "{held:?}"
         );
     }
@@ -4566,5 +4568,311 @@ AGENT --script "$steps" "$@" | tee "$seen.out"
         );
         let new = block(&message, "new").concat();
         assert!(!new.contains("never rounded"), "{new}");
+    }
+
+    mod kept_sessions {
+        use foundry_proto::ids::SessionId;
+        use foundry_proto::record::{ReviewOutcome, ReviewSession};
+
+        use super::*;
+
+        const IN_A_REVIEW: &str = r##"id=$(basename "${settings%.json}")
+mkdir -p "$HOME/.claude/projects/review"
+file="$HOME/.claude/projects/review/$id.jsonl"
+printf '{"sessionId":"%s"}\n' "$id" > "$file"
+printf '%s\n' '- hook: {event: SessionStart}' '- print: "\e[?2004h"' "- wait_line: ''" \
+  "- hook: {event: UserPromptSubmit, session_id: '$id', transcript_path: '$file', prompt: go}" > "$steps"
+"##;
+        const RESUMED: &str = r##"if [ -z "$message" ]; then
+  prev=
+  for arg in "$@"; do
+    [ "$prev" = --resume ] && id=$arg
+    prev=$arg
+  done
+  file="$HOME/.claude/projects/review/$id.jsonl"
+  steps="ROOT/resumed.yaml"
+  printf '%s\n' '- print_args' '- hook: {event: SessionStart}' '- print: READY' "- wait_line: ''" \
+    "- hook: {event: UserPromptSubmit, session_id: '$id', transcript_path: '$file', prompt: asked}" \
+    "- hook: {event: Stop, session_id: '$id', transcript_path: '$file', last_assistant_message: 'It is on line 2.'}" \
+    '- print: It is on line 2.' '- sleep_ms: 600000' > "$steps"
+  exec AGENT --script "$steps" "$@"
+fi
+"##;
+
+        fn resumable(severity: &str) -> Repo {
+            let repo = Repo::new(severity);
+            let claude = repo.fixture.user.path().join("bin/claude");
+            let held = fs::read_to_string(&claude).unwrap();
+            let agent = held
+                .lines()
+                .find_map(|line| line.trim_start().strip_prefix("exec "))
+                .and_then(|exec| exec.split_whitespace().next())
+                .unwrap();
+            let (before, rest) = held.split_once("if [ -z \"$message\" ]; then").unwrap();
+            let (_, after) = rest.split_once("\nfi\n").unwrap();
+            let started =
+                "printf '%s\\n' '- hook: {event: SessionStart}' '- wait_prompt' > \"$steps\"\n";
+            assert!(after.contains(started), "{after}");
+            let resumed = RESUMED
+                .replace("ROOT", repo.answers.to_str().unwrap())
+                .replace("AGENT", agent);
+            let script = format!("{before}{resumed}{}", after.replace(started, IN_A_REVIEW));
+            fs::write(&claude, script).unwrap();
+            repo
+        }
+
+        fn of_round(repo: &Repo, round: u32) -> Vec<Session> {
+            let held = repo.fixture.state().unwrap_or_default();
+            held.into_iter()
+                .filter_map(|record| match record {
+                    AnyRecord::Session(one) => Some(one.body),
+                    _ => None,
+                })
+                .filter(|body| body.review.as_ref().is_some_and(|r| r.round == round))
+                .collect()
+        }
+
+        fn settled(repo: &Repo, round: u32) -> Vec<(SessionId, PathBuf)> {
+            let said = wait_for("the review's two sessions to settle", || {
+                let held = of_round(repo, round);
+                let whole = held.len() == 2
+                    && held.iter().all(|body| {
+                        body.state.is_ended()
+                            && body.conversation.is_some()
+                            && body.review.as_ref().unwrap().outcome
+                                == Some(ReviewOutcome::Finished)
+                    });
+                whole.then_some(held)
+            });
+            let mut personas: Vec<_> = said
+                .iter()
+                .map(|body| body.review.clone().unwrap())
+                .collect();
+            personas.sort_by(|a, b| b.persona.cmp(&a.persona));
+            let head = Command::new("git")
+                .arg("-C")
+                .arg(&repo.src)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap();
+            let head = String::from_utf8(head.stdout).unwrap();
+            let expected = ["security", "checker"].map(|persona| ReviewSession {
+                pull_request: Some(7),
+                round,
+                persona: persona.into(),
+                head: head.trim().to_owned(),
+                outcome: Some(ReviewOutcome::Finished),
+            });
+            assert_eq!(personas, expected);
+            said.into_iter()
+                .map(|body| (body.id, PathBuf::from(body.transcript.unwrap())))
+                .collect()
+        }
+
+        fn files_of(repo: &Repo, id: SessionId) -> Vec<PathBuf> {
+            fs::read_dir(repo.fixture.home.path().join("sessions"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| {
+                    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                    name.starts_with(&id.to_string())
+                })
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn the_last_reviews_persona_answers_again_and_the_first_reviews_sessions_are_gone() {
+            let mut repo = resumable("action");
+            let mut kept = raised("The total is wrong", "action");
+            kept["from"] = json!(["n1"]);
+            repo.answers(
+                "The checker",
+                &json!({"keep": [kept], "drop": [], "open": []}),
+            );
+            let asked = ["--persona", "security", "--pull-request", "7"];
+
+            let out = repo.tried(&asked);
+            printed(&out, &repo);
+            let first = settled(&repo, 1);
+            assert!(first.iter().all(|(_, file)| file.exists()), "{first:?}");
+
+            let out = repo.tried(&asked);
+            let text = printed(&out, &repo);
+            assert!(text.contains("Score: 4/5"), "{text}");
+            let second = settled(&repo, 2);
+            wait_for("the first review's sessions to go", || {
+                let gone = of_round(&repo, 1).is_empty()
+                    && first
+                        .iter()
+                        .all(|(id, file)| !file.exists() && files_of(&repo, *id).is_empty());
+                gone.then_some(())
+            });
+            assert!(second.iter().all(|(_, file)| file.exists()), "{second:?}");
+
+            let persona = of_round(&repo, 2)
+                .into_iter()
+                .find(|body| body.review.as_ref().unwrap().persona == "security")
+                .unwrap();
+            let (status, body) = repo.fixture.call(
+                "POST",
+                &format!("/api/sessions/{}/unsettle", persona.id),
+                None,
+            );
+            assert_eq!(status, 200, "{body}; {}", repo.fixture.log());
+            let body: Value = serde_json::from_str(&body).unwrap();
+            let terminal = body["terminal"].as_str().unwrap();
+            let url = format!(
+                "ws://127.0.0.1:{}/api/terminals/{terminal}",
+                repo.fixture.port
+            );
+            let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+            let mut shown = String::new();
+            let mut asked = false;
+            while !shown.contains("It is on line 2.") {
+                let next = tokio::time::timeout(Duration::from_secs(30), socket.next()).await;
+                let Ok(Some(Ok(message))) = next else {
+                    panic!("the answer never came: {next:?}; {shown:?}");
+                };
+                if let Message::Binary(bytes) = message {
+                    shown.push_str(&String::from_utf8_lossy(&bytes));
+                }
+                if !asked && shown.contains("READY") {
+                    asked = true;
+                    socket
+                        .send(Message::binary(&b"which line is it on?\r"[..]))
+                        .await
+                        .unwrap();
+                }
+            }
+            assert!(shown.contains("which line is it on?"), "{shown}");
+            for bound in ["Read,Grep,Glob", "--setting-sources", "--resume"] {
+                assert!(shown.contains(bound), "{bound}: {shown}");
+            }
+            let resumed = of_round(&repo, 2)
+                .into_iter()
+                .find(|body| !body.state.is_ended())
+                .unwrap();
+            assert_eq!(resumed.review, persona.review);
+            assert_eq!(resumed.conversation, persona.conversation);
+        }
+
+        fn incomplete_sessions(repo: &Repo, round: u32) -> Vec<Session> {
+            wait_for("the incomplete review's sessions to settle", || {
+                let held = of_round(repo, round);
+                let whole = !held.is_empty()
+                    && held.iter().all(|body| {
+                        body.state.is_ended()
+                            && body.review.as_ref().unwrap().outcome
+                                == Some(ReviewOutcome::Incomplete)
+                    });
+                whole.then_some(held)
+            })
+        }
+
+        #[test]
+        fn an_incomplete_review_and_a_stopped_one_leave_the_last_finished_reviews_sessions() {
+            let mut repo = resumable("action");
+            let mut kept = raised("The total is wrong", "action");
+            kept["from"] = json!(["n1"]);
+            repo.answers(
+                "The checker",
+                &json!({"keep": [kept], "drop": [], "open": []}),
+            );
+            let asked = ["--persona", "security", "--pull-request", "7"];
+            let out = repo.tried(&asked);
+            printed(&out, &repo);
+            let finished = settled(&repo, 1);
+            let still_there = |repo: &Repo| {
+                assert_eq!(settled(repo, 1), finished);
+                assert!(
+                    finished.iter().all(|(_, file)| file.exists()),
+                    "{finished:?}"
+                );
+            };
+
+            repo.answers("Security", &json!({"findings": 3}));
+            fs::write(repo.answers.join("again"), "").unwrap();
+            let out = repo.tried(&asked);
+            let text = incomplete(&out, &repo);
+            assert!(text.contains("its answer could not be read"), "{text}");
+            incomplete_sessions(&repo, 2);
+            still_there(&repo);
+
+            fs::write(repo.answers.join("silent"), "").unwrap();
+            let trying = repo
+                .trying(&asked)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let workspace = wait_for("the third review's persona to be asked", || {
+                of_round(&repo, 3)
+                    .into_iter()
+                    .find(|body| body.conversation.is_some())
+                    .map(|body| body.workspace)
+            });
+            still_there(&repo);
+            let (status, body) = repo.fixture.call(
+                "POST",
+                &format!("/api/workspaces/{workspace}/archive"),
+                Some(json!({"force": true})),
+            );
+            assert!((200..300).contains(&status), "{status}: {body}");
+            let out = trying.wait_with_output().unwrap();
+            let text = incomplete(&out, &repo);
+            assert!(text.contains("the review was stopped"), "{text}");
+            incomplete_sessions(&repo, 3);
+            still_there(&repo);
+        }
+
+        fn round_and_its_workspace(repo: &Repo, round: u32) -> Option<(Vec<Session>, bool)> {
+            let records = repo.fixture.state()?;
+            let sessions: Vec<Session> = records
+                .iter()
+                .filter_map(|record| match record {
+                    AnyRecord::Session(one) => Some(one.body.clone()),
+                    _ => None,
+                })
+                .filter(|body| body.review.as_ref().is_some_and(|r| r.round == round))
+                .collect();
+            let workspace = sessions.first()?.workspace;
+            let there = records.iter().any(|record| match record {
+                AnyRecord::Workspace(one) => !one.deleted && one.body.id == workspace,
+                _ => false,
+            });
+            Some((sessions, there))
+        }
+
+        #[test]
+        fn a_reviews_workspace_is_archived_before_its_outcome_is_written() {
+            let mut repo = resumable("action");
+            let mut kept = raised("The total is wrong", "action");
+            kept["from"] = json!(["n1"]);
+            repo.answers(
+                "The checker",
+                &json!({"keep": [kept], "drop": [], "open": []}),
+            );
+            let trying = repo
+                .trying(&["--persona", "security", "--pull-request", "7"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            wait_for("the running review's workspace to be listed", || {
+                round_and_its_workspace(&repo, 1).filter(|(_, there)| *there)
+            });
+
+            let (sessions, there) = wait_for("the review's outcome to be written", || {
+                round_and_its_workspace(&repo, 1).filter(|(sessions, _)| {
+                    sessions
+                        .iter()
+                        .any(|body| body.review.as_ref().unwrap().outcome.is_some())
+                })
+            });
+
+            assert!(!there, "{sessions:?}");
+            let out = trying.wait_with_output().unwrap();
+            printed(&out, &repo);
+        }
     }
 }

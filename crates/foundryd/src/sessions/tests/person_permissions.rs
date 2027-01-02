@@ -261,6 +261,7 @@ async fn every_factory_kind_still_has_the_flag_once() {
             run: None,
             suite_elsewhere: false,
             account: None,
+            review: None,
         };
         let prepared = f
             .sessions

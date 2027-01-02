@@ -12,12 +12,24 @@ const LOOK: Record<Tone, { box: string; chevron: string }> = {
 
 const memberBox = `h-[34px] rounded-[7px] bg-(--set-card) text-[13px] font-medium text-(--set-text) ${outlined} ${focusRing} has-focus-visible:outline-2 has-focus-visible:outline-(--set-accent-text) [&>select]:outline-none`;
 
+const drawnBox = `h-8 rounded-md bg-(--set-card) text-xs text-(--set-text) ${outlined} ${focusRing} has-focus-visible:outline-2 has-focus-visible:outline-(--set-accent-text) [&>input]:pl-2.5 [&>select]:pl-2.5 [&>select]:outline-none [&>svg]:right-2.5`;
+
 const MEMBER = {
   row: `${memberBox} [&>select]:pt-px`,
   dialog: `${memberBox} max-md:h-[49px] max-md:rounded-[9px] max-md:text-[15px]`,
+  drawn: `${drawnBox} max-md:h-11 max-md:bg-transparent max-md:text-sm max-md:text-(--set-muted) max-md:not-focus-visible:not-has-focus-visible:outline-transparent`,
+  typed: `${drawnBox} max-md:h-11 max-md:text-sm`,
+  field: `${drawnBox} [&>select]:pt-px max-md:[&>select]:pt-0 max-md:h-[49px] max-md:rounded-[9px] max-md:text-[15px] max-md:font-medium max-md:[&>select]:pl-3.5`,
 };
 
-export type MemberLook = keyof typeof MEMBER;
+export type MemberLook = Exclude<keyof typeof MEMBER, "typed">;
+
+const largeBox = "h-[45px] w-full rounded-[7px] border border-(--set-border) bg-(--set-bg) pb-0.5 font-flow-mono text-[14px] leading-5 font-medium text-(--set-text)";
+
+const LARGE = {
+  plain: largeBox,
+  icon: `${largeBox} pr-10`,
+};
 
 const settingBox = (tone: Tone = "plain", size = "h-10 text-sm") => `${size} w-full rounded-lg border ${LOOK[tone].box}`;
 
@@ -38,8 +50,8 @@ export function SettingPick({ tone = "plain", member, className = "", children, 
   );
 }
 
-export function SettingInput({ compact = false, member, ...input }: Omit<ComponentProps<"input">, "className"> & { compact?: boolean; member?: MemberLook }) {
-  const look = member ? `w-full min-w-0 placeholder:text-(--set-dim) ${MEMBER[member]}` : `${settingBox("plain", compact ? "h-[34px] text-[13px]" : undefined)} font-mono`;
+export function SettingInput({ compact = false, member, large, ...input }: Omit<ComponentProps<"input">, "className"> & { compact?: boolean; member?: MemberLook; large?: keyof typeof LARGE }) {
+  const look = member ? `w-full min-w-0 placeholder:text-(--set-dim) ${MEMBER[member === "drawn" ? "typed" : member]}` : large ? LARGE[large] : `${settingBox("plain", compact ? "h-[34px] text-[13px]" : undefined)} font-mono`;
   return <input autoComplete="off" spellCheck={false} {...input} className={`${look} px-3 disabled:opacity-50`} />;
 }
 

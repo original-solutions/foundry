@@ -145,3 +145,16 @@ describe("the Flow icon colour overrides", () => {
     expect(dark.get("--flow-warn")?.toLowerCase()).toBe("#f2b44b");
   });
 });
+
+describe("project chips shared with Settings", () => {
+  const settings = readFileSync(join(flowDir, "..", "index.css"), "utf8");
+
+  it("draws the five dark project colours the same in Flow and Settings", () => {
+    const first = (sheet: string, name: string) => new RegExp(`${name}: (#[0-9A-F]{6});`).exec(sheet)?.[1];
+    for (const n of [1, 2, 3, 4, 5]) {
+      const flow = first(css, `--flow-chip-${n}`);
+      expect(flow).toBeDefined();
+      expect(first(settings, `--set-project-${n}`), `project ${n}`).toBe(flow);
+    }
+  });
+});

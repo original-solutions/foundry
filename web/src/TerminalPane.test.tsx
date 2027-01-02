@@ -1487,6 +1487,13 @@ describe("Resume on a settled session's page", () => {
       await vi.waitFor(() => expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" })));
     });
 
+    it("says a review session's transcript goes with it", async () => {
+      refusedThen(() => new Response(null, { status: 204 }));
+      const review = { round: 1, persona: "security", head: "a".repeat(40) };
+      await page(records().map((r) => (r.kind === "session" ? ({ ...r, body: { ...r.body, review } } as AnyRecord) : r)));
+      expect(within(await confirm()).getByText("Foundry stops listing it, and Resume can no longer open it. Its transcript is deleted.")).toBeTruthy();
+    });
+
     it.each([
       ["claude", "Claude Code"],
       ["codex", "Codex"],

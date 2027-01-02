@@ -16,6 +16,7 @@ fn put(path: &Path, text: &str) {
 
 fn launch(args: FactoryArgs) -> FactoryLaunch {
     FactoryLaunch {
+        review: None,
         checks: None,
         builder: String::new(),
         provider: Provider::Claude,
@@ -39,6 +40,7 @@ fn launch(args: FactoryArgs) -> FactoryLaunch {
 
 fn resume() -> Resume {
     Resume {
+        review: None,
         workspace: WorkspaceId::random(),
         model: MODEL.into(),
         from: SessionId::random(),

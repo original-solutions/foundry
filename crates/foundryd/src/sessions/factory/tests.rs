@@ -4823,6 +4823,7 @@ mod sandbox {
             transcript: None,
             account: None,
             provider: foundry_proto::factory::Provider::Claude,
+            review: None,
         };
         let error = sessions
             .start_factory_resumed(
@@ -5022,6 +5023,7 @@ mod credential_links {
             transcript: None,
             account: None,
             provider: foundry_proto::factory::Provider::Claude,
+            review: None,
         };
         let error = f
             .sessions
@@ -6000,6 +6002,7 @@ mod factory_resume {
             transcript: None,
             account: None,
             provider: Provider::Claude,
+            review: None,
         }
     }
 
@@ -6268,6 +6271,8 @@ mod factory_resume {
 }
 
 mod council_seat;
+
+mod review_session;
 
 mod seat_saved_output {
     use foundry_proto::factory::AccountStatus;

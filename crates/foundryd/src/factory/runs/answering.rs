@@ -14,6 +14,7 @@ use super::directing::refusal;
 use super::progress::{Seen, read_progress};
 use super::question::{self, Told};
 use super::ruling::NO_SETTLES_READER;
+use crate::factory::acting::{acting_on, no_login};
 use crate::factory::decision::{self, Asked, ChoiceKind};
 use crate::factory::github::write::Retried;
 use crate::factory::github::{Commenting, DirectorPoster, IssueHost, NoPoster, TrackerError};
@@ -22,7 +23,7 @@ use crate::factory::lifecycle::State;
 use crate::factory::placing;
 use crate::factory::run_answers::{RunAnswerError, RunAnswers, tried_under};
 use crate::factory::worker::{Guard, StoreView};
-use crate::factory::{Leases, Watched, config, issue_url, watched};
+use crate::factory::{Leases, Watched, config, issue_url};
 use crate::lock::lock;
 use crate::store::Store;
 
@@ -492,23 +493,8 @@ impl Desk {
         let settings = lock(&self.store)
             .settings()
             .map_err(|error| self.failed(&error))?;
-        let Some(watched) = watched(&settings)
-            .into_iter()
-            .find(|watched| watched.repo.eq_ignore_ascii_case(repo))
-        else {
-            return Err(Refused::Conflict(format!(
-                "no project whose factory is on works {repo}, so nothing was changed"
-            )));
-        };
-        let Some((guard, generation)) = self
-            .leases
-            .of_repo(repo)
-            .and_then(|(_, leased)| leased.holding())
-        else {
-            return Err(Refused::Conflict(format!(
-                "this machine does not hold the lease of {repo}, so nothing was changed; try again"
-            )));
-        };
+        let (watched, (guard, generation)) =
+            acting_on(&settings, &self.leases, repo).map_err(Refused::Conflict)?;
         let ledger = Ledger::new(self.store.clone(), self.me, generation, self.hide.clone());
         let events = ledger.read(run).map_err(|error| self.failed(&error))?;
         let (Some(Told::Asked(asked)), Some(told)) =
@@ -522,9 +508,7 @@ impl Desk {
             .map_err(|error| self.failed(&error))?;
         let open = question::waits(&events, &seen) && next == run.attempt() + 1;
         let Some(tracker) = (self.answering.reach)(&watched, self.hide.clone()) else {
-            return Err(Refused::Unavailable(format!(
-                "this machine holds no GitHub login of {repo}, so nothing was changed"
-            )));
+            return Err(Refused::Unavailable(no_login(repo)));
         };
         Ok(Held {
             watched,
@@ -941,6 +925,76 @@ mod the_project_connection {
                 text: "Add the slow test.".into(),
             },
         ]
+    }
+
+    #[test]
+    fn an_answer_is_refused_and_posts_nothing_without_the_lease_or_with_the_factory_off() {
+        let mut board = waiting("");
+        let held = std::mem::take(&mut board.desk.leases);
+        assert_eq!(
+            board.desk.answer(&board.run, &answers()).unwrap_err(),
+            Refused::Conflict(format!(
+                "this machine does not hold the lease of {REPO}, so nothing was changed; try again"
+            ))
+        );
+        board.desk.leases = held;
+        {
+            let mut store = board.desk.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            for factory in settings.project_factory.values_mut() {
+                factory.on = false;
+            }
+            assert!(store.apply_settings(settings).unwrap());
+        }
+        assert_eq!(
+            board.desk.answer(&board.run, &answers()).unwrap_err(),
+            Refused::Conflict(format!(
+                "no project whose factory is on works {REPO}, so nothing was changed"
+            ))
+        );
+        assert!(board.hub.director_calls().is_empty());
+    }
+
+    #[test]
+    fn with_no_login_an_answer_is_unavailable_but_a_run_that_moved_on_still_says_so() {
+        let mut board = waiting("");
+        board.desk.answering = Arc::new(Answering::new(Arc::new(|_, _| None)));
+        assert_eq!(
+            board.desk.answer(&board.run, &answers()).unwrap_err(),
+            Refused::Unavailable(format!(
+                "this machine holds no GitHub login of {REPO}, so nothing was changed"
+            ))
+        );
+        let answered = question::Answered {
+            run: board.run.clone(),
+            asked: asked(),
+            answers: Vec::new(),
+        };
+        let resumed = RunId::new(REPO, ISSUE, 2).unwrap();
+        let ledger = Ledger::new(board.desk.store.clone(), board.desk.me, 3, shown());
+        for event in [
+            Event::Claimed {
+                machine: "machine-0".into(),
+                github_user: LOGIN.into(),
+            },
+            Event::StepChanged {
+                step: Step::DirectorAnswered {
+                    answered: serde_json::to_string(&answered).unwrap(),
+                }
+                .to_string(),
+            },
+        ] {
+            let cause = Cause::new(CauseStep::Gate, "test");
+            ledger.write(&resumed, &event, &cause).unwrap();
+        }
+        assert_eq!(
+            board.desk.answer(&resumed, &answers()).unwrap_err(),
+            Refused::Conflict(format!(
+                "run {resumed} no longer waits for an answer, so nothing was posted"
+            ))
+        );
+        assert!(board.hub.director_calls().is_empty());
     }
 
     #[test]

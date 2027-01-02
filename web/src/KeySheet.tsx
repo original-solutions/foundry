@@ -1,6 +1,5 @@
-import { useLayoutEffect, useRef } from "react";
 import { Modal } from "./Modal";
-import { onMac, typing } from "./shortcut";
+import { onMac } from "./shortcut";
 
 const mac = onMac();
 const mod = mac ? "⌘" : "Ctrl";
@@ -123,22 +122,6 @@ export const keyGroups: { where: string; keys: [string[], string][] }[] = [
     ],
   },
 ];
-
-export function useHelpKey(run: () => void) {
-  const latest = useRef(run);
-  useLayoutEffect(() => {
-    latest.current = run;
-  });
-  useLayoutEffect(() => {
-    const listener = (event: KeyboardEvent) => {
-      if (event.key !== "?" || event.metaKey || event.ctrlKey || event.altKey || typing(event.target)) return;
-      event.preventDefault();
-      latest.current();
-    };
-    window.addEventListener("keydown", listener);
-    return () => window.removeEventListener("keydown", listener);
-  }, []);
-}
 
 export function KeyRows({ keys, className }: { keys: [string[], string][]; className: string }) {
   return (

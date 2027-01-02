@@ -34,6 +34,7 @@ fn asked() -> TryAsked {
         base: "a".repeat(40),
         head: "b".repeat(40),
         since: None,
+        pull_request: None,
         checkout: PathBuf::from("/repo"),
         text: String::new(),
         issue: String::new(),

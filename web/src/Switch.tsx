@@ -1,20 +1,26 @@
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 
 const soft = {
   track: "h-7 w-12 border max-sm:h-8 max-sm:w-14",
-  knob: "size-5 shadow-sm max-sm:size-6",
+  knob: "top-[3px] left-[3px] size-5 shadow-sm max-sm:size-6",
   slid: "translate-x-5 max-sm:translate-x-6",
 };
-const drawn = { track: "h-7 w-12 border", knob: "size-5", slid: "translate-x-5" };
+const drawn = { track: "h-7 w-12 border", knob: "top-[3px] left-[3px] size-5", slid: "translate-x-5" };
 const solid = {
   track: "h-[26px] w-[46px] outline-1 outline-offset-[-0.5px] outline-solid",
-  knob: "size-5",
+  knob: "top-[3px] left-[3px] size-5",
+  slid: "translate-x-5",
+};
+
+const outlined = {
+  track: "h-7 w-12 outline-1 outline-offset-[-0.5px] outline-solid",
+  knob: "top-1 left-1 size-5",
   slid: "translate-x-5",
 };
 
 const TONES = {
   accent: { ...soft, on: "border-(--set-accent)/60 bg-(--set-accent)/20", knobOn: "bg-(--set-accent)", off: "border-(--set-border) bg-(--set-raised)", knobOff: "bg-(--set-muted)" },
-  status: { ...soft, on: "border-(--set-ok)/60 bg-(--set-ok)/20", knobOn: "bg-(--set-ok)", off: "border-(--set-err)/60 bg-(--set-err)/15", knobOff: "bg-(--set-err)" },
+  status: { ...outlined, on: "outline-(--set-ok)/60 bg-(--set-ok)/20", knobOn: "bg-(--set-ok)", off: "outline-(--set-dim) bg-(--set-bg)", knobOff: "bg-(--set-muted)" },
   solid: { ...solid, on: "bg-(--set-accent) outline-(--set-accent)", knobOn: "bg-(--set-on-accent)", off: "bg-(--set-bg) outline-(--set-dim)", knobOff: "bg-(--set-muted)" },
   experiment: { ...drawn, on: "border-(--set-ok-text) bg-(--set-ok)/20", knobOn: "bg-(--set-ok)", off: "border-(--set-dim) bg-(--set-bg)", knobOff: "bg-(--set-muted)" },
 };
@@ -30,7 +36,7 @@ export function SwitchTrack({ checked, disabled = false, tone = "accent" }: { ch
       data-checked={checked ? "" : undefined}
       className={`relative inline-flex shrink-0 rounded-full transition-colors motion-reduce:transition-none ${look.track} ${checked ? look.on : look.off} ${disabled ? "opacity-40" : ""}`}
     >
-      <span className={`pointer-events-none absolute top-[3px] left-[3px] rounded-full transition-transform duration-200 ease-out motion-reduce:transition-none ${look.knob} ${checked ? `${look.slid} ${look.knobOn}` : look.knobOff}`} />
+      <span className={`pointer-events-none absolute rounded-full transition-transform duration-200 ease-out motion-reduce:transition-none ${look.knob} ${checked ? `${look.slid} ${look.knobOn}` : look.knobOff}`} />
     </span>
   );
 }
@@ -79,7 +85,7 @@ function CheckboxOver({
 
 export function Switch({ id, label, describedBy, checked, disabled = false, tone, onChange }: { id?: string; label: string; describedBy?: string; checked: boolean; disabled?: boolean; tone?: SwitchTone; onChange: (checked: boolean) => void }) {
   return (
-    <span className="relative inline-flex shrink-0">
+    <span className="relative isolate inline-flex shrink-0">
       <CheckboxOver id={id} label={label} describedBy={describedBy} checked={checked} disabled={disabled} outline="focus-visible:outline-offset-2" onChange={onChange} />
       <SwitchTrack checked={checked} disabled={disabled} tone={tone} />
     </span>
@@ -87,8 +93,8 @@ export function Switch({ id, label, describedBy, checked, disabled = false, tone
 }
 
 const SIZES = {
-  small: { box: "h-5 w-[63px]", word: "text-[12px]", track: "h-5 w-9", thumb: "top-[3px] size-3.5", on: "left-[19px]" },
-  large: { box: "h-[26px] w-20", word: "text-[14px]", track: "h-[26px] w-[46px]", thumb: "top-[3px] size-5", on: "left-[23px]" },
+  small: { box: "h-5", word: "min-w-[27px] text-[12px]", track: "h-5 w-9", thumb: "top-[3px] size-3.5", on: "left-[19px]" },
+  large: { box: "h-[26px]", word: "min-w-[34px] text-[14px]", track: "h-[26px] w-[46px]", thumb: "top-[3px] size-5", on: "left-[23px]" },
 };
 
 export function PowerSwitch({
@@ -100,6 +106,7 @@ export function PowerSwitch({
   role = "switch",
   describedBy,
   onChange,
+  children,
 }: {
   id?: string;
   label?: string;
@@ -109,11 +116,17 @@ export function PowerSwitch({
   role?: "switch" | "checkbox";
   describedBy?: string;
   onChange: (checked: boolean) => void;
+  children?: ReactNode;
 }) {
   const look = SIZES[size];
   return (
-    <span className={`relative inline-flex shrink-0 items-center justify-between ${look.box}`}>
+    <span className={`relative isolate inline-flex shrink-0 items-center ${look.box}`}>
       <CheckboxOver id={id} label={label} checked={checked} disabled={disabled} role={role} describedBy={describedBy} outline="focus-visible:outline-offset-4" onChange={onChange} />
+      {children && (
+        <span aria-hidden="true" className={disabled ? "opacity-40" : undefined}>
+          {children}
+        </span>
+      )}
       <span aria-hidden="true" className={`mb-px leading-[normal] font-semibold ${disabled ? "opacity-40" : ""} ${look.word} ${checked ? "text-(--set-ok-text)" : "text-(--set-muted)"}`}>
         {checked ? "On" : "Off"}
       </span>

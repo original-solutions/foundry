@@ -81,17 +81,20 @@ const twoDigits = (n: number) => String(n).padStart(2, "0");
 
 export const clockOf = (hour: number, minute: number) => `${twoDigits(hour)}:${twoDigits(minute)}`;
 
-export function whenText(when: When): string {
-  const at = clockOf(when.hour, when.minute);
+export function repeatText(when: When): string {
   switch (when.every) {
     case "day":
-      return `Every day at ${at}`;
+      return "every day";
     case "weekday":
-      return `Weekdays at ${at}`;
+      return "weekdays";
     case "week":
-      return `Every week on ${days.find((d) => d.day === when.day)?.label ?? when.day} at ${at}`;
+      return `every week on ${days.find((d) => d.day === when.day)?.label ?? when.day}`;
   }
 }
+
+export const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+export const whenText = (when: When) => `${sentence(repeatText(when))} at ${clockOf(when.hour, when.minute)}`;
 
 export function whenOf(every: When["every"], time: string, day: Day): When | undefined {
   const at = /^(\d{2}):(\d{2})(?::\d{2})?$/.exec(time);

@@ -52,6 +52,7 @@
 //! [`Host`] is what the service needs of the daemon, so it is tested with fakes; [`Daemon`] is
 //! the real one.
 
+pub(crate) mod acting;
 pub mod arbiter;
 pub mod config;
 pub mod council;
@@ -249,6 +250,12 @@ pub fn watched(settings: &SharedSettings) -> Vec<Watched> {
     watched_and_left_out(settings).0
 }
 
+pub fn watched_on(settings: &SharedSettings, repo: &str) -> Option<Watched> {
+    watched(settings)
+        .into_iter()
+        .find(|watched| watched.repo.eq_ignore_ascii_case(repo))
+}
+
 /// [`watched`], with the projects left out, each with why the factory is idle for it: a switch
 /// on with no valid login ([`no_login_reason`]), a repo not on GitHub, or a repo another project
 /// names, naming those projects.
@@ -414,6 +421,8 @@ impl Leasing for Lease {
     }
 }
 
+pub type Holding = (Arc<dyn Guard>, u64);
+
 /// One project's lease as [`Leases`] holds it.
 #[derive(Clone)]
 pub struct Leased {
@@ -429,7 +438,7 @@ impl Leased {
     /// The guard to act under and the generation it answers, while the newest tick held the
     /// lease and the guard passes now. `None` otherwise: a machine that does not hold the lease
     /// writes nothing of the project.
-    pub fn holding(&self) -> Option<(Arc<dyn Guard>, u64)> {
+    pub fn holding(&self) -> Option<Holding> {
         if !matches!(*lock(&self.state), Some(LeaseState::Held { .. })) {
             return None;
         }
@@ -476,6 +485,11 @@ impl Leases {
             .iter()
             .find(|(_, leased)| leased.repo.eq_ignore_ascii_case(repo))
             .map(|(project, leased)| (*project, leased.clone()))
+    }
+
+    pub fn held_on(&self, repo: &str) -> Option<(ProjectId, Holding)> {
+        let (project, leased) = self.of_repo(repo)?;
+        Some((project, leased.holding()?))
     }
 
     pub fn issues(&self, repo: &str) -> Option<Arc<github::IssueSnapshot>> {
