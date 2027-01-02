@@ -1118,6 +1118,48 @@ mod what_it_is_about {
     }
 
     #[test]
+    fn a_silent_session_and_an_unreachable_machine_are_told_apart_and_cost_no_other_run_its_words()
+    {
+        let mut rig = Rig::new();
+        let runs = [9, 7, 8].map(|issue| RunId::new(REPO, issue, 1).unwrap());
+        works_since(&rig, machine(3), session(30), runs[0].clone(), 1);
+        works_since(&rig, machine(3), session(31), runs[1].clone(), 2);
+        works_since(&rig, machine(4), session(40), runs[2].clone(), 1);
+        says(&rig, machine(3), &[(session(31), "Words of seven.")]);
+        rig.threads
+            .says(machine(4), Err(WorkerError::Unreachable("no route".into())));
+        let mut asked = question("Retry it?");
+        asked["runs"] = json!(runs);
+        rig.asks(1, &[asked]);
+        rig.tick();
+
+        let brief = brief(&rig);
+        let heads = runs
+            .each_ref()
+            .map(|run| format!("acme/app#{}, attempt 1", run.issue()));
+        let at = heads.each_ref().map(|head| {
+            brief
+                .find(head)
+                .unwrap_or_else(|| panic!("{head}: {brief}"))
+        });
+        assert!(at.is_sorted(), "{at:?} {brief}");
+        let told = [&brief[at[0]..at[1]], &brief[at[1]..at[2]], &brief[at[2]..]];
+        let silent = "Its session has written no message.";
+        let unread = "Its last message was not read: ";
+        assert_eq!(told.map(|one| one.contains(silent)), [true, false, false]);
+        assert_eq!(
+            told.map(|one| one.contains("Words of seven.")),
+            [false, true, false]
+        );
+        assert_eq!(told.map(|one| one.contains(unread)), [false, false, true]);
+        assert!(told[2].contains("no route"), "{brief}");
+        assert!(
+            !brief.contains("The run has no session to read."),
+            "{brief}"
+        );
+    }
+
+    #[test]
     fn a_run_whose_machine_cannot_be_reached_says_its_message_was_not_read() {
         let mut rig = Rig::new();
         works(&rig, machine(3), session(30), run());
