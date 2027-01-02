@@ -1112,6 +1112,143 @@ describe("a stuck run's ended build session", () => {
   });
 });
 
+describe("a held run while a session a person started works in its workspace", () => {
+  type Held = HeldUp["kind"];
+  const marked = (record: AnyRecord, run: string): AnyRecord => ({ ...record, body: { ...record.body, run } }) as AnyRecord;
+  const built = marked(session(ME, "s1", "w1", "t1", "failed", { version: 5, since: Date.now() - MIN }), RUN);
+  const ended = [workspace(ME, "w1", "fac/12-1"), terminal(ME, "t1", "w1", "exited", { deleted: true, version: 3 }), { ...built, body: { ...built.body, conversation: "c1" } } as AnyRecord];
+  const second = (state: SessionState, since?: number) => [terminal(ME, "t2", "w1"), session(ME, "s2", "w1", "t2", state, { version: 9, since })];
+  const third = (state: SessionState, since?: number) => [terminal(ME, "t3", "w1"), session(ME, "s3", "w1", "t3", state, { version: 7, since })];
+  const said = (kind: Held) => statuses(status("p1", { held_up: [heldUp({ run: RUN, kind, workspaces: ["w1"] })] }));
+  const own = (kind: Held) => item(`run_${kind}:${RUN}`, { kind: `run_${kind}` });
+  const kinds: Held[] = ["stuck", "needs_info"];
+  const held = (kind: Held, records: AnyRecord[], extra: Build = {}) => build({ records: [...ended, ...records], statuses: said(kind), attention: [own(kind)], ...extra });
+  const pairs = <T>(list: T[]) => kinds.flatMap((kind) => list.map((one): [Held, T] => [kind, one]));
+
+  it.each(pairs<SessionState>(["working", "starting"]))("is one card in Building, led by that session and with no reason, for a %s run whose second session is %s", (kind, state) => {
+    const board = held(kind, second(state));
+    expect(all(board).map((c) => [c.key, c.column])).toEqual([[RUN, "building"]]);
+    expect(board.columns.need).toEqual([]);
+    const c = card(board, RUN);
+    expect(c.reasons).toEqual([]);
+    expect(c.items).toEqual([]);
+    expect(c.lead?.terminal).toBe("t2");
+    expect(board.dismissed).toEqual([]);
+  });
+
+  it.each(pairs<SessionState>(["idle", "finished", "unreachable", "waiting_for_you", "stuck", "failed"]))("stays in Need you with its own reason for a %s run whose second session is %s", (kind, state) => {
+    const board = held(kind, second(state));
+    expect(all(board).map((c) => [c.key, c.column])).toEqual([[RUN, "need"]]);
+    expect(card(board, RUN).reasons).toEqual([`run_${kind}:${RUN}`]);
+    expect(card(board, RUN).items.map((i) => i.id)).toEqual([`run_${kind}:${RUN}`]);
+  });
+
+  it.each(kinds)("stays in Need you with its own reason for a %s run whose second session is gone", (kind) => {
+    const gone = second("working").map((r) => ({ ...r, deleted: true }) as AnyRecord);
+    for (const records of [[], gone]) {
+      const board = held(kind, records);
+      expect(all(board).map((c) => [c.key, c.column])).toEqual([[RUN, "need"]]);
+      expect(card(board, RUN).reasons).toEqual([`run_${kind}:${RUN}`]);
+    }
+  });
+
+  it.each([
+    ["the held run", RUN],
+    ["another run", "o__r__12__2"],
+  ])("does not count a working session marked with %s", (_, run) => {
+    const [t2, s2] = second("working");
+    const board = held("stuck", [t2, marked(s2, run)]);
+    expect(card(board, RUN).terminals.map((t) => t.terminal)).toContain("t2");
+    expect(card(board, RUN).column).toBe("need");
+  });
+
+  it("does not count a running shell", () => {
+    const board = held("stuck", [terminal(ME, "sh1", "w1", "running")]);
+    expect(card(board, RUN).terminals.map((t) => [t.kind, t.terminal])).toContainEqual(["shell", "sh1"]);
+    expect(card(board, RUN).column).toBe("need");
+  });
+
+  it("does not count the session the factory runs in the run's gate workspace", () => {
+    const board = held("stuck", [workspace(OTHER, "g1", "fac/12-1-g1"), terminal(OTHER, "t9", "g1"), session(OTHER, "s9", "g1", "t9", "working")], { statuses: statuses(status("p1", { held_up: [heldUp({ run: RUN, kind: "stuck", workspaces: ["w1", "g1"] })] })) });
+    const c = card(board, RUN);
+    expect(c.terminals.map((t) => t.terminal)).toContain("t9");
+    expect(c.column).toBe("need");
+  });
+
+  it("does not count the run's own session on a host", () => {
+    const board = held("stuck", [], { hostSessions: [hostSession("vs1", "vw1", { task: { kind: "factory", run: RUN } as HostSession["task"] })] });
+    expect(card(board, RUN).terminals.map((t) => t.terminal)).toContain("vs1");
+    expect(card(board, RUN).column).toBe("need");
+  });
+
+  it("stays in Need you with every reason while a person holds the keyboard", () => {
+    const board = held("stuck", second("working"), { attention: [own("stuck"), item("keyboard_held:s2", { kind: "keyboard_held", terminal: "t2" })] });
+    const c = card(board, RUN);
+    expect(c.column).toBe("need");
+    expect(c.reasons?.sort()).toEqual(["keyboard_held:s2", `run_stuck:${RUN}`]);
+    expect(c.items.map((i) => i.id)).toEqual([`run_stuck:${RUN}`, "keyboard_held:s2"]);
+  });
+
+  it("goes to Building once the keyboard's reason is dismissed", () => {
+    const attention = [own("stuck"), item("keyboard_held:s2", { kind: "keyboard_held", terminal: "t2" })];
+    const board = held("stuck", second("working"), { attention, dismissed: ["keyboard_held:s2"] });
+    expect(card(board, RUN).column).toBe("building");
+    expect(card(board, RUN).items).toEqual([]);
+    expect(board.dismissed?.map((c) => [c.key, c.reasons])).toEqual([[RUN, ["keyboard_held:s2"]]]);
+  });
+
+  it.each(kinds)("gives way to the working session when the %s run's item was raised at another time than its record says", (kind) => {
+    const records = second("working");
+    const raised = item(`run_${kind}:${RUN}`, { kind: `run_${kind}`, card: `run_${kind}:${RUN}@5` });
+    expect(card(held(kind, records, { attention: [raised] }), RUN).column).toBe("building");
+  });
+
+  it("does not count a wait of the factory's own session as another reason while that session works", () => {
+    const records = [...second("working"), terminal(ME, "t4", "w1"), marked(session(ME, "s4", "w1", "t4", "waiting_for_you", { version: 8 }), RUN)];
+    const c = card(held("stuck", records), RUN);
+    expect(c.column).toBe("building");
+    expect(c.lead?.terminal).toBe("t2");
+  });
+
+  it.each(["session_waiting", "session_stuck", "session_failed"])("stays in Need you while a %s item is raised for the run's build session, until it is dismissed", (kind) => {
+    const exited = [workspace(ME, "w1", "fac/12-1"), terminal(ME, "t1", "w1", "exited", { version: 3 }), built];
+    const extra = { records: [...exited, ...second("working")], attention: [own("stuck"), item(`${kind}:s1`, { kind, terminal: "t1" })] };
+    const c = card(held("stuck", [], extra), RUN);
+    expect(c.column).toBe("need");
+    expect(c.reasons?.sort()).toEqual([`run_stuck:${RUN}`, `${kind}:s1`].sort());
+    expect(card(held("stuck", [], { ...extra, dismissed: [`${kind}:s1`] }), RUN).column).toBe("building");
+  });
+
+  it.each<[SessionState, string, string]>([
+    ["waiting_for_you", "session_waiting:s3@5", "t3"],
+    ["stuck", "session_stuck:s3@5", "t3"],
+    ["failed", "session_failed:s3@5", "t1"],
+  ])("stays in Need you while another person's session is %s, until that wait is dismissed", (state, wait, lead) => {
+    const records = [...second("working"), ...third(state, 5)];
+    const waiting = card(held("stuck", records), RUN);
+    expect(waiting.column).toBe("need");
+    expect(waiting.reasons?.sort()).toEqual([`run_stuck:${RUN}`, wait].sort());
+    expect(waiting.lead?.terminal).toBe(lead);
+    const board = held("stuck", records, { dismissed: [wait] });
+    expect(card(board, RUN).column).toBe("building");
+    expect(card(board, RUN).lead?.terminal).toBe("t2");
+    expect(board.dismissed?.map((c) => [c.key, c.reasons, c.lead?.terminal])).toEqual([[RUN, [wait], "t3"]]);
+  });
+
+  it.each(kinds)("puts a dismissed %s run in Building, still listed as dismissed, and off the board without the session", (kind) => {
+    const dismissed = [`run_${kind}:${RUN}`];
+    const board = held(kind, second("working"), { dismissed });
+    expect(all(board).map((c) => [c.key, c.column])).toEqual([[RUN, "building"]]);
+    expect(card(board, RUN).items).toEqual([]);
+    expect(board.dismissed?.map((c) => [c.key, c.reasons, c.items.map((i) => i.id)])).toEqual([[RUN, dismissed, dismissed]]);
+
+    const idle = held(kind, second("idle"), { dismissed });
+    expect(all(idle)).toEqual([]);
+    expect(idle.offBoard).toEqual(["w1"]);
+    expect(idle.dismissed?.map((c) => [c.key, c.reasons])).toEqual([[RUN, dismissed]]);
+  });
+});
+
 describe("ended gate session row", () => {
   const RUN2 = "o__r__13__1";
   const build1 = [workspace(ME, "w1", "fac/12-1"), session(ME, "s1", "w1", "t1", "idle"), terminal(ME, "t1", "w1"), terminal(ME, "sh1", "w1", "exited", { exit_code: 0 })];

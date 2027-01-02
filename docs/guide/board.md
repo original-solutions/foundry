@@ -57,9 +57,9 @@ The colours keep clear of the state colours, so a face never reads as a state. E
 
 Each column has a header with its name, a large count and one more fact about it.
 
-- **Need you.** What waits for a person: a session that asked something, is stuck or failed; a factory run that is held up, stuck or needing answers on its issue; a workspace you started whose sessions have all finished their turn and that has no open pull request or only a draft one, unless its pull request merged with nothing left unpushed and no commits pushed to its branch after the merge; and every fleet alert. The header says how long the oldest has waited, such as `oldest 2 h`. See [When something needs you](#when-something-needs-you).
+- **Need you.** What waits for a person: a session that asked something, is stuck or failed; a factory run that is held up, stuck or needing answers on its issue, unless a session you started in its workspace is working; a workspace you started whose sessions have all finished their turn and that has no open pull request or only a draft one, unless its pull request merged with nothing left unpushed and no commits pushed to its branch after the merge; and every fleet alert. The header says how long the oldest has waited, such as `oldest 2 h`. See [When something needs you](#when-something-needs-you).
 - **Up next.** The issues the factory will build, in the order it will claim them: the first card is the next to start. Postponed issues and issues that wait on other issues come after the rest. Point at the column to see when each is likely to start, such as `~20m`; a phone always shows it. The count is the issues that can start, and the header adds the others, such as `+2 postponed · 4 blocked`. See [Set what is up next](#set-what-is-up-next).
-- **Building.** A factory run being set up or built, or fixing what the gate or a review sent back, and any workspace you started where an agent is working. The header gives the runs' average time, such as `avg 52 min`.
+- **Building.** A factory run being set up or built, or fixing what the gate or a review sent back, and any workspace you started where an agent is working. A held-up run is here too while a session you started in its workspace is working, and goes back to **Need you** when that session stops. The header gives the runs' average time, such as `avg 52 min`.
 - **Gate.** A factory run whose pull request is open and that the factory is gating, or waiting on its required checks. The header reads `gates {held} of {max}`, the gates running against the fleet's limit.
 - **Ready for merge.** A factory run whose gate and required checks passed, and any workspace you started whose branch has an open pull request that is not a draft. Merging or closing the pull request ends the run, and its card leaves. The header says how long the oldest has waited. A project can [merge through a queue](#a-project-with-a-merge-queue), and its cards then stand in the queue's order.
 
@@ -331,7 +331,7 @@ An alert of another kind still shows, on the same card too, and so does the same
 
 A dismissed run that waits on you still says so on its terminal's page, where a stuck one keeps **Retry**.
 
-A workspace or a run that still works, or has an open pull request to merge, moves to that column when you dismiss it. Otherwise it leaves the board.
+A workspace or a run that still works, a held-up run where a session you started is working, or a workspace with an open pull request to merge, moves to that column when you dismiss it. Otherwise it leaves the board.
 
 **Dismissed (n)**, under the column's cards, lists the dismissed cards whose cause still holds. **Restore** brings one back. Foundry keeps the newest 256 dismissals of sessions, runs, workspaces and other things that come and go, and forgets those of a project or machine you remove.
 

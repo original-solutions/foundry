@@ -7,7 +7,7 @@ import type { Launch } from "../Composer";
 import { machineQuery, type FactoryStatus, type FactoryWaiting, type HeldUp, type HostSession, type LiveRun, type Shipping, type UiMessage } from "../api";
 import { routeTree } from "../App";
 import { archiveOf } from "../Archive";
-import { emptyState, type FleetState, type MachineView, type WorkspaceView } from "../fleet";
+import { emptyState, fleet as fleetOf, type FleetState, type MachineView, type WorkspaceView, withFactory } from "../fleet";
 import type { FleetViewValue } from "../FleetView";
 import type { FactoryOverview } from "../generated/rest";
 import type { AnyRecord, ManualWorkspace, MachineHeld, PoolMode } from "../generated/wire";
@@ -4105,6 +4105,63 @@ describe("the merge queue at the head of Ready for merge", () => {
     const stage = within(screen.getByRole("navigation", { name: "Stages" })).getByRole<HTMLButtonElement>("button", { name: "Merge, 0" });
     expect(stage.disabled).toBe(false);
     expect(stage.children[0].textContent).toBe("0");
+  });
+});
+
+describe("a held run's card while a session a person started works in its workspace", () => {
+  const RUN = "o__r__12__1";
+  const SETTINGS = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }] });
+  const REASON = "the build failed three times";
+  const said = { p1: status("p1", { held_up: [heldUp({ run: RUN, kind: "stuck", title: "Fix the login", reason: REASON, workspaces: ["w1"], sessions: ["s1"], approved_at: "2026-09-26T15:10:30Z", retryable: true })] }) };
+  const stuck: AttentionItem = { id: `run_stuck:${RUN}`, kind: "run_stuck", project: "p1", machine: ME, machine_name: "studio", what: `issue 12 is stuck: ${REASON}`, todo: "Retry it", terminal: null, issue_url: null, pr_url: null, retryable: true };
+  const build = session(ME, "s1", "w1", "t1", "failed", { version: 5, since: Date.now() - 60_000 });
+  const ended = { ...build, body: { ...build.body, run: RUN, conversation: "c1" } } as AnyRecord;
+  const records = (state: "working" | "idle", version: number): AnyRecord[] => [
+    sample(ME, 1),
+    workspace(ME, "w1", "fac/12-1"),
+    terminal(ME, "t1", "w1", "exited", { deleted: true, version: 3 }),
+    ended,
+    terminal(ME, "t2", "w1"),
+    session(ME, "s2", "w1", "t2", state, { version }),
+  ];
+
+  it("is in Building with its working session and no stuck reason or buttons, and in Need you with both once that session is idle", async () => {
+    fakeDaemon({ "GET /api/factory": () => json(200, overview()), "/api/attention": () => json(200, { items: [stuck] }) });
+    let put: (next: AnyRecord[]) => void = () => {};
+    function Page() {
+      const [now, setNow] = useState(records("working", 9));
+      useEffect(() => {
+        put = setNow;
+      }, []);
+      const state: FleetState = { ...emptyState, synced: true, settings: SETTINGS, held: { [ME]: bot }, factory: said, records: now };
+      return withFleet(
+        withBoard(
+          <Shell.Provider value={noShell}>
+            <Bar />
+            <FlowRoute />
+          </Shell.Provider>,
+        ),
+        { state, sent: state, here: ME, machines: withFactory(fleetOf(now, SETTINGS, {}, [ME]), said) },
+      );
+    }
+    await renderApp(<Page />, "/");
+
+    const building = within(await within(screen.getByRole("region", { name: "Building" })).findByRole("article"));
+    expect(building.getByRole("heading", { name: "Fix the login" })).toBeDefined();
+    expect(building.getByText("Working")).toBeDefined();
+    expect(building.queryByText(/stuck/i)).toBeNull();
+    expect(building.queryByText(new RegExp(REASON, "i"))).toBeNull();
+    expect(building.queryByRole("button", { name: /^(Retry|Resume)/ })).toBeNull();
+    expect(within(screen.getByRole("region", { name: "Need you" })).queryByRole("article")).toBeNull();
+    expect(screen.getByRole("link", { name: "Flow" })).toBeDefined();
+
+    act(() => put(records("idle", 10)));
+    const need = within(await within(screen.getByRole("region", { name: "Need you" })).findByRole("article"));
+    expect(need.getByText(new RegExp(REASON, "i"))).toBeDefined();
+    expect(need.getByRole("button", { name: /^Retry/ })).toBeDefined();
+    expect(need.getByRole("button", { name: /^Resume/ })).toBeDefined();
+    expect(within(screen.getByRole("region", { name: "Building" })).queryByRole("article")).toBeNull();
+    expect(screen.getByRole("link", { name: "Flow, 1 needs you" })).toBeDefined();
   });
 });
 
