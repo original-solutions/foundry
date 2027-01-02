@@ -1,13 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { Popover } from "radix-ui";
-import { Fragment, useEffect, useId, useRef, useState, type FC, type Ref } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type FC, type ReactNode, type Ref } from "react";
 import { factoryOverview, type FactoryStatus, type Project, type ProjectFactory } from "./api";
 import { useComposerDrafts } from "./composerDraft";
 import { coverage } from "./coverage";
 import { factoryKey, useProjectFactory } from "./factory";
 import type { MachineView } from "./fleet";
 import { FACTORY_DEFAULTS } from "./generated/limits";
+import type { ReviewMode } from "./generated/rest";
 import { appInstallUrl, readFactory, needsActionOnProject, type Shown } from "./factoryReadout";
 import { ModelPicker } from "./ModelPicker";
 import { ChevronIcon, InfoIcon } from "./accountIcons";
@@ -17,7 +18,7 @@ import { githubRepo, onGithub } from "./integrations";
 import { projectSpot, readProject, readProjectPart, useLanding } from "./landing";
 import { ProjectFace } from "./ProjectFace";
 import { useRemoval, useRenaming, type Removal, type Renaming } from "./projectApi";
-import { type AllowedChoice, allowedChoices, allowedLine, BUILDER_HELP, BUILDER_LABEL, builderChoices, COLUMNS, fleetKeyOf, followed, followValue, joinIds, keyBuilder, keyDirector, keyMachines, keyMergeQueue, keyReleaseManager, keyVims, machinesWithoutBuilder, NOT_SET, PRIORITIES, reviewLines, type Setting, SETTING_HELP, SETTING_LABEL, settingKey, SETTINGS, settingText, splitIds } from "./projectFields";
+import { type AllowedChoice, allowedChoices, allowedLine, BUILDER_HELP, BUILDER_LABEL, builderChoices, COLUMNS, COUNCIL_GATES, COUNCIL_HELP, COUNCIL_LABEL, councilGateLabel, fleetKeyOf, followed, followValue, joinIds, keyBuilder, keyCouncil, keyDirector, keyMachines, keyMergeQueue, keyReleaseManager, keyVims, machinesWithoutBuilder, NOT_SET, PRIORITIES, reviewLines, type Setting, SETTING_HELP, SETTING_LABEL, settingKey, SETTINGS, settingText, splitIds } from "./projectFields";
 import { keyFollows, keyOn, type Values } from "./projectSavePlan";
 import { ResetIcon, StackIcon } from "./overrideIcons";
 import { ReviewBar } from "./ReviewBar";
@@ -27,8 +28,9 @@ import { SettingEffort, SettingInput, SettingPick, SettingSelect } from "./Setti
 import { changeMark, Page, pageAction, Row, type PageProps } from "./SettingsRow";
 import { BranchIcon } from "./SplitTasks";
 import { rightNow } from "./slots";
-import { useProjectsDraft, type ProjectsDraft, type ProjectsDraftProps } from "./useProjectsDraft";
-import { FactoryConfigBlock } from "./ProjectFactoryConfig";
+import { useProjectsDraft, type CouncilSource, type ProjectsDraft, type ProjectsDraftProps } from "./useProjectsDraft";
+import { focusRing } from "./AccountDialog";
+import { FactoryConfigBlock, useFactoryConfig } from "./ProjectFactoryConfig";
 import { AddProjectForm, RemoveButtons, RemoveRefusal, RenameForm, RenameRefusal } from "./ProjectForms";
 import { MergeQueueBlock } from "./ProjectMergeQueue";
 import { ChangedNote, ProjectNote } from "./ProjectNote";
@@ -509,22 +511,26 @@ function ActsAsLine({ repo, status }: { repo: string; status: FactoryStatus | un
   );
 }
 
-function SettingRow({ project: p, saved, factoryOn, status, setting, draft, state, machines, logins }: { project: Project; saved: ProjectFactory; factoryOn: boolean; status: FactoryStatus | undefined; setting: Setting; draft: ProjectsDraft; state: PageProps["state"]; machines: MachineView[]; logins: string[] }) {
-  const { values, defaults, valueOf, hasDefault, lockOf, followLock, isChanged, isStale, followsIn, override, toDefault } = draft;
-  const keys = [settingKey[setting](p.id), ...(followed(setting) ? [keyFollows(p.id, setting)] : [])];
-  const inherited = followsIn(p.id, setting, values);
-  const overridden = !inherited && hasDefault(setting);
-  const byDefault = hasDefault(setting) ? settingText(setting, followValue(setting, defaults), defaults) : NOT_SET;
-  const mark = changeMark({ changed: keys.some(isChanged), stale: keys.some(isStale) });
+interface DefaultRowProps {
+  label: string;
+  help: string;
+  byDefault: string;
+  inherited: boolean;
+  overridden: boolean;
+  mark: ReturnType<typeof changeMark>;
+  notes: ReactNode;
+  value: ReactNode;
+  action: ReactNode;
+  focusable?: Ref<HTMLTableRowElement>;
+}
+
+function DefaultRow({ label, help, byDefault, inherited, overridden, mark, notes, value, action, focusable }: DefaultRowProps) {
   return (
-    <tr {...mark.attributes} className={`border-b border-(--set-border) last:border-b-0 @max-xl:grid @max-xl:grid-cols-[minmax(0,1fr)_auto] @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-2.5 @max-xl:px-4 @max-xl:py-4 ${overridden ? "bg-(--set-accent-wash)" : ""} ${mark.className}`}>
+    <tr ref={focusable} tabIndex={focusable ? -1 : undefined} {...mark.attributes} className={`border-b border-(--set-border) last:border-b-0 @max-xl:grid @max-xl:grid-cols-[minmax(0,1fr)_auto] @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-2.5 @max-xl:px-4 @max-xl:py-4 ${focusable ? `-outline-offset-2 ${focusRing}` : ""} ${overridden ? "bg-(--set-accent-wash)" : ""} ${mark.className}`}>
       <td className="px-6 py-4 align-middle @max-xl:col-span-2 @max-xl:p-0">
-        <p className="text-[15px] font-semibold text-(--set-text)">{SETTING_LABEL[setting]}</p>
-        <p className="mt-1 text-[13px] text-(--set-muted)">{SETTING_HELP[setting]}</p>
-        {setting === "login" && factoryOn && <ActsAsLine repo={p.repo} status={status} />}
-        {setting === "login" && saved.on && saved.logins.map((login) => <CoverageLine key={login} login={login} state={state} machines={machines} />)}
-        {setting === "login" && !inherited && <LoginHint logins={logins} current={valueOf(p.id, setting)} machines={machines} />}
-        <ProjectNote projectId={p.id} keys={keys} draft={draft} />
+        <p className="text-[15px] font-semibold text-(--set-text)">{label}</p>
+        <p className="mt-1 text-[13px] text-(--set-muted)">{help}</p>
+        {notes}
       </td>
       <td className="px-2 py-4 align-middle @max-xl:p-0">
         <span className="flex items-center gap-3">
@@ -536,18 +542,145 @@ function SettingRow({ project: p, saved, factoryOn, status, setting, draft, stat
           </span>
         </span>
       </td>
-      <td className={`px-2 py-4 align-middle @max-xl:order-last @max-xl:col-span-2 @max-xl:p-0 ${inherited ? "@max-xl:hidden" : ""}`}>{inherited ? <span className="text-[15px] text-(--set-muted)">Inherited</span> : <OverrideControl project={p} setting={setting} draft={draft} logins={logins} />}</td>
-      <td className="py-4 pr-6 pl-2 text-right align-middle @max-xl:p-0">
-        {inherited ? (
-          <button type="button" disabled={!!lockOf(setting, false)} aria-label={`Override ${SETTING_LABEL[setting]}`} onClick={() => override(p, setting)} className={rowButton}>
-            Override
-            {branchIcon}
-          </button>
-        ) : (
-          <UseDefault label={SETTING_LABEL[setting]} disabled={!!followLock(setting)} onUse={() => toDefault(p, setting)} className={rowButton} icon={<ResetIcon />} />
-        )}
-      </td>
+      <td className={`px-2 py-4 align-middle @max-xl:order-last @max-xl:col-span-2 @max-xl:p-0 ${inherited ? "@max-xl:hidden" : ""}`}>{inherited ? <span className="text-[15px] text-(--set-muted)">Inherited</span> : value}</td>
+      <td className="py-4 pr-6 pl-2 text-right align-middle @max-xl:p-0">{action}</td>
     </tr>
+  );
+}
+
+function OverrideButton({ label, disabled, onOverride }: { label: string; disabled: boolean; onOverride: () => void }) {
+  return (
+    <button type="button" disabled={disabled} aria-label={`Override ${label}`} onClick={onOverride} className={rowButton}>
+      Override
+      {branchIcon}
+    </button>
+  );
+}
+
+function SettingRow({ project: p, saved, factoryOn, status, setting, draft, state, machines, logins }: { project: Project; saved: ProjectFactory; factoryOn: boolean; status: FactoryStatus | undefined; setting: Setting; draft: ProjectsDraft; state: PageProps["state"]; machines: MachineView[]; logins: string[] }) {
+  const { values, defaults, valueOf, hasDefault, lockOf, followLock, isChanged, isStale, followsIn, override, toDefault } = draft;
+  const keys = [settingKey[setting](p.id), ...(followed(setting) ? [keyFollows(p.id, setting)] : [])];
+  const inherited = followsIn(p.id, setting, values);
+  const label = SETTING_LABEL[setting];
+  return (
+    <DefaultRow
+      label={label}
+      help={SETTING_HELP[setting]}
+      byDefault={hasDefault(setting) ? settingText(setting, followValue(setting, defaults), defaults) : NOT_SET}
+      inherited={inherited}
+      overridden={!inherited && hasDefault(setting)}
+      mark={changeMark({ changed: keys.some(isChanged), stale: keys.some(isStale) })}
+      notes={
+        <>
+          {setting === "login" && factoryOn && <ActsAsLine repo={p.repo} status={status} />}
+          {setting === "login" && saved.on && saved.logins.map((login) => <CoverageLine key={login} login={login} state={state} machines={machines} />)}
+          {setting === "login" && !inherited && <LoginHint logins={logins} current={valueOf(p.id, setting)} machines={machines} />}
+          <ProjectNote projectId={p.id} keys={keys} draft={draft} />
+        </>
+      }
+      value={<OverrideControl project={p} setting={setting} draft={draft} logins={logins} />}
+      action={
+        inherited ? (
+          <OverrideButton label={label} disabled={!!lockOf(setting, false)} onOverride={() => override(p, setting)} />
+        ) : (
+          <UseDefault label={label} disabled={!!followLock(setting)} onUse={() => toDefault(p, setting)} className={rowButton} icon={<ResetIcon />} />
+        )
+      }
+    />
+  );
+}
+
+const FILE_REVIEW: Record<ReviewMode, string> = { council: "Decides", shadow: "Advises", "review-gate": "Off", off: "No review" };
+
+type ConfigRead = ReturnType<typeof useFactoryConfig>;
+
+const doesNotLoad = ({ data }: ConfigRead) => !!data && !data.review_set && data.text !== "" && data.errors.length > 0;
+
+function councilSource(file: ConfigRead): CouncilSource {
+  if (file.data?.review_set) return "file";
+  const unread = file.isEnabled && file.isPending;
+  return unread || file.isError || doesNotLoad(file) ? "unread" : "page";
+}
+
+function UnreadConfig({ file, onRetry }: { file: ConfigRead; onRetry: () => void }) {
+  const reading = file.isFetching || file.isPending;
+  const answered = !file.isPending || file.errorUpdateCount > 0;
+  const retry = () => {
+    onRetry();
+    void file.refetch();
+  };
+  return (
+    <div className="text-[13px] text-(--set-muted)">
+      <div role="status">
+        {reading ? (
+          <p>Checking .dw/config.yml…</p>
+        ) : (
+          <div className="break-words text-(--set-err)">
+            <p>{file.isError ? "Foundry could not read .dw/config.yml, which may set this." : ".dw/config.yml does not load, so Foundry cannot tell whether it sets this."}</p>
+            {file.isError && <p className="mt-1">{file.error.message}</p>}
+          </div>
+        )}
+      </div>
+      {answered && (
+        <button type="button" aria-disabled={reading || undefined} onClick={() => !reading && retry()} className={`mt-1 rounded-sm font-semibold text-(--set-accent-text) aria-disabled:opacity-50 ${focusRing}`}>
+          Try again
+        </button>
+      )}
+    </div>
+  );
+}
+
+function CouncilRow({ project: p, draft, file, source }: { project: Project; draft: ProjectsDraft; file: ConfigRead; source: CouncilSource }) {
+  const { values, set, councilLock, councilDefault, ownsCouncil, markOf } = draft;
+  const unknown = source === "unread";
+  const row = useRef<HTMLTableRowElement>(null);
+  const [retried, setRetried] = useState(false);
+  const readAgain = retried && !unknown;
+  useEffect(() => {
+    if (readAgain && document.activeElement === document.body) row.current?.focus({ preventScroll: true });
+  }, [readAgain]);
+  const key = keyCouncil(p.id);
+  const own = String(values[key]);
+  const fromFile = source === "file" ? file.data?.review : undefined;
+  const overridden = !fromFile && ownsCouncil(p.id, values);
+  const locked = !!councilLock || unknown;
+  const options = COUNCIL_GATES.some((o) => o.value === own) ? COUNCIL_GATES : [...COUNCIL_GATES, { value: own, label: councilGateLabel(own) }];
+  const start = COUNCIL_GATES.some((o) => o.value === councilDefault) ? councilDefault : "advises";
+  return (
+    <DefaultRow
+      focusable={row}
+      label={COUNCIL_LABEL}
+      help={COUNCIL_HELP}
+      byDefault={councilGateLabel(councilDefault)}
+      inherited={!fromFile && !overridden && !unknown}
+      overridden={overridden}
+      mark={markOf(key)}
+      notes={
+        <>
+          <p role="status" className="sr-only">
+            {readAgain && (source === "file" ? "Foundry read .dw/config.yml. It sets this." : "Foundry read .dw/config.yml. It does not set this.")}
+          </p>
+          {!fromFile && file.data?.review === "off" && <p className="mt-1 text-[13px] text-(--set-muted)">This project has no review.</p>}
+          {!fromFile && <LockedReason reason={councilLock} />}
+          <ProjectNote projectId={p.id} keys={[key]} draft={draft} />
+        </>
+      }
+      value={
+        <>
+          {fromFile && <p className="text-[15px] text-(--set-text)">{FILE_REVIEW[fromFile]}</p>}
+          {fromFile && <p className="mt-1 text-[13px] text-(--set-muted)">Set in .dw/config.yml</p>}
+          {overridden && <SettingSelect aria-label={`${COUNCIL_LABEL} for ${p.name}`} tone="override" value={own} disabled={locked} onChange={(e) => set(p.id, key, e.target.value)} options={options} />}
+          {unknown && <UnreadConfig file={file} onRetry={() => setRetried(true)} />}
+        </>
+      }
+      action={
+        fromFile ? null : overridden ? (
+          <UseDefault label={COUNCIL_LABEL} disabled={locked} onUse={() => set(p.id, key, "")} className={rowButton} icon={<ResetIcon />} />
+        ) : (
+          <OverrideButton label={COUNCIL_LABEL} disabled={locked} onOverride={() => set(p.id, key, start)} />
+        )
+      }
+    />
   );
 }
 
@@ -591,13 +724,16 @@ function BuilderRow({ project: p, draft, state, machines }: { project: Project; 
 function ProjectPage({ project: p, heading, shown, draft, state, machines, logins, removal, renaming }: { project: Project; heading: Ref<HTMLHeadingElement>; shown: Shown | undefined; draft: ProjectsDraft; state: PageProps["state"]; machines: MachineView[]; logins: string[]; removal: Removal; renaming: Renaming }) {
   const id = useId();
   const status = state.factory?.[p.id];
-  const { factoryAccess, factoryReason, refused, nameOf, hostOf, savedOf, now, values, set, hasDefault, followLock, isChanged, isStale, overridesOf, resetLock, resetAll } = draft;
+  const { factoryAccess, factoryReason, refused, nameOf, hostOf, savedOf, now, values, set, hasDefault, followLock, isChanged, isStale, overridesOf, ownsCouncil, resetLock, resetAll } = draft;
   const saved = savedOf(p.id);
   const savedHost = hostOf(p.id);
   const note = refused[p.id];
   const noteFor = (...keys: string[]) => <ProjectNote projectId={p.id} keys={keys} draft={draft} />;
-  const own = saved ? overridesOf(p.id, values).length : 0;
-  const inheritable = SETTINGS.filter(hasDefault).length;
+  const settingsOwned = saved ? overridesOf(p.id, values).length : 0;
+  const file = useFactoryConfig(p.id, onGithub(p.repo));
+  const source = councilSource(file);
+  const own = settingsOwned + (saved && source !== "file" && ownsCouncil(p.id, values) ? 1 : 0);
+  const inherited = SETTINGS.filter(hasDefault).length - settingsOwned;
   const problems = shown?.facts.problems.filter((problem) => needsActionOnProject(shown.entry, problem)) ?? [];
   return (
     <section aria-label={p.name} id={`project-${p.id}`} className="@container min-w-0">
@@ -607,12 +743,12 @@ function ProjectPage({ project: p, heading, shown, draft, state, machines, login
             <ProjectFace project={p.name} className="size-5 text-[9px]" />
             <span className="min-w-0 break-words">{p.name}</span>
           </h3>
-          {saved && <p className="mt-1.5 text-[13px] text-(--set-muted)">{`${own} ${own === 1 ? "override" : "overrides"} · ${inheritable - own} inherited ${inheritable - own === 1 ? "setting" : "settings"}`}</p>}
+          {saved && <p className="mt-1.5 text-[13px] text-(--set-muted)">{`${own} ${own === 1 ? "override" : "overrides"} · ${inherited} inherited ${inherited === 1 ? "setting" : "settings"}`}</p>}
         </div>
         <Link to="/settings/projects/$project/workflow" params={{ project: p.id }} className={`${largeButton} hover:bg-(--set-raised)`}>
           Workflow
         </Link>
-        <button type="button" disabled={own === 0 || !!resetLock(p)} onClick={() => resetAll(p)} className={largeButton}>
+        <button type="button" disabled={own === 0 || !!resetLock(p, source)} onClick={() => resetAll(p, source)} className={largeButton}>
           Reset all to defaults
           <ResetIcon />
         </button>
@@ -664,6 +800,7 @@ function ProjectPage({ project: p, heading, shown, draft, state, machines, login
             {SETTINGS.map((setting) => (
               <SettingRow key={setting} project={p} saved={saved} factoryOn={claimsWork(saved, now, p.id)} status={shown?.status ?? status} setting={setting} draft={draft} state={state} machines={machines} logins={logins} />
             ))}
+            <CouncilRow key={p.id} project={p} draft={draft} file={file} source={source} />
             <BuilderRow project={p} draft={draft} state={state} machines={machines} />
           </tbody>
         </table>

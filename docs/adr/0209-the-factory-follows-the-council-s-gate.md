@@ -31,7 +31,7 @@ A review that can change from Settings raises questions a file change never did.
 - A person who turns the gate down does not empty the merge queue or lose an open finding. For a while, two pull requests of one project can have different reviewers.
 - A seat with an account narrows where a review can run. Signing that account out makes its reviews could-not-runs until it is signed in again or the seat is changed.
 - On a machine with a gateway, a Claude seat that names an account is the one Claude session that does not use it.
-- A person can turn the gate on only through the routes until the pages are built.
+- A person turns the gate on in Settings → Council Review Gate, and for one project in Settings → Projects. When this was decided, only the routes could.
 
 ## Code
 

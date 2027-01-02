@@ -64,7 +64,7 @@ const openAdd = async () => {
 const example = () => screen.queryByText("Should the demo seed keep the original bill amounts?");
 
 describe("the council's members", () => {
-  it("lists each member with its agent and account, model and effort, above the review seats", async () => {
+  it("lists each member with its agent and account, model and effort, and no review seats", async () => {
     await show({ members: [claude, codex] });
     expect(members()).toHaveLength(2);
     expect(shownIn(pick(member(1), "Agent & account"))).toBe("Claude · work@example.com");
@@ -75,8 +75,8 @@ describe("the council's members", () => {
     expect(pick(member(2), "Effort").value).toBe("high");
     expect(screen.getByText("2 voting members · 2 providers")).toBeDefined();
     expect(screen.getByText("Members vote independently on each question sent to Council. The decision goes back to whoever asked.")).toBeDefined();
-    const seats = screen.getByRole("region", { name: "Review seats", description: /^Read-only sessions review each pull request/ });
-    expect(roster().compareDocumentPosition(seats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText("Review seats")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add seat" })).toBeNull();
   });
 
   it("starts empty", async () => {
@@ -86,11 +86,12 @@ describe("the council's members", () => {
     expect(screen.getByText("0 voting members · 0 providers")).toBeDefined();
   });
 
-  it("says it cannot ask the members yet while they are ready, and offers no shadow review settings", async () => {
+  it("says it cannot ask the members yet while they are ready, and opens the shadow review settings", async () => {
     await show({ members: [claude, codex] });
     expect(await screen.findByRole("heading", { name: WAITING })).toBeDefined();
     expect(screen.getByText(`Enable shadow reviews alongside Review Gate. ${WAITING}`)).toBeDefined();
-    expect(screen.queryByText(/Ready for questions|can already vote|Shadow review settings/)).toBeNull();
+    expect(screen.queryByText(/Ready for questions|can already vote/)).toBeNull();
+    expect(screen.getByRole("link", { name: "Shadow review settings" }).getAttribute("href")).toBe("/settings/council-gate");
   });
 
   it("says what the daemon finds missing, in its words", async () => {
@@ -467,13 +468,12 @@ describe("the council's members", () => {
     expect(shownIn(pick(member(1), "Agent & account"))).toBe("Claude · gone");
   });
 
-  it("locks the members while the coordinator cannot hold them, and leaves the seats open", async () => {
+  it("locks the members while the coordinator cannot hold them", async () => {
     const acting = { id: "other", name: "other", listed: true, status: "online", acting: true, workspaces: [] } as unknown as MachineView;
     await show({ members: [claude] }, {}, { protocols: { other: COUNCIL_MEMBERS_SINCE - 1 } }, [acting]);
     expect((screen.getByRole("button", { name: "Add member" }) as HTMLButtonElement).disabled).toBe(true);
     expect(pick(member(1), "Effort").matches(":disabled")).toBe(true);
     expect(screen.getByText(`A council member can be edited once the acting coordinator speaks protocol ${COUNCIL_MEMBERS_SINCE}`)).toBeDefined();
-    expect((screen.getByRole("button", { name: "Add seat" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("asks again what is missing once a member is saved", async () => {
@@ -543,67 +543,5 @@ describe("the council's members", () => {
       }
       expect(posts()).toEqual([]);
     });
-  });
-});
-
-describe("review seats beside the members", () => {
-  const saveSeats = () => click(within(screen.getByRole("region", { name: "Unsaved changes" })).getByRole("button", { name: /^Save/ }));
-  const seats: CouncilSettings["seats"] = [
-    { lens: "correctness", account: "c-work" },
-    { lens: "intent", codex: { model: "gpt-5.4", effort: "high" } },
-  ];
-
-  it("sends the account each stored seat names with the seats", async () => {
-    const { posts } = await show({ seats, members: [claude] });
-    await choose(within(screen.getByRole("region", { name: "Correctness" })).getByLabelText("Effort"), "low");
-    await saveSeats();
-    expect(posts()).toEqual([
-      {
-        seats: [
-          { lens: "correctness", effort: "low", account: "c-work" },
-          { lens: "intent", codex: { model: "gpt-5.4", effort: "high" }, account: "" },
-        ],
-      },
-    ]);
-  });
-
-  it("sends each keyed seat's account with the seats", async () => {
-    const { posts } = await show({ intent: { account: "c-work" } });
-    await choose(within(screen.getByRole("region", { name: "Correctness" })).getByLabelText("Effort"), "low");
-    await saveSeats();
-    expect(posts()).toEqual([{ correctness: { effort: "low", account: "" }, shipping_risk: { account: "" }, intent: { account: "c-work" } }]);
-  });
-
-  it("keeps a waiting seat edit while a member is saved, then saves the seats alone", async () => {
-    const { posts } = await show({ members: [claude] });
-    const effort = () => pick(within(screen.getByRole("region", { name: "Correctness" })), "Effort");
-    await choose(effort(), "low");
-    await choose(pick(member(1), "Effort"), "medium");
-    expect(posts()).toEqual([{ members: [{ account: "c-work", effort: "medium" }] }]);
-    expect(within(screen.getByRole("region", { name: "Unsaved changes" })).getByText(/Correctness/)).toBeDefined();
-    expect(effort().value).toBe("low");
-    await saveSeats();
-    expect(Object.keys(posts()[1] as object).sort()).toEqual(["correctness", "intent", "shipping_risk"]);
-    expect(pick(member(1), "Effort").value).toBe("medium");
-    expect(effort().value).toBe("low");
-    expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
-  });
-
-  it("keeps the account of a seat on an agent this build does not open", async () => {
-    const agent = { provider: "antigravity", model: "gemini-3-pro" } as const;
-    const { posts } = await show({ seats: [{ lens: "correctness" }, { lens: "intent", agent, account: "g-work" }] });
-    await choose(within(screen.getByRole("region", { name: "Correctness" })).getByLabelText("Effort"), "low");
-    await saveSeats();
-    expect((posts()[0] as { seats: unknown[] }).seats[1]).toEqual({ lens: "intent", agent, account: "g-work" });
-  });
-
-  it("drops a seat's account when its agent changes", async () => {
-    const { posts } = await show({ seats });
-    const seat = within(screen.getByRole("region", { name: "Correctness" }));
-    await choose(seat.getByLabelText("Agent"), "codex");
-    await choose(seat.getByLabelText("Codex model"), "gpt-5.4");
-    await choose(seat.getByLabelText("Codex effort"), "medium");
-    await saveSeats();
-    expect((posts()[0] as { seats: unknown[] }).seats[0]).toEqual({ lens: "correctness", codex: { model: "gpt-5.4", effort: "medium" }, account: "" });
   });
 });
