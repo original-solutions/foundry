@@ -3322,7 +3322,7 @@ factory:
                     .collect();
                 assert_eq!(listed("MACOS_TESTS"), binaries, "{run}");
             }
-            assert_eq!(runs, 2, "macos-check steps that name test binaries");
+            assert_eq!(runs, 3, "macos-check steps that name test binaries");
         }
 
         #[test]
@@ -4704,7 +4704,8 @@ factory:
             for command in ["cargo clippy", HELPERS, FIRST, FRESH, "cargo nextest run"] {
                 refused(&format!("{command} || true"), |tree| {
                     let at = at(tree, command);
-                    let run = format!("{} || true", steps(tree)[at]["run"].as_str().unwrap());
+                    let run = steps(tree)[at]["run"].as_str().unwrap();
+                    let run = format!("{{ {run}\n}} || true");
                     steps(tree)[at]["run"] = run.into();
                 });
                 refused(&format!("{command} with continue-on-error"), |tree| {
