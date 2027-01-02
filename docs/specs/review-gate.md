@@ -149,7 +149,7 @@ These are never cut to make the comment fit: the marker, the verdict line, the h
 
 Two rules hold at any length. The text shows at most 4,000 characters of each title, scenario, fix and reason, and the state block has the whole of it. A settled finding whose lines changed is listed in the state block only.
 
-When the comment is still too long after the last step, the post answers that it does not fit, and a person takes over. An earlier review's comment is left as it is. Without an earlier one, a short comment says that a person takes over ([ADR 216](../adr/0216-a-review-comment-that-is-too-long-loses-old-detail-only.md)).
+When the comment is still too long after the last step, the post answers that it does not fit, and a person takes over. An earlier review's comment is left as it is. Without an earlier one, a short comment says that a person takes over ([ADR 218](../adr/0218-a-review-comment-that-is-too-long-loses-old-detail-only.md)).
 
 ## Which machines can review
 

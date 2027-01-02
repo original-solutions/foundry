@@ -1,4 +1,4 @@
-# 216. A review comment that is too long loses old detail only
+# 218. A review comment that is too long loses old detail only
 
 Status: accepted, 2027-01-02
 
