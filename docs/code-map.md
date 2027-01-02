@@ -129,7 +129,7 @@ One React app in `web/src/`, built with `npm --prefix web run build` and compile
 | Flow board and cards | `web/src/flow/` |
 | Jump palette | `web/src/JumpPalette.tsx` |
 | Needs you and alerts | `web/src/attention/`, `web/src/AlertsBell.tsx`, `web/src/Away.tsx` |
-| Machines | `web/src/Machines.tsx`, `web/src/MachineStorage.tsx`, `web/src/DiskBar.tsx`, `web/src/diskStorage.ts`, `web/src/Utilisation.tsx`, `web/src/VimsPool.tsx`, `web/src/MachineKept.tsx`, `web/src/SignInWithGithub.tsx` |
+| Machines | `web/src/Machines.tsx`, `web/src/MachineStorage.tsx`, `web/src/DiskBar.tsx`, `web/src/diskStorage.ts`, `web/src/Utilisation.tsx`, `web/src/VimsPool.tsx`, `web/src/VimsCapacity.tsx`, `web/src/vimsUse.ts`, `web/src/MachineKept.tsx`, `web/src/SignInWithGithub.tsx` |
 | Terminal panes and xterm | `web/src/TerminalPane.tsx`, `web/src/TerminalHeader.tsx`, `web/src/TabStrip.tsx`, `web/src/KeyBar.tsx`, `web/src/HostRunCard.tsx` |
 | Composer and new task | `web/src/Composer.tsx`, `web/src/composerDraft.tsx`, `web/src/NewTask.tsx`, `web/src/NewSession.tsx`, `web/src/Launchpad.tsx`, `web/src/share.ts` |
 | Factory runs | `web/src/FactoryRun.tsx`, `web/src/FactoryStop.tsx`, `web/src/factory.ts` |
@@ -141,7 +141,7 @@ One React app in `web/src/`, built with `npm --prefix web run build` and compile
 | Skills and lessons | `web/src/SettingsSkills.tsx`, `web/src/lessonsApi.ts` |
 | The Director page and its proposed learnings | `web/src/DirectorPage.tsx`, `web/src/DirectorProposals.tsx`, `web/src/directorApi.ts` |
 | AI accounts | `web/src/SettingsAccounts.tsx`, `web/src/AddAccount.tsx`, `web/src/accounts.ts` |
-| Settings → Machines | `web/src/SettingsMachines.tsx`, `web/src/SettingsMachine.tsx`, `web/src/MachineRow.tsx`, `web/src/MachineProviders.tsx`, `web/src/MachineNow.tsx`, `web/src/MachineKept.tsx`, `web/src/machineFacts.ts`, `web/src/machineLimits.ts` |
+| Settings → Machines | `web/src/SettingsMachines.tsx`, `web/src/SettingsMachine.tsx`, `web/src/MachinesHead.tsx`, `web/src/MachinePhone.tsx`, `web/src/machineIcons.tsx`, `web/src/MachineRow.tsx`, `web/src/MachineProviders.tsx`, `web/src/MachineNow.tsx`, `web/src/MachineKept.tsx`, `web/src/machineFacts.ts`, `web/src/machineLimits.ts` |
 | Settings pages | `web/src/SettingsPage.tsx`, `web/src/SettingsMap.tsx`, `web/src/settingsNav.ts`, and one `Settings<Category>.tsx` per category |
 | Generated types | `web/src/generated/`: `wire.ts`, `rest.ts`, `limits.ts` and `gate-steps.json`, written by Rust tests, and `review-prompts.json`, written by `web/src/reviewPrompts.test.ts`; never by hand |
 | End-to-end | `web/e2e/`, Playwright against a real daemon |

@@ -414,10 +414,22 @@ describe("unattended work", () => {
 
   it("sums up the digest and the webhook beside the way to When nobody is watching, and not in the menu", async () => {
     await open("/settings/browser", saved);
-    const head = screen.getByRole("region", { name: "This browser" }).querySelector("header")!;
-    expect(within(head).getByText(line)).toBeDefined();
-    expect(within(head).getByRole("link", { name: "When nobody is watching →" }).getAttribute("href")).toBe("/settings/watching");
+    const link = within(screen.getByRole("region", { name: "This browser" })).getByRole("link", { name: "When nobody is watching →" });
+    expect(link.getAttribute("href")).toBe("/settings/watching");
+    expect(link.nextElementSibling?.textContent).toBe(line);
     expect(nav().textContent).not.toContain("digest");
+  });
+
+  it("keeps the way to When nobody is watching and its line on a phone, between Notifications and Theme", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query }));
+    await open("/settings/browser", saved);
+    const page = within(screen.getByRole("region", { name: "This browser" }));
+    const link = page.getByRole("link", { name: "When nobody is watching" });
+    expect(link.getAttribute("href")).toBe("/settings/watching");
+    expect(link.nextElementSibling?.textContent).toBe(line);
+    const follows = (one: Element, other: Element) => Boolean(one.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(page.getByRole("heading", { name: "Notifications" }), link)).toBe(true);
+    expect(follows(link, page.getByRole("heading", { name: "Theme" }))).toBe(true);
   });
 
   it("gives This browser's entry a badge while it is set up and no machine holds the webhook", async () => {
@@ -446,9 +458,11 @@ describe("unattended work", () => {
   it("says which machines hold the webhook, from what each one reports", async () => {
     await open("/settings/watching");
     const page = within(screen.getByRole("region", { name: "When nobody is watching" }));
-    expect(page.getByRole("link", { name: "box 1: no webhook" })).toBeDefined();
-    expect(page.getByRole("link", { name: "box 2: holds the webhook" })).toBeDefined();
-    expect(page.getByRole("link", { name: "box 3: unknown" })).toBeDefined();
+    fireEvent.click(page.getByRole("button", { name: /^Machines/ }));
+    const line = (name: string) => within(page.getByRole("link", { name }).closest("li")!);
+    expect(line("Set webhook on box 1").getByText("Not set")).toBeDefined();
+    expect(line("Manage box 2").getByText("Set")).toBeDefined();
+    expect(line("Manage box 3").getByText("Unknown")).toBeDefined();
   });
 });
 

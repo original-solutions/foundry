@@ -233,9 +233,9 @@ For any item in the digest, a person can follow this chain without asking anyone
 ## Settings
 
 - **When nobody is watching** is a page of its own at `/settings/watching`, opened from Settings → This browser, the page that holds this browser's catch-up toggle. It sets the fleet's `away` key, for every machine and browser:
-  - "Morning digest at", with a time and a zone, default 07:30 in the browser's zone when first saved;
+  - "Morning digest", with "Send at", a time, and "Zone", default 07:30 in the browser's zone when first saved;
   - "Send to the webhook": a checkbox for each kind in U8;
-  - a line per machine that can act as coordinator, saying whether it holds `notify-webhook`, linking to its machine page.
+  - "Webhook destinations": a row per machine that can act as coordinator, saying whether it holds `notify-webhook` (Set, Not set or Unknown), linking to its machine page. The coordinator comes first, then those with none. Above two machines, "Other machines" counts the rest and "Machines →" opens them.
 
   Beside the button that opens it, This browser shows "digest 07:30 · webhook on 2 of 3", or "digest 07:30 · no webhook". The menu gains no entry: This browser is marked open while the page shows.
 - A machine's page, under "Kept on this machine", gains **Notification webhook**, Set or Not set, with Set or Replace, through P3's secrets route. `storable` and `is_hidden_name` (`secrets.rs`) gain the name.

@@ -1,12 +1,10 @@
 import { Link } from "@tanstack/react-router";
 import { DropdownMenu } from "radix-ui";
-import type { ReactNode } from "react";
 import { focusRing, outlined } from "./AccountDialog";
 import { letters } from "./face";
 import { chipShape, chipStyle, projectTone } from "./projectTone";
 import { CalendarClockIcon, EllipsisIcon } from "./scheduleIcons";
 import { menu, menuItem } from "./SettingsAccounts";
-import { Switch } from "./Switch";
 import { ArrowUpRightIcon, ChevronRightIcon } from "./workflowIcons";
 
 export function ProjectChip({ id, projects }: { id: string; projects: { id: string; name: string }[] }) {
@@ -15,17 +13,6 @@ export function ProjectChip({ id, projects }: { id: string; projects: { id: stri
     <span aria-hidden className={`shrink-0 ${chipShape}`} style={chipStyle(projectTone(id, projects))}>
       {project ? letters(project.name) : "?"}
     </span>
-  );
-}
-
-export function PowerSwitch({ label, on, disabled, onChange, children }: { label: string; on: boolean; disabled: boolean; onChange: () => void; children?: ReactNode }) {
-  return (
-    <Switch label={label} checked={on} disabled={disabled} tone="power" size="compact" onChange={onChange}>
-      <span className={`flex h-5 min-w-[27px] items-start pt-0.5 pr-2 text-[12px] leading-[normal] font-semibold whitespace-nowrap ${on ? "text-(--set-ok-text)" : "text-(--set-muted)"}`}>
-        {children}
-        {on ? "On" : "Off"}
-      </span>
-    </Switch>
   );
 }
 

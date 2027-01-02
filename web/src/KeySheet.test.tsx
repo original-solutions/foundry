@@ -141,8 +141,18 @@ describe("SettingsKeyboard", () => {
     const section = within(screen.getByRole("region", { name: "Keyboard" }));
     expect(section.getByText("Anywhere in Foundry. Press ? for every key, grouped by where it works.")).toBeDefined();
     const anywhere = keyGroups.find((g) => g.where === "Anywhere")!;
-    expect(section.getAllByRole("definition").map((d) => d.textContent)).toEqual(anywhere.keys.map(([, what]) => what));
-    expect(section.getAllByRole("term").map((t) => t.querySelectorAll("kbd").length)).toEqual(anywhere.keys.map(([keys]) => keys.length));
+    const caps = (keys: readonly string[]) => keys.join(" ");
+    const shown = section.getAllByRole("term").map((t) => caps([...t.querySelectorAll("kbd")].map((cap) => cap.textContent!)));
+    expect([...shown].sort()).toEqual(anywhere.keys.map(([keys]) => caps(keys)).sort());
+    expect(section.getAllByRole("definition").map((d) => d.textContent)).toEqual([
+      "Jump to anything, or give Claude a new task",
+      "Next terminal that needs you",
+      "Open a terminal beside this one",
+      "Find in the open terminal",
+      "Settings",
+      "Close what's on top",
+      "Every key, in a sheet",
+    ]);
   });
 
   it("sets the keys in two columns, and in one below 720px", () => {
@@ -152,11 +162,13 @@ describe("SettingsKeyboard", () => {
     expect(list.className.split(" ")).not.toContain("grid-cols-2");
   });
 
-  it("opens the sheet that ? opens from All shortcuts", () => {
+  it("opens the sheet that ? opens from All shortcuts, which a phone shows beside the heading", () => {
+    vi.stubGlobal("matchMedia", (media: string) => ({ matches: false, media, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     const onKeys = vi.fn();
     render(<SettingsKeyboard {...pageProps({ onKeys })} />);
     fireEvent.click(screen.getByRole("button", { name: "All shortcuts →" }));
     expect(onKeys).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
   });
 });
 
@@ -182,11 +194,14 @@ describe("the Settings key's row says it is off in a field or a terminal", () =>
     expect(row?.[1]).toBe("Settings, while the keyboard is not in a field or a terminal");
   });
 
-  it("shows the same text in the ? sheet and on Settings › This browser", () => {
+  it("has every key that works anywhere on Settings › This browser too", () => {
     render(<Harness />);
     fireEvent.keyDown(document.body, { key: "?" });
     expect(screen.getByRole("dialog", { name: "Keyboard" }).textContent).toContain("Settings, while the keyboard is not in a field or a terminal");
-    render(<SettingsKeyboard {...pageProps()} />);
-    expect(screen.getAllByText("Settings, while the keyboard is not in a field or a terminal").length).toBeGreaterThan(0);
+    const { container } = render(<SettingsKeyboard {...pageProps()} />);
+    const caps = (keys: readonly string[]) => keys.join(" ");
+    const shown = [...container.querySelectorAll("dt")].map((keys) => caps([...keys.querySelectorAll("kbd")].map((cap) => cap.textContent!)));
+    expect(shown.sort()).toEqual(keyGroups.find((group) => group.where === "Anywhere")!.keys.map(([keys]) => caps(keys)).sort());
+    for (const words of container.querySelectorAll("dd")) expect(words.textContent).not.toBe("");
   });
 });

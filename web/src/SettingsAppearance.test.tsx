@@ -120,13 +120,13 @@ describe("SettingsAppearance System choice", () => {
   }
 
   const radios = () => screen.getAllByRole("radio");
-  const checked = () => radios().filter((r) => r.getAttribute("aria-checked") === "true").map((r) => r.textContent);
+  const checked = () => radios().filter((r) => r.getAttribute("aria-checked") === "true").map((r) => r.getAttribute("aria-label"));
 
   it("offers Dark, Light and System in that order, and checks the choice rather than the theme shown", () => {
     device(true);
     render(<SettingsAppearance {...pageProps()} />);
     expect(screen.getByRole("radiogroup", { name: "Theme" })).toBeDefined();
-    expect(radios().map((r) => r.textContent)).toEqual(["Dark", "Light", "System"]);
+    expect(radios().map((r) => r.getAttribute("aria-label"))).toEqual(["Dark", "Light", "System"]);
     expect(checked()).toEqual(["System"]);
     expect(screen.getByRole("radio", { name: "System" }).tabIndex).toBe(0);
   });
@@ -135,19 +135,18 @@ describe("SettingsAppearance System choice", () => {
     render(<SettingsAppearance {...pageProps()} />);
     const group = screen.getByRole("radiogroup", { name: "Theme" });
     expect(group.className.split(" ")).toEqual(expect.arrayContaining(["grid", "grid-cols-3"]));
-    for (const radio of radios()) expect(radio.querySelector("[data-look]")?.className).toContain("max-[720px]:hidden");
+    for (const radio of radios()) expect([...radio.querySelectorAll("[data-look]")].filter((picture) => picture.closest(".max-\\[720px\\]\\:hidden") === null)).toEqual([]);
   });
 
-  it.each([
-    [true, "light"],
-    [false, "dark"],
-  ] as const)("draws the System card in the look the device asks for (light device: %s)", (light, look) => {
-    device(light);
-    setTheme(light ? "dark" : "light");
-    render(<SettingsAppearance {...pageProps()} />);
-    const card = screen.getByRole("radio", { name: "System" });
-    expect(card.querySelector(`[data-look="${look}"]`)).not.toBeNull();
-    expect(card.querySelectorAll("[data-look]")).toHaveLength(1);
+  it("draws the System card as half Light and half Dark, whichever theme is on and whatever the device asks for", () => {
+    for (const light of [true, false]) {
+      device(light);
+      setTheme(light ? "dark" : "light");
+      const { unmount } = render(<SettingsAppearance {...pageProps()} />);
+      const halves = screen.getByRole("radio", { name: "System" }).querySelectorAll("[data-look]");
+      expect([...halves].map((half) => half.getAttribute("data-look"))).toEqual(["light", "dark"]);
+      unmount();
+    }
   });
 
   it("picks System with the reveal, and picking it again does nothing", () => {
@@ -178,7 +177,6 @@ describe("SettingsAppearance System choice", () => {
     screenSetting.turn(true);
     expect(screen.getByText("Follows this device, which is light now.")).toBeDefined();
     expect(screen.queryByText("Follows this device, which is dark now.")).toBeNull();
-    expect(screen.getByRole("radio", { name: "System" }).querySelector('[data-look="light"]')).not.toBeNull();
   });
 
   it.each(["dark", "light"] as const)("shows no device line while %s is checked", (choice) => {

@@ -17,13 +17,14 @@ import { browserZone, changeSchedule, clockOf, endWords, firstLine, limitOf, lis
 import { ScheduleEdit } from "./ScheduleEdit";
 import { groupsOf, lastText, namesOf, nextText, type GroupedBy, type ScheduleGroup } from "./scheduleGroups";
 import { PlayIcon, RepeatIcon } from "./scheduleIcons";
-import { PowerSwitch, ProjectChip, RowMenu, ScheduleLinks } from "./ScheduleParts";
+import { ProjectChip, RowMenu, ScheduleLinks } from "./ScheduleParts";
 import { ScheduleToday } from "./ScheduleToday";
 import { ScheduleWeek } from "./ScheduleWeek";
 import { actingCoordinator, settingAccess } from "./settingAccess";
 import { LockedReason } from "./SettingsFactory";
 import { Page, pageAction, type PageProps } from "./SettingsRow";
 import { useNow } from "./StepsPanel";
+import { PowerSwitch } from "./Switch";
 import { took } from "./trail";
 import { ChevronRightIcon } from "./workflowIcons";
 
@@ -359,7 +360,7 @@ function Row({
   );
   const rowMenu = <RowMenu name={name} acts={acts} />;
   const power = (children?: ReactNode) => (
-    <PowerSwitch label={`Schedule ${name}`} on={!s.paused} disabled={held} onChange={toggle}>
+    <PowerSwitch label={`Schedule ${name}`} size="small" checked={!s.paused} disabled={held} onChange={toggle}>
       {children}
     </PowerSwitch>
   );
@@ -401,7 +402,7 @@ function Row({
   const controls = !orphan && !quiet && !confirming && (
     <div className="mt-3 flex gap-2.5">
       <div className={`flex h-[46px] w-[158px] shrink-0 items-center rounded-[9px] bg-(--set-card) pl-[14px] ${outlined}`}>
-        {power(<span className="w-[71px] text-[13px] text-(--set-text)">Schedule </span>)}
+        {power(<span className="block w-[71px] text-[13px] text-(--set-text)">Schedule </span>)}
       </div>
       <button type="button" onClick={ask} disabled={busy} aria-label={`Run now ${name}`} className={`${pageAction} h-[46px] flex-1 justify-center rounded-[9px] text-[14px]`}>
         Run now

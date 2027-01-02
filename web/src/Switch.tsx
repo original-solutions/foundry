@@ -1,61 +1,137 @@
 import type { KeyboardEvent, ReactNode } from "react";
 
-const TONES = {
-  accent: { on: "border-(--set-accent)/60 bg-(--set-accent)/20", knobOn: "bg-(--set-accent)", off: "border-(--set-border) bg-(--set-raised)", knobOff: "bg-(--set-muted)" },
-  status: { on: "border-(--set-ok)/60 bg-(--set-ok)/20", knobOn: "bg-(--set-ok)", off: "border-(--set-err)/60 bg-(--set-err)/15", knobOff: "bg-(--set-err)" },
-  power: { on: "border-(--set-ok)/60 bg-(--set-ok)/20", knobOn: "bg-(--set-ok)", off: "border-(--set-border) bg-(--set-raised)", knobOff: "bg-(--set-dim)" },
+const soft = {
+  track: "h-7 w-12 border max-sm:h-8 max-sm:w-14",
+  knob: "size-5 shadow-sm max-sm:size-6",
+  slid: "translate-x-5 max-sm:translate-x-6",
+};
+const drawn = { track: "h-7 w-12 border", knob: "size-5", slid: "translate-x-5" };
+const solid = {
+  track: "h-[26px] w-[46px] outline-1 outline-offset-[-0.5px] outline-solid",
+  knob: "size-5",
+  slid: "translate-x-5",
 };
 
-const SIZES = {
-  regular: { track: "h-7 w-12 max-sm:h-8 max-sm:w-14", knob: "top-[3px] left-[3px] size-5 shadow-sm max-sm:size-6", slide: "translate-x-5 max-sm:translate-x-6" },
-  compact: { track: "h-5 w-9", knob: "top-0.5 left-0.5 size-3.5", slide: "translate-x-4" },
+const TONES = {
+  accent: { ...soft, on: "border-(--set-accent)/60 bg-(--set-accent)/20", knobOn: "bg-(--set-accent)", off: "border-(--set-border) bg-(--set-raised)", knobOff: "bg-(--set-muted)" },
+  status: { ...soft, on: "border-(--set-ok)/60 bg-(--set-ok)/20", knobOn: "bg-(--set-ok)", off: "border-(--set-err)/60 bg-(--set-err)/15", knobOff: "bg-(--set-err)" },
+  solid: { ...solid, on: "bg-(--set-accent) outline-(--set-accent)", knobOn: "bg-(--set-on-accent)", off: "bg-(--set-bg) outline-(--set-dim)", knobOff: "bg-(--set-muted)" },
+  experiment: { ...drawn, on: "border-(--set-ok-text) bg-(--set-ok)/20", knobOn: "bg-(--set-ok)", off: "border-(--set-dim) bg-(--set-bg)", knobOff: "bg-(--set-muted)" },
 };
 
 export type SwitchTone = keyof typeof TONES;
-export type SwitchSize = keyof typeof SIZES;
 
-export function SwitchTrack({ checked, disabled = false, tone = "accent", size = "regular" }: { checked: boolean; disabled?: boolean; tone?: SwitchTone; size?: SwitchSize }) {
+export function SwitchTrack({ checked, disabled = false, tone = "accent" }: { checked: boolean; disabled?: boolean; tone?: SwitchTone }) {
   const look = TONES[tone];
-  const shape = SIZES[size];
   return (
     <span
       aria-hidden="true"
       data-switch-track=""
       data-checked={checked ? "" : undefined}
-      className={`relative inline-flex shrink-0 rounded-full border transition-colors ${shape.track} motion-reduce:transition-none ${checked ? look.on : look.off} ${disabled ? "opacity-40" : ""}`}
+      className={`relative inline-flex shrink-0 rounded-full transition-colors motion-reduce:transition-none ${look.track} ${checked ? look.on : look.off} ${disabled ? "opacity-40" : ""}`}
     >
-      <span className={`pointer-events-none absolute rounded-full transition-transform duration-200 ease-out motion-reduce:transition-none ${shape.knob} ${checked ? `${shape.slide} ${look.knobOn}` : look.knobOff}`} />
+      <span className={`pointer-events-none absolute top-[3px] left-[3px] rounded-full transition-transform duration-200 ease-out motion-reduce:transition-none ${look.knob} ${checked ? `${look.slid} ${look.knobOn}` : look.knobOff}`} />
     </span>
   );
 }
 
-export function Switch({ id, label, checked, disabled = false, tone, size, onChange, children }: { id?: string; label: string; checked: boolean; disabled?: boolean; tone?: SwitchTone; size?: SwitchSize; onChange: (checked: boolean) => void; children?: ReactNode }) {
+function CheckboxOver({
+  id,
+  label,
+  checked,
+  disabled,
+  role = "switch",
+  describedBy,
+  outline,
+  onChange,
+}: {
+  id?: string;
+  label?: string;
+  checked: boolean;
+  disabled: boolean;
+  role?: "switch" | "checkbox";
+  describedBy?: string;
+  outline: string;
+  onChange: (checked: boolean) => void;
+}) {
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key !== "Enter") return;
+    if (role !== "switch" || e.key !== "Enter") return;
     e.preventDefault();
     if (!disabled) onChange(!checked);
   };
   return (
-    <span className="relative isolate inline-flex shrink-0 items-center">
-      <input
-        id={id}
-        type="checkbox"
-        role="switch"
-        aria-label={label}
-        checked={checked}
-        disabled={disabled}
-        onChange={(e) => {
-          if (!disabled) onChange(e.target.checked);
-        }}
-        onKeyDown={onKeyDown}
-        className="absolute inset-0 z-10 m-0 size-full cursor-pointer appearance-none rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--set-accent) disabled:cursor-not-allowed"
-      />
+    <input
+      id={id}
+      type="checkbox"
+      role={role === "switch" ? "switch" : undefined}
+      aria-label={label}
+      aria-describedby={describedBy}
+      checked={checked}
+      disabled={disabled}
+      onChange={(e) => {
+        if (!disabled) onChange(e.target.checked);
+      }}
+      onKeyDown={onKeyDown}
+      className={`absolute inset-0 z-10 m-0 size-full cursor-pointer appearance-none rounded-full focus-visible:outline-2 focus-visible:outline-(--set-accent) disabled:cursor-not-allowed ${outline}`}
+    />
+  );
+}
+
+export function Switch({ id, label, describedBy, checked, disabled = false, tone, onChange }: { id?: string; label: string; describedBy?: string; checked: boolean; disabled?: boolean; tone?: SwitchTone; onChange: (checked: boolean) => void }) {
+  return (
+    <span className="relative isolate inline-flex shrink-0">
+      <CheckboxOver id={id} label={label} describedBy={describedBy} checked={checked} disabled={disabled} outline="focus-visible:outline-offset-2" onChange={onChange} />
+      <SwitchTrack checked={checked} disabled={disabled} tone={tone} />
+    </span>
+  );
+}
+
+const SIZES = {
+  small: { box: "h-5", word: "min-w-[27px] text-[12px]", track: "h-5 w-9", thumb: "top-[3px] size-3.5", on: "left-[19px]" },
+  large: { box: "h-[26px]", word: "min-w-[34px] text-[14px]", track: "h-[26px] w-[46px]", thumb: "top-[3px] size-5", on: "left-[23px]" },
+};
+
+export function PowerSwitch({
+  id,
+  label,
+  checked,
+  disabled = false,
+  size,
+  role = "switch",
+  describedBy,
+  onChange,
+  children,
+}: {
+  id?: string;
+  label?: string;
+  checked: boolean;
+  disabled?: boolean;
+  size: keyof typeof SIZES;
+  role?: "switch" | "checkbox";
+  describedBy?: string;
+  onChange: (checked: boolean) => void;
+  children?: ReactNode;
+}) {
+  const look = SIZES[size];
+  return (
+    <span className={`relative isolate inline-flex shrink-0 items-center ${look.box}`}>
+      <CheckboxOver id={id} label={label} checked={checked} disabled={disabled} role={role} describedBy={describedBy} outline="focus-visible:outline-offset-4" onChange={onChange} />
       {children && (
         <span aria-hidden="true" className={disabled ? "opacity-40" : undefined}>
           {children}
         </span>
       )}
-      <SwitchTrack checked={checked} disabled={disabled} tone={tone} size={size} />
+      <span aria-hidden="true" className={`mb-px leading-[normal] font-semibold ${disabled ? "opacity-40" : ""} ${look.word} ${checked ? "text-(--set-ok-text)" : "text-(--set-muted)"}`}>
+        {checked ? "On" : "Off"}
+      </span>
+      <span
+        aria-hidden="true"
+        data-switch-track=""
+        data-checked={checked ? "" : undefined}
+        className={`relative rounded-full outline -outline-offset-[0.5px] transition-colors motion-reduce:transition-none ${look.track} ${disabled ? "opacity-40" : ""} ${checked ? "bg-(--set-ok)/20 outline-(--set-ok)/60" : "bg-(--set-bg) outline-(--set-dim)"}`}
+      >
+        <span className={`absolute rounded-full transition-[left] duration-200 ease-out motion-reduce:transition-none ${look.thumb} ${checked ? `bg-(--set-ok) ${look.on}` : "left-[3px] bg-(--set-muted)"}`} />
+      </span>
     </span>
   );
 }

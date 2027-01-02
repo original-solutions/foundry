@@ -1,6 +1,8 @@
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useRef, useState, type ReactNode } from "react";
+import { usePhone } from "./AccountDialog";
+import { useAdding } from "./AddMachine";
 import { PencilIcon } from "./accountIcons";
 import { refusedField, type MachineHeld, type MachineSample } from "./api";
 import { MachineCliUpdates, useCliRows } from "./CliUpdates";
@@ -10,13 +12,14 @@ import { LimitStepper } from "./LimitStepper";
 import { machineProviders, ordinal, standing } from "./machineFacts";
 import { MachineKept } from "./MachineKept";
 import { MachineNow } from "./MachineNow";
+import { MachineSummary, phoneButton, phoneCard, PhoneHeading, phoneLabel, PhoneLimit, phoneOverlay, phoneRow, phoneSub, PhoneWay } from "./MachinePhone";
 import { MachineProviders } from "./MachineProviders";
-import { ArrowIcon, FollowMark, MachineRow } from "./MachineRow";
-import { AccountsLink, MachinesPage } from "./MachinesHead";
+import { ArrowLeftIcon, ChevronRightSmallIcon, CircleDotIcon, GitBranchIcon, GitBranchLargeIcon, LayersIcon, RotateIcon, TrashIcon } from "./machineIcons";
+import { MachineRow } from "./MachineRow";
+import { AccountsLink, machineButton, machineDanger, machineEdge, MachinesPage } from "./MachinesHead";
 import { limitNumbers, limitsText, pauseMachine, removeMachine, renameMachine, sendLimits, sessionsPaused } from "./machineApi";
-import { limitFields, limitKeys, limitShown, limitSteps, limitTexts, savedTexts, type LimitField, type LimitKey } from "./machineLimits";
-import { button, compactButton, compactDangerButton, dangerButton, Modal, primaryButton } from "./Modal";
-import { ResetIcon, StackIcon } from "./overrideIcons";
+import { limitFields, limitKeys, limitSteps, limitTexts, savedTexts, shownLimit, type LimitField, type LimitKey } from "./machineLimits";
+import { button, dangerButton, Modal, primaryButton } from "./Modal";
 import { plural } from "./labels";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
@@ -25,53 +28,73 @@ import { LockedReason, UseDefault } from "./SettingsFactory";
 import { SettingInput } from "./SettingSelect";
 import { changeMark, Section, type PageProps } from "./SettingsRow";
 import { machinePauseCopy, spotOn } from "./settingSpots";
-import { BranchIcon } from "./SplitTasks";
 import { Switch } from "./Switch";
 import { install, rowSays, useInstalls } from "./UpdateChecklist";
 import { useMachineOrder } from "./useMachineOrder";
 import { useSamples } from "./useSamples";
 import { useSentOut } from "./useSentOut";
 
-const split = "@min-[60rem]:grid-cols-[minmax(17rem,round(29.4%,1px))_minmax(0,1fr)]";
+const split = "@min-[60rem]:grid-cols-[minmax(17rem,round(29.4546%,1px))_minmax(0,1fr)]";
 
 export function SettingsMachine({ state, machines, here, machineId }: PageProps & { machineId: string }) {
   const machine = machines.find((m) => m.id === machineId);
   const root = useRef<HTMLDivElement>(null);
   const spot = useLanding(root, machineId, (hash) => readSpot(hash) ?? spotOn("machine")(hash));
   const sampleOf = useSamples(machines, state.records);
+  const phone = usePhone();
+  const adding = useAdding();
+  const pausing = usePause(machineId, state.settings.seq);
   if (!machine)
     return (
-      <MachinesPage machines={machines}>
-        <Crumbs name={machineId} />
+      <MachinesPage machines={machines} adding={adding}>
+        {!phone && <Crumbs name={machineId} />}
         <p className="mt-5 text-[13px] text-(--set-muted)">{`No machine ${machineId} in this fleet`}</p>
       </MachinesPage>
     );
   const sample = sampleOf(machine.id);
+  const pause = <Pause machine={machine} pausing={pausing} access={settingAccess("pause", actingCoordinator(machines, here), state.protocols, state.protocol)} />;
+  const update = (
+    <div key="update" className={phone ? undefined : "col-span-full min-w-0"}>
+      <Update machine={machine} machines={machines} held={state.held} here={here} />
+    </div>
+  );
+  const now = (
+    <div key="now" className={phone ? undefined : "mt-5 min-w-0"}>
+      <MachineNow state={state} machine={machine} limits={machine.limits} running={sample?.sessions} />
+    </div>
+  );
   return (
-    <MachinesPage machines={machines}>
-      <Crumbs name={machine.name} />
-      <div ref={root} className="@container mt-5">
-        <div className={`grid overflow-clip rounded-xl border border-(--set-border) bg-(--set-card) ${split}`}>
-          <Others state={state} machines={machines} here={here} chosen={machine.id} />
-          <div key={machine.id} className="@container min-w-0">
+    <MachinesPage machines={machines} adding={adding} name={phone ? machine.name : undefined}>
+      {!phone && <Crumbs name={machine.name} />}
+      <div ref={root} className={phone ? "@container" : "@container mt-[25px]"}>
+        <div className={phone ? undefined : `grid ${split}`}>
+          {!phone && <Others state={state} machines={machines} here={here} chosen={machine.id} />}
+          <div key={machine.id} className={phone ? undefined : `@container min-w-0 overflow-clip rounded-[10px] @min-[60rem]:rounded-l-none ${machineEdge}`}>
             <Limits
               machine={machine}
               position={rankedMachines(machines).findIndex((m) => m.id === machine.id) + 1}
               fleetLimits={state.settings.fleet_limits}
               sample={sample}
-              pause={<Pause machine={machine} seq={state.settings.seq} access={settingAccess("pause", actingCoordinator(machines, here), state.protocols, state.protocol)} />}
+              pause={phone ? undefined : pause}
             />
             <MachineProviders state={state} machine={machine} machines={machines} here={here} />
           </div>
         </div>
-        <div key={machine.id}>
-          <Update machine={machine} machines={machines} held={state.held} here={here} />
-          <div className={`mt-6 grid gap-x-8 gap-y-8 ${split}`}>
-            <MachineNow state={state} machine={machine} limits={machine.limits} running={sample?.sessions} />
-            <div className="min-w-0">
-              <MachineKept machine={machine} held={state.held[machine.id]} capabilities={state.capabilities} here={here} login={spot?.login} open={spot?.mark} />
-              {machine.listed && here !== undefined && machine.id !== here && <Remove machine={machine} />}
-            </div>
+        {phone && (
+          <ul aria-label="This machine" className={phoneCard}>
+            <li className={`${phoneRow} py-3`}>{pause}</li>
+            <PhoneWay>
+              <Link to="/machines/$machine/storage" params={{ machine: machine.id }} className={phoneOverlay}>
+                Storage
+              </Link>
+            </PhoneWay>
+          </ul>
+        )}
+        <div key={`${machine.id}-below`} className={phone ? undefined : `grid gap-x-6 ${split}`}>
+          {phone ? [now, update] : [update, now]}
+          <div className={phone ? "mt-[26px]" : "mt-8 min-w-0 @min-[60rem]:mt-5"}>
+            <MachineKept machine={machine} held={state.held[machine.id]} capabilities={state.capabilities} here={here} login={spot?.login} open={spot?.mark} />
+            {machine.listed && here !== undefined && machine.id !== here && <Remove machine={machine} />}
           </div>
         </div>
       </div>
@@ -82,17 +105,16 @@ export function SettingsMachine({ state, machines, here, machineId }: PageProps 
 function Crumbs({ name }: { name: string }) {
   return (
     <div className="mt-8 flex items-center justify-between gap-4">
-      <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-3.5 text-[14px] leading-6">
-        <Link to="/settings/$category" params={{ category: "machines" }} className="flex shrink-0 items-center gap-2.5 font-medium text-(--set-accent-text) hover:underline">
-          <ArrowIcon className="rotate-180" />
-          All machines
+      <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-3 text-[14px] leading-[17px] font-semibold">
+        <Link to="/settings/$category" params={{ category: "machines" }} className="flex shrink-0 items-center gap-[9px] text-(--set-accent-text) hover:underline">
+          <ArrowLeftIcon className="mt-px" />
+          <span className="min-w-[91px]">All machines</span>
         </Link>
-        <span aria-hidden className="text-(--set-text)">
-          /
-        </span>
-        <span className="truncate font-flow-mono font-medium text-(--set-text)">{name}</span>
+        <span className="truncate pt-0.5 font-flow-mono text-(--set-text)">{`/ ${name}`}</span>
       </nav>
-      <AccountsLink>AI accounts</AccountsLink>
+      <span className="mr-px pt-[3px]">
+        <AccountsLink>AI accounts</AccountsLink>
+      </span>
     </div>
   );
 }
@@ -101,13 +123,13 @@ function Others({ state, machines, here, chosen }: Pick<PageProps, "state" | "ma
   const { listed, count, reorder, error } = useMachineOrder(machines);
   const sampleOf = useSamples(machines, state.records);
   return (
-    <div className="hidden border-r border-(--set-border) @min-[60rem]:block">
-      <Link to="/settings/$category" params={{ category: "machines" }} className="flex h-[96px] flex-col justify-center border-b border-(--set-border) bg-(--set-raised) px-[18px] hover:brightness-[0.98]">
-        <span className="flex items-center gap-2.5 text-[18px] leading-6 font-semibold text-(--set-text)">
-          <StackIcon />
+    <div className={`hidden overflow-clip rounded-l-[10px] pb-px @min-[60rem]:block ${machineEdge}`}>
+      <Link to="/settings/$category" params={{ category: "machines" }} className="flex h-[97px] flex-col bg-(--set-raised) px-[18px] pt-[22px] hover:brightness-[0.98]">
+        <span className="flex items-center gap-[11px] text-[18px] leading-[22px] font-semibold text-(--set-text)">
+          <LayersIcon className="mt-0.5 text-(--set-accent-text)" />
           All machines
         </span>
-        <span className="mt-1.5 text-[13px] text-(--set-muted)">Return to fleet defaults</span>
+        <span className="mt-[13px] text-[13px] leading-4 font-medium text-(--set-muted)">Return to fleet defaults</span>
       </Link>
       {error && (
         <p role="alert" className="px-4 py-2 text-[12px] text-(--set-err)">
@@ -123,37 +145,68 @@ function Others({ state, machines, here, chosen }: Pick<PageProps, "state" | "ma
   );
 }
 
-function Pause({ machine, seq, access }: { machine: MachineView; seq: number; access: Access }) {
-  const id = useId();
-  const saved = machine.paused === true;
-  const [pressed, setPressed] = useState<boolean>();
-  const [sent, setSent] = useState<{ value: boolean; seq: number }>();
-  const [error, setError] = useState<string>();
-  const shown = pressed ?? (sent?.seq === seq ? sent.value : saved);
+interface PauseCall {
+  id: string;
+  pressed?: boolean;
+  sent?: { value: boolean; seq: number };
+  error?: string;
+}
+
+function usePause(id: string, seq: number) {
+  const [call, setCall] = useState<PauseCall>({ id });
+  if (call.id !== id) setCall({ id });
   const press = async (paused: boolean) => {
-    setPressed(paused);
-    setError(undefined);
+    const end = (ended: Omit<PauseCall, "id" | "pressed">) => setCall((c) => (c.id === id ? { id, sent: c.sent, ...ended } : c));
+    setCall((c) => ({ id, sent: c.sent, pressed: paused }));
     try {
-      await pauseMachine({ id: machine.id, paused });
-      setSent({ value: paused, seq });
+      await pauseMachine({ id, paused });
+      end({ sent: { value: paused, seq } });
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Pause was not saved.");
-    } finally {
-      setPressed(undefined);
+      end({ error: e instanceof Error ? e.message : "Pause was not saved." });
     }
   };
-  return (
-    <div role="group" aria-label="New work" data-land="pause" aria-describedby={helpId("pause")} className="flex flex-col items-end gap-1">
-      <span className="flex h-[34px] items-center gap-2.5 text-[13px] font-medium">
-        <span className={shown ? "text-(--set-warn)" : "text-(--set-muted)"}>{shown ? "Paused" : "Taking work"}</span>
-        <Switch id={`${id}-pause`} label={machinePauseCopy.label} checked={!shown} disabled={pressed !== undefined || !access.editable || !machine.listed} onChange={(taking) => void press(!taking)} />
-      </span>
+  return { shown: call.pressed ?? (call.sent?.seq === seq ? call.sent.value : undefined), busy: call.pressed !== undefined, error: call.error, press };
+}
+
+function Pause({ machine, pausing: { shown: pressed, busy, error, press }, access }: { machine: MachineView; pausing: ReturnType<typeof usePause>; access: Access }) {
+  const id = useId();
+  const shown = pressed ?? machine.paused === true;
+  const phone = usePhone();
+  const control = (
+    <>
+      <span className={shown ? "text-(--set-warn)" : "text-(--set-muted)"}>{shown ? "Paused" : "Taking work"}</span>
+      <Switch id={`${id}-pause`} label={machinePauseCopy.label} checked={!shown} disabled={busy || !access.editable || !machine.listed} onChange={(taking) => void press(!taking)} />
+    </>
+  );
+  const trouble = (
+    <>
       <LockedReason reason={access.editable ? undefined : access.reason} />
       {error && (
         <p role="alert" className="text-[12px] text-(--set-err)">
           {error}
         </p>
       )}
+    </>
+  );
+  if (phone)
+    return (
+      <div role="group" aria-label="New work" data-land="pause" aria-describedby={helpId("pause")} className="min-w-0 flex-1">
+        <span className="flex items-center gap-2.5 text-[14px] leading-[18px]">
+          <span aria-hidden className={`flex-1 ${phoneLabel}`}>
+            {machinePauseCopy.label}
+          </span>
+          {control}
+        </span>
+        <p id={helpId("pause")} className={`mt-[7px] ${phoneSub}`}>
+          {machinePauseCopy.help(machine.name)}
+        </p>
+        {trouble}
+      </div>
+    );
+  return (
+    <div role="group" aria-label="New work" data-land="pause" aria-describedby={helpId("pause")} className="flex flex-col items-end gap-1">
+      <span className="flex h-[30px] items-center gap-2.5 text-[13px] font-medium">{control}</span>
+      {trouble}
     </div>
   );
 }
@@ -181,12 +234,12 @@ function Release({ machine, here, tag, installs: { calls, held } }: { machine: M
 
   return (
     <>
-      <p className="mt-1 text-sm text-neutral-200">{tag} is ready</p>
+      <p className="mt-1 text-[13px] text-(--set-text)">{tag} is ready</p>
       {machine.id === here && (
-        <p className="mt-1 text-xs text-amber-300">This machine serves this page: it restarts to install the release, and the page reconnects once it is back. Its terminals keep running.</p>
+        <p className="mt-1 text-[12px] text-(--set-warn)">This machine serves this page: it restarts to install the release, and the page reconnects once it is back. Its terminals keep running.</p>
       )}
       {says && <p className={`mt-1 text-xs ${says.tone}`}>{says.text}</p>}
-      {held && !going && <p className="mt-1 text-xs text-amber-300">{held}</p>}
+      {held && !going && <p className="mt-1 text-[12px] text-(--set-warn)">{held}</p>}
       {!held && !going && (
         <button type="button" className={`${primaryButton} mt-2`} disabled={here === undefined} onClick={() => void install([{ id: machine.id, name: machine.name, tag }], here, false)}>
           Install
@@ -299,17 +352,94 @@ function Limits({ machine, position, fleetLimits, sample, pause }: { machine: Ma
   };
   const facts = [standing(machine).word, ...(position > 0 ? [`${ordinal(position)} in coordinator order`] : []), overrides === 0 ? "Fleet defaults" : plural(overrides, "override")];
   const naming = renaming || values.name.trim() !== now.name;
+  const phone = usePhone();
+  const nameInput = <SettingInput compact id={`${id}-name`} aria-label="Name" autoFocus value={values.name} onChange={(e) => set({ name: e.target.value })} />;
+  const unlisted = !listed && "The fleet's machine list does not hold this machine yet, so its name and limits cannot be set.";
+  const review = <ReviewBar key="review" changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={draft.look} />;
+  const limits = limitFields.map((field) => {
+    const key = field.key;
+    const on = overridden(key);
+    return {
+      field,
+      on,
+      fact: liveFact(key, machine, sample),
+      changed: changes.some((c) => c.key === key || (c.key === "limits" && now[key] !== "")),
+      note: (
+        <>
+          {key === "max_sessions" && sessionsPaused(machine.limits) && <p className="mt-1 text-[12px] text-(--set-warn)">Paused at 0: no new runs, review rounds or rulings start here. Gates still come, unless you turn off Take new work.</p>}
+          {noteOf(key)}
+        </>
+      ),
+      value: on ? (
+        <LimitStepper id={`${id}-${key}`} limit={key} label={field.label} value={values[key]} disabled={!listed} onChange={(value) => { setOpened((o) => (o.includes(key) ? o : [...o, key])); set({ [key]: value }); }} />
+      ) : (
+        <span className="text-[13px] leading-4 font-medium text-(--set-muted) @3xl:mt-2">Inherited</span>
+      ),
+      act: on ? (
+        <UseDefault label={field.label} disabled={!listed} onUse={() => close([key])} className={`${machineButton} w-[142px] pr-2.5! @3xl:mt-px`} icon={<RotateIcon className="text-(--set-muted)" />} />
+      ) : (
+        <button type="button" aria-label={`Override ${field.label}`} disabled={!listed} onClick={() => override(key)} className={`${machineButton} w-[142px] pr-2.5! @3xl:mt-px`}>
+          Override
+          <GitBranchIcon className="text-(--set-muted)" />
+        </button>
+      ),
+    };
+  });
+
+  if (phone)
+    return (
+      <section aria-label={machine.name}>
+        <MachineSummary
+          machine={machine}
+          facts={facts.slice(0, -1).join(" · ")}
+          sample={sample}
+          limits={machine.limits}
+          naming={
+            listed && !naming ? (
+              <button type="button" aria-label={`Rename ${now.name}`} title="Rename" onClick={() => setRenaming(true)} className="-m-2.5 rounded p-2.5 text-(--set-dim) hover:text-(--set-text)">
+                <PencilIcon />
+              </button>
+            ) : undefined
+          }
+        />
+        {naming && <div className="mt-3">{nameInput}</div>}
+        {noteOf("name")}
+        {unlisted && <p className={`mt-3 ${phoneSub}`}>{unlisted}</p>}
+        <PhoneHeading>Placement limits</PhoneHeading>
+        <div className={phoneCard}>
+          {limits.map(({ field, on, fact, changed, note, value, act }) => (
+            <PhoneLimit
+              key={field.key}
+              field={field}
+              label={field.label}
+              sub={on ? `Fleet default · ${shownLimit(field.key, fleetTexts[field.key])}` : "Inherited from fleet"}
+              value={shownLimit(field.key, on ? values[field.key] : fleetTexts[field.key])}
+              accent={on}
+              mark={changeMark({ changed, stale: staleOn(field.key) })}
+              note={note}
+            >
+              <p className={`basis-full ${phoneSub}`}>{fact}</p>
+              <p className={`basis-full ${phoneSub}`}>{field.help}</p>
+              {on && value}
+              {act}
+            </PhoneLimit>
+          ))}
+        </div>
+        <button type="button" className={phoneButton} disabled={!listed || overrides === 0} onClick={() => close(limitKeys)}>
+          Reset to fleet defaults
+        </button>
+        {review}
+      </section>
+    );
 
   return (
     <section aria-label={machine.name}>
-      <header className="flex min-h-[96px] flex-wrap items-center gap-x-6 gap-y-3 border-b border-(--set-border) bg-(--set-raised) px-5 py-4 @3xl:px-8">
+      <header className="flex min-h-[97px] flex-wrap items-center gap-x-6 gap-y-3 bg-(--set-raised) px-4 py-4 @3xl:pt-[15px] @3xl:pr-[25px] @3xl:pb-5 @3xl:pl-[22px]">
         <div className="min-w-0 flex-1 basis-64">
           {naming ? (
-            <div className="max-w-64">
-              <SettingInput compact id={`${id}-name`} aria-label="Name" autoFocus value={values.name} onChange={(e) => set({ name: e.target.value })} />
-            </div>
+            <div className="max-w-64">{nameInput}</div>
           ) : (
-            <h3 className="group flex items-center gap-2 font-flow-mono text-[18px] leading-6 font-medium text-(--set-text)">
+            <h3 className="group flex items-center gap-2 font-flow-mono text-[19px] leading-[25px] font-semibold text-(--set-text)">
               <span className="truncate">{now.name}</span>
               {listed && (
                 <button type="button" aria-label={`Rename ${now.name}`} title="Rename" onClick={() => setRenaming(true)} className="rounded p-1 text-(--set-dim) opacity-0 group-hover:opacity-100 hover:text-(--set-text) focus-visible:opacity-100 pointer-coarse:opacity-100">
@@ -319,78 +449,40 @@ function Limits({ machine, position, fleetLimits, sample, pause }: { machine: Ma
             </h3>
           )}
           {noteOf("name")}
-          <p className="mt-1.5 text-[13px] text-(--set-muted)">
-            {facts.map((fact, i) => (
-              <span key={fact} className="whitespace-nowrap">
-                {i > 0 && (
-                  <span aria-hidden className="mx-2.5">
-                    ·
-                  </span>
-                )}
-                {fact}
-              </span>
-            ))}
+          <p className="mt-[11px] text-[13px] leading-4 font-medium text-(--set-muted)">
+            {facts.join(" · ")}
           </p>
         </div>
         {pause}
-        <button type="button" className={`${compactButton} w-[200px]`} disabled={!listed || overrides === 0} onClick={() => close(limitKeys)}>
+        <button type="button" className={`${machineButton} w-[194px] pr-2.5!`} disabled={!listed || overrides === 0} onClick={() => close(limitKeys)}>
           Reset to fleet defaults
-          <ResetIcon />
+          <RotateIcon className="text-(--set-muted)" />
         </button>
       </header>
-      {!listed && <p className="border-b border-(--set-border) px-5 py-3 text-[12px] text-(--set-muted) @3xl:px-8">The fleet's machine list does not hold this machine yet, so its name and limits cannot be set.</p>}
-      <div aria-hidden className={`hidden h-[43px] items-center border-b border-(--set-border) text-[12px] font-medium text-(--set-muted) @3xl:grid ${cells} border-l-2 border-l-transparent px-8`}>
+      {unlisted && <p className="px-4 py-3 text-[12px] text-(--set-muted) @3xl:px-[22px]">{unlisted}</p>}
+      <div aria-hidden className={`hidden h-[42px] pt-[13px] text-[12px] leading-[15px] font-semibold text-(--set-muted) @3xl:grid ${cells} pr-[25px] pl-[22px]`}>
         <span>Placement limits</span>
         <span className="col-span-2">Fleet default</span>
-        <span className="col-span-2 font-flow">{machine.name}</span>
+        <span className="col-span-2">{machine.name}</span>
       </div>
-      {limitFields.map((field) => {
-        const key = field.key;
-        const on = overridden(key);
-        return (
-          <LimitRow
-            key={key}
-            field={field}
-            fact={liveFact(key, machine, sample)}
-            fleet={fleetTexts[key]}
-            on={on}
-            changed={changes.some((c) => c.key === key || (c.key === "limits" && now[key] !== ""))}
-            stale={staleOn(key)}
-            note={
-              <>
-                {key === "max_sessions" && sessionsPaused(machine.limits) && <p className="mt-1 text-[12px] text-(--set-warn)">Paused at 0: no new runs, review rounds or rulings start here. Gates still come, unless you turn off Take new work.</p>}
-                {noteOf(key)}
-              </>
-            }
-          >
-            {on ? (
-              <LimitStepper id={`${id}-${key}`} limit={key} label={field.label} value={values[key]} disabled={!listed} onChange={(value) => { setOpened((o) => (o.includes(key) ? o : [...o, key])); set({ [key]: value }); }} />
-            ) : (
-              <span className="text-[13px] text-(--set-muted)">Inherited</span>
-            )}
-            {on ? (
-              <UseDefault label={field.label} disabled={!listed} onUse={() => close([key])} className={`${compactButton} w-[152px]`} icon={<ResetIcon />} />
-            ) : (
-              <button type="button" aria-label={`Override ${field.label}`} disabled={!listed} onClick={() => override(key)} className={`${compactButton} w-[152px]`}>
-                Override
-                <BranchIcon className="size-3.5 shrink-0 text-(--set-muted)" />
-              </button>
-            )}
-          </LimitRow>
-        );
-      })}
-      <ul aria-label="What these controls do" className="flex flex-col gap-1 px-5 py-3.5 text-[12px] leading-[17px] text-(--set-dim) @3xl:px-8">
+      {limits.map(({ field, on, fact, changed, note, value, act }) => (
+        <LimitRow key={field.key} field={field} fact={fact} fleet={fleetTexts[field.key]} on={on} changed={changed} stale={staleOn(field.key)} note={note}>
+          {value}
+          {act}
+        </LimitRow>
+      ))}
+      <ul aria-label="What these controls do" className="flex flex-col gap-1 border-t border-(--set-border) px-4 py-3.5 text-[12px] leading-[17px] text-(--set-dim) @3xl:px-[22px]">
         <Help control="pause" label={machinePauseCopy.label} text={machinePauseCopy.help(machine.name)} />
         {limitFields.map((field) => (
           <Help key={field.key} control={field.key} label={rowLabel[field.key]} text={field.help} />
         ))}
       </ul>
-      <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={draft.look} />
+      {review}
     </section>
   );
 }
 
-const cells = "@3xl:grid-cols-[34.7%_7.9%_15.8%_minmax(0,1fr)_auto]";
+const cells = "@3xl:grid-cols-[round(35.53%,1px)_round(8.37%,1px)_round(15.91%,1px)_minmax(0,1fr)_142px]";
 
 const helpId = (control: LimitKey | "pause") => `machine-help-${control}`;
 
@@ -403,7 +495,6 @@ function Help({ control, label, text }: { control: LimitKey | "pause"; label: st
 }
 
 function LimitRow({ field, fact, fleet, on, changed, stale, note, children }: { field: LimitField; fact: string; fleet: string; on: boolean; changed: boolean; stale: boolean; note: ReactNode; children: ReactNode }) {
-  const unit = limitSteps[field.key].unit;
   const mark = changeMark({ changed, stale });
   return (
     <div
@@ -412,24 +503,22 @@ function LimitRow({ field, fact, fleet, on, changed, stale, note, children }: { 
       {...mark.attributes}
       data-land={field.key}
       aria-describedby={helpId(field.key)}
-      className={`grid min-h-[67px] grid-cols-[minmax(0,1fr)_auto] items-center gap-y-2 border-b border-b-(--set-border) px-5 py-3 @3xl:py-2 @3xl:px-8 ${on ? "bg-(--set-accent-wash)" : ""} ${cells} ${mark.className}`}
+      className={`grid min-h-[65px] grid-cols-[minmax(0,1fr)_auto] items-center gap-y-2 border-t border-t-(--set-border) px-4 py-3 @3xl:items-start @3xl:pt-[15px] @3xl:pr-[25px] @3xl:pb-0 @3xl:pl-5 ${on ? "bg-(--set-accent-wash)" : ""} ${cells} ${mark.className}`}
     >
-      <div className="min-w-0 pr-3 @max-3xl:col-span-2">
-        <p className="text-[14px] leading-5 font-medium text-(--set-text)">{rowLabel[field.key]}</p>
-        <p className="mt-0.5 text-[12px] text-(--set-muted)">{fact}</p>
+      <div className="min-w-0 pr-3 @max-3xl:col-span-2 @3xl:-mt-[5px] @3xl:pb-2">
+        <p className="text-[14px] leading-[17px] font-semibold text-(--set-text)">{rowLabel[field.key]}</p>
+        <p className="mt-1.5 text-[12px] leading-[15px] font-medium text-(--set-muted)">{fact}</p>
         {note}
       </div>
-      <span className="font-flow-mono text-[13px] font-medium whitespace-nowrap text-(--set-text) @max-3xl:col-span-2 @max-3xl:text-(--set-muted)">
+      <span className="font-flow-mono text-[14px] leading-[18px] font-medium whitespace-nowrap text-(--set-text) @3xl:mt-[7px] @max-3xl:col-span-2 @max-3xl:text-(--set-muted)">
         <span className="font-flow font-normal @3xl:sr-only">Fleet default </span>
-        {fleet === "" ? "none" : `${limitShown(field.key, fleet)}${unit ? ` ${unit}` : ""}`}
+        {shownLimit(field.key, fleet)}
       </span>
-      <span aria-hidden className={`mr-3.5 ml-1 hidden items-center gap-2.5 @3xl:flex ${on ? "text-(--set-accent-text)" : "text-(--set-muted)"}`}>
-        <span className="h-px flex-1 bg-(--set-border)" />
-        {on ? <BranchIcon className="size-[15px] shrink-0" /> : <FollowMark dot />}
-        <svg viewBox="0 0 34 10" className="h-2.5 w-[34px] shrink-0" fill="none" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M0 5h32" className={on ? "stroke-current" : "stroke-(--set-border)"} />
-          <path d="M29 1.5 32.5 5 29 8.5" className="stroke-current" strokeWidth="1.2" />
-        </svg>
+      <span aria-hidden className="mt-2 hidden h-4 items-center @3xl:flex">
+        <span className="h-px w-[35px] bg-(--set-border)" />
+        {on ? <GitBranchLargeIcon className="ml-2 text-(--set-accent-text)" /> : <CircleDotIcon className="ml-2 text-(--set-accent-text)" />}
+        <span className={`ml-2 h-px w-[30px] ${on ? "bg-(--set-accent-text)" : "bg-(--set-border)"}`} />
+        <ChevronRightSmallIcon className={`-ml-[5px] ${on ? "text-(--set-accent-text)" : "text-(--set-muted)"}`} />
       </span>
       {children}
     </div>
@@ -445,25 +534,25 @@ function Remove({ machine }: { machine: MachineView }) {
     setOpen(next);
   };
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 pt-4">
-      <p id={id} className="text-[13px] text-(--set-dim)">
+    <div className="flex flex-wrap items-center justify-between gap-3 pt-3.5 pb-0.5">
+      <p id={id} className="pt-px text-[12px] leading-[14px] text-(--set-dim)">
         Sessions already running here carry on, outside the fleet.
       </p>
       <Modal
         open={open}
         onOpenChange={change}
         trigger={
-          <button type="button" className={compactDangerButton}>
+          <button type="button" aria-describedby={id} className={machineDanger}>
             <TrashIcon />
             Remove from fleet
           </button>
         }
         title={`Remove ${machine.name}`}
-        description={`${machine.name} will be cut off from every machine and cannot join again under its current identity. Its workspaces stay on its disk.`}
+        description={`${machine.name} will be cut off from every machine and cannot join again under its current identity. Its workspaces stay on its disk. Sessions already running here carry on, outside the fleet.`}
       >
         <div className="mt-3 flex flex-col gap-2">
           {remove.isError && (
-            <p role="alert" className="text-xs text-red-400">
+            <p role="alert" className="text-[12px] text-(--set-err)">
               {remove.error.message}
             </p>
           )}
@@ -478,13 +567,5 @@ function Remove({ machine }: { machine: MachineView }) {
         </div>
       </Modal>
     </div>
-  );
-}
-
-function TrashIcon() {
-  return (
-    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
-      <path d="M1.8 3.5h10.4M5 3.5V2.2a.7.7 0 0 1 .7-.7h2.6a.7.7 0 0 1 .7.7v1.3M3 3.5l.5 8a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1l.5-8M5.8 6v4M8.2 6v4" />
-    </svg>
   );
 }
