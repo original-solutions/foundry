@@ -103,12 +103,14 @@ Only `full` runs can meet the goal.
 | nextest: Linux, Linux `release-cfg`, macOS | Platform, Cargo profile, nextest profile, binary and test name. The Linux partitions must all be there and agree on the total |
 | Playwright: main and fresh configs | Project, file and title |
 | vitest, doctests | Count only, because their logs do not name each test. The command never claims these match |
-| `cargo fmt`, `clippy`, `check` and `build`, `tsc`, `eslint` | No tests to name. The command checks that the same steps passed and, outside the e2e job, that the same commands are in the log |
+| `cargo fmt`, `clippy`, `check` and `build`, `tsc`, `eslint` | No tests to name. The command checks that the same steps passed and that the same commands are in the log |
 
 New tests are accepted. These make a run `unverified`, even when the totals match:
 
 - a base test did not run, or a test ran twice
 - a nextest selection changed: its filter, packages, `RUSTFLAGS` or a variable the filter uses
+- a Playwright selection changed: the step's command, the `e2e` script npm prints, or a `FOUNDRY_` or `PLAYWRIGHT_` variable set on the step. A different number of workers is not a change
+- the e2e log does not show the `playwright test` command
 - a log is missing, cut short or does not add up
 - there are fewer ignored tests than in the base
 - a browser test that passed is now marked as expected to fail
@@ -130,6 +132,8 @@ To compare suites whose logs hold no names, put a `results.json` in the run's fo
 ```
 
 `executed` lists the tests that ran and passed. A suite's key is the name the report prints, such as `playwright fresh`. Names that disagree with the log make the run `unverified`.
+
+`selection` is required and says what was asked to run. It is compared as text with the base's `results.json`, so write it the same way on both sides. This also holds for a suite whose log already names its tests: a different `selection`, or one given on only one side, makes the run `unverified`.
 
 ## Example
 
@@ -158,7 +162,7 @@ The run that prompted this command, 53223668922, measures 1,928 seconds: 256 wai
 
 - **It proves no exit status.** A green step shows that its shell exited 0. It does not show that a wrapper passed on the exit status of the command inside it. The command looks for failures in the logs, and `required_check_failures` in `crates/foundryd/src/factory/config.rs` rejects `continue-on-error`, but a failure that prints nothing recognisable stays hidden.
 - **Ignored nextest tests are only counted.** Swapping one ignored contract test for another goes unseen unless `results.json` names them. For the `release-cfg` and macOS runs, the log mixes ignored tests with tests the filter left out, so they are not counted either.
-- **Playwright's command line is not compared**, only the tests that ran.
+- **Both Playwright suites share one selection.** One npm script runs both configs, so a change to the script flags both. An edit inside a config file is seen only through the tests that ran.
 - **A test deleted or renamed on purpose is flagged.** Use base runs close to the candidate's merge base to keep that list short. A renamed step or command is flagged too.
 - **The platform comes from the runner's labels.** A custom label with no `ubuntu`, `linux` or `macos` in it makes the run `unverified`.
 - **It relies on today's log formats** of nextest, Playwright, vitest and `cargo test`. A format it does not know gives `unverified`, not a pass.
