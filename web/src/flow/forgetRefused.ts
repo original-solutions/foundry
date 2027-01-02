@@ -9,7 +9,9 @@ export type Forget = (m: Mutation<unknown, Error, unknown>) => boolean;
 
 export const refused: Forget = (m) => m.state.status === "error";
 
-export const settled: Forget = (m) => refused(m) || m.state.status === "success";
+export const succeeded: Forget = (m) => m.state.status === "success";
+
+export const settled: Forget = (m) => refused(m) || succeeded(m);
 
 export function forgetNow(client: QueryClient, mutationKey: string[]) {
   const cache = client.getMutationCache();

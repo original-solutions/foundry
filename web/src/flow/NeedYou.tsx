@@ -17,7 +17,7 @@ import { type Context, useTerminalActions } from "../TerminalMenu";
 import { agoText } from "../trail";
 import { flowAttentionKey } from "./attention";
 import { decisionOf } from "./DecisionPart";
-import { type Forget, refused, RETRIED, useForgetRefused } from "./forgetRefused";
+import { type Forget, forgetNow, refused, RETRIED, succeeded, useForgetRefused } from "./forgetRefused";
 import { LucideFactory } from "./icons";
 import { idOf, lookAt } from "./changes";
 import { look } from "./look";
@@ -48,7 +48,7 @@ type Does = typeof RETRY | "send" | "leave";
 
 const sentRetry: Forget = (m) => m.options.meta?.does === RETRY && m.state.status === "success";
 
-const refusedOrSent: Forget = (m) => refused(m) || sentRetry(m);
+const refusedOrDone: Forget = (m) => refused(m) || (succeeded(m) && !isAnswer(m.options.meta?.does));
 
 function useSettle<V>(mutationKey: string[], run: (vars: V) => Promise<void>, does?: Does) {
   const client = useQueryClient();
@@ -56,6 +56,8 @@ function useSettle<V>(mutationKey: string[], run: (vars: V) => Promise<void>, do
     mutationKey,
     mutationFn: run,
     meta: does && { does },
+    gcTime: Infinity,
+    onMutate: () => forgetNow(client, mutationKey),
     onSettled: async () => {
       await client.invalidateQueries({ queryKey: flowAttentionKey });
     },
@@ -244,6 +246,7 @@ function useDraftAnswer(card: Placed) {
       pressed.current = button;
       (does === "send" ? sending : leaving).mutate({ item, answers });
     },
+    dropRefusal: () => forgetNow(client, mutationKey),
     sendEdited: (button: HTMLButtonElement, item: AttentionItem, text: string, sent: () => void) => {
       pressed.current = button;
       sending.mutateAsync({ item, answers, text }).then(sent, () => {});
@@ -277,7 +280,7 @@ function DraftButton({ does, item, primary, draft, before, fit = "" }: { does: A
 
 export function useEditedSend(card: Placed) {
   const draft = useDraftAnswer(card);
-  return { item: draft.item, disabled: draft.disabled, doing: draft.doing("send"), send: draft.sendEdited };
+  return { item: draft.item, disabled: draft.disabled, doing: draft.doing("send"), send: draft.sendEdited, drop: draft.dropRefusal };
 }
 
 export function DraftFoot({ card, edit }: { card: Placed; edit: () => void }) {
@@ -334,7 +337,7 @@ export function NeedActions({ card, now, drafts = true, second = false, quiet = 
   const asks = decisionOf(card) !== undefined;
   const refocusRef = useRef<string | undefined>(undefined);
   const navigate = useNavigate();
-  useForgetRefused(mutationKey, refusedOrSent);
+  useForgetRefused(mutationKey, refusedOrDone);
   const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, retry: m.options.meta?.does === RETRY }) });
   const last = rows.at(-1)?.state;
   const busy = rows.some((r) => r.state.status === "pending");

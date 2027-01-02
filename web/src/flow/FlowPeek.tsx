@@ -43,7 +43,7 @@ import {
   LucideX,
 } from "./icons";
 import { look } from "./look";
-import { forgetNow } from "./forgetRefused";
+import { forgetNow, forgetUnheld, succeeded, useForgetRefused } from "./forgetRefused";
 import { decidable, DraftFoot, draftHead, draftKind, NeedActions, useEditedSend, useShownDraft } from "./NeedYou";
 import type { RunAhead } from "./ahead";
 import { GatePart, showsGate } from "./GatePart";
@@ -292,7 +292,10 @@ function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
   const settling = useMutation({
     mutationKey,
     mutationFn: (asked: { ids: string[]; reason: string }) => settleFindings(run, asked.ids, asked.reason),
+    gcTime: Infinity,
+    onMutate: () => forgetNow(client, mutationKey),
     onSuccess: (answer) => {
+      forgetUnheld(client, mutationKey);
       client.setQueryData(queryKey, answer);
       keepPeekDraft(run, { picked: undefined, reason: undefined });
     },
@@ -433,7 +436,10 @@ function EditField({ card, edit, draft }: { card: Placed; edit: Editing; draft: 
         >
           Send edited answer
         </button>
-        <button type="button" disabled={sender.doing} onClick={edit.cancel} className={`${look(false)} disabled:opacity-60`}>
+        <button type="button" disabled={sender.doing} onClick={() => {
+            sender.drop();
+            edit.cancel();
+          }} className={`${look(false)} disabled:opacity-60`}>
           Cancel
         </button>
       </div>
@@ -450,6 +456,7 @@ function LearningBlock({ project, draft, onSkip }: { project: string; draft: str
   const last = useMutationState({ filters: { mutationKey, exact: true }, select: (m) => ({ status: m.state.status, data: m.state.data as number | undefined, error: m.state.error }) }).at(-1);
   const sending = last?.status === "pending";
   const [joined] = useState(sending);
+  useForgetRefused(mutationKey, succeeded);
   const adding = useMutation({
     mutationKey,
     mutationFn: (typed: string) => {
@@ -458,7 +465,12 @@ function LearningBlock({ project, draft, onSkip }: { project: string; draft: str
       keepPeekDraft(draft, { attempt });
       return addLearning(project, typed, attempt.id);
     },
-    onSuccess: () => keepPeekDraft(draft, { learning: undefined, attempt: undefined }),
+    gcTime: Infinity,
+    onMutate: () => forgetNow(client, mutationKey),
+    onSuccess: () => {
+      forgetUnheld(client, mutationKey);
+      keepPeekDraft(draft, { learning: undefined, attempt: undefined });
+    },
     onSettled: async () => {
       await client.invalidateQueries({ queryKey: directorLearningsKey });
       await client.invalidateQueries({ queryKey: directorCountsKey });

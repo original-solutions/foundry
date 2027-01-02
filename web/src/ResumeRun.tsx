@@ -68,6 +68,8 @@ export function useRunResume(held: HeldUp | undefined, recorded: boolean, inPeek
   const { mutate } = useMutation({
     mutationKey,
     mutationFn: ({ message }: Ask) => resumeRun(run, message),
+    gcTime: Infinity,
+    onMutate: () => dropRefusal(),
     onSuccess: () => {
       setOpen(false);
       setMessage("");
