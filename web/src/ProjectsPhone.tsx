@@ -1,11 +1,11 @@
 import { Link } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref, RefObject } from "react";
 import type { Project } from "./api";
 import { focusRing, outlined } from "./AccountDialog";
 import { faceOf } from "./face";
 import { projectSpot } from "./landing";
 import { DefaultControl, OverrideControl } from "./ProjectControls";
-import { COLUMNS, type Setting, SETTING_LABEL, SETTINGS } from "./projectFields";
+import { COLUMNS, COUNCIL_LABEL, councilGateLabel, keyCouncil, type Setting, SETTING_LABEL, SETTINGS } from "./projectFields";
 import { counted, phoneStatusLine, settingOn, statusLine, type StatusWords } from "./projectStatus";
 import { UseDefault } from "./SettingsFactory";
 import { changeMark } from "./SettingsRow";
@@ -30,8 +30,8 @@ interface ListProps {
 }
 
 export function PhoneProjects({ projects, draft, counted: known, logins, wordsOf, configOf, onPick, add, notices, priority }: ListProps) {
-  const { overridden, overridesOf, values } = draft;
-  const own = (p: Project) => overridesOf(p.id, values).length > 0;
+  const { overridden, overridesOf, ownsCouncil, values } = draft;
+  const own = (p: Project) => overridesOf(p.id, values).length > 0 || ownsCouncil(p.id, values);
   const group = (name: string, listed: Project[]) =>
     listed.length > 0 && (
       <>
@@ -91,10 +91,11 @@ export function PhoneProjects({ projects, draft, counted: known, logins, wordsOf
 }
 
 function PhoneRow({ project: p, draft, words, config, onPick }: { project: Project; draft: ProjectsDraft; words: StatusWords | undefined; config: ReactNode; onPick: () => void }) {
-  const { savedOf, shownOf, hasDefault } = draft;
+  const { savedOf, shownOf, hasDefault, ownsCouncil, values } = draft;
   const saved = savedOf(p.id);
-  const own = saved ? SETTINGS.map((setting) => shownOf(p.id, setting)).filter((value) => value !== "") : [];
-  const overriding = SETTINGS.some((setting) => hasDefault(setting) && saved && shownOf(p.id, setting) !== "");
+  const council = saved && ownsCouncil(p.id, values) ? `${COUNCIL_LABEL}: ${councilGateLabel(String(values[keyCouncil(p.id)]))}` : "";
+  const own = saved ? [...SETTINGS.map((setting) => shownOf(p.id, setting)), council].filter((value) => value !== "") : [];
+  const overriding = council !== "" || SETTINGS.some((setting) => hasDefault(setting) && saved && shownOf(p.id, setting) !== "");
   const described = `${p.id}-about`;
   const stopped = words?.tone === "stopped";
   const { letters } = faceOf(p.name, undefined);
@@ -115,7 +116,7 @@ function PhoneRow({ project: p, draft, words, config, onPick }: { project: Proje
           )}
           {saved && (
             <span id={`${described}-settings`} className="sr-only">
-              {SETTINGS.map((setting) => `${SETTING_LABEL[setting]}: ${shownOf(p.id, setting) || "uses default"}`).join(", ")}
+              {SETTINGS.map((setting) => `${SETTING_LABEL[setting]}: ${shownOf(p.id, setting) || "uses default"}`).concat(council || []).join(", ")}
             </span>
           )}
         </span>
@@ -151,32 +152,62 @@ export function PhoneLinks({ links, workflow, className }: { links: [Category, s
   );
 }
 
+export interface DefaultRowProps {
+  ref?: RefObject<HTMLElement | null>;
+  label: string;
+  byDefault: string;
+  inherited: boolean;
+  action: "override" | "default" | "none";
+  locked: boolean;
+  onOverride: () => void;
+  onDefault: () => void;
+  mark: ReturnType<typeof changeMark>;
+  status?: ReactNode;
+  value: ReactNode;
+  notes?: ReactNode;
+}
+
 export function PhoneSetting({ project: p, setting, draft, logins, notes }: { project: Project; setting: Setting; draft: ProjectsDraft; logins: string[]; notes: ReactNode }) {
   const { lockOf, followLock, isChanged, isStale, override, toDefault } = draft;
   const { keys, inherited, byDefault } = settingOn(draft, p.id, setting);
-  const mark = changeMark({ changed: keys.some(isChanged), stale: keys.some(isStale) });
-  const label = SETTING_LABEL[setting];
   return (
-    <div {...mark.attributes} className={`relative before:left-[15px] ${phoneLined} ${mark.className}`}>
+    <PhoneDefaultRow
+      label={SETTING_LABEL[setting]}
+      titled={setting === "login"}
+      byDefault={byDefault}
+      inherited={inherited}
+      action={inherited ? "override" : "default"}
+      locked={inherited ? !!lockOf(setting, false) : !!followLock(setting)}
+      onOverride={() => override(p, setting)}
+      onDefault={() => toDefault(p, setting)}
+      mark={changeMark({ changed: keys.some(isChanged), stale: keys.some(isStale) })}
+      value={<OverrideControl project={p} setting={setting} draft={draft} logins={logins} look="quiet" />}
+      notes={notes}
+    />
+  );
+}
+
+export function PhoneDefaultRow({ ref, label, titled = false, byDefault, inherited, action, locked, onOverride, onDefault, mark, status, value, notes }: DefaultRowProps & { titled?: boolean }) {
+  return (
+    <div ref={ref as Ref<HTMLDivElement>} tabIndex={ref && -1} {...mark.attributes} className={`relative before:left-[15px] ${phoneLined} ${focusRing} -outline-offset-2 ${mark.className}`}>
+      {status}
       <div className="flex min-h-[69px] items-center gap-3 pr-[15px] pl-[13px]">
         <div className="min-w-0 flex-1 pb-1.5">
-          <p className="truncate text-[15px] leading-5 text-(--set-text)">{setting === "login" && inherited ? byDefault : label}</p>
+          <p className="truncate text-[15px] leading-5 text-(--set-text)">{titled && inherited ? byDefault : label}</p>
           <div className="mt-1 flex gap-3 text-[12.5px] leading-4 text-(--set-muted)">
             <span className="min-w-0 truncate" title={byDefault}>
-              {!inherited ? `All projects · ${byDefault}` : setting === "login" ? "Inherited from All projects" : `${byDefault} · Inherited from All projects`}
+              {!inherited ? `All projects · ${byDefault}` : titled ? "Inherited from All projects" : `${byDefault} · Inherited from All projects`}
             </span>
-            {!inherited && <UseDefault label={label} disabled={!!followLock(setting)} onUse={() => toDefault(p, setting)} className={`-my-2 shrink-0 py-2 font-medium text-(--set-accent-text) disabled:opacity-50 ${focusRing}`} />}
+            {action === "default" && <UseDefault label={label} disabled={locked} onUse={onDefault} className={`-my-2 shrink-0 py-2 font-medium text-(--set-accent-text) disabled:opacity-50 ${focusRing}`} />}
           </div>
         </div>
-        {inherited ? (
-          <button type="button" aria-label={`Override ${label}`} disabled={!!lockOf(setting, false)} onClick={() => override(p, setting)} className={`-mr-0.5 flex shrink-0 items-center gap-1.5 self-stretch text-sm text-(--set-accent-text) disabled:opacity-50 ${focusRing}`}>
+        {action === "override" ? (
+          <button type="button" aria-label={`Override ${label}`} disabled={locked} onClick={onOverride} className={`-mr-0.5 flex shrink-0 items-center gap-1.5 self-stretch text-sm text-(--set-accent-text) disabled:opacity-50 ${focusRing}`}>
             <span className="self-start pt-[13px] leading-4">Override</span>
             <ChevronRightIcon className="text-(--set-muted)" />
           </button>
         ) : (
-          <div className="max-w-[45%] min-w-0 shrink-0 self-start -mt-px [&>button]:h-11">
-            <OverrideControl project={p} setting={setting} draft={draft} logins={logins} look="quiet" />
-          </div>
+          <div className="max-w-[45%] min-w-0 shrink-0 self-start -mt-px [&>button]:h-11">{value}</div>
         )}
       </div>
       <div className="px-[13px] pb-3 empty:hidden">{notes}</div>

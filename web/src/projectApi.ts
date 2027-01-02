@@ -39,6 +39,7 @@ export interface FactoryEdit {
   model?: string;
   effort?: string;
   builder?: string;
+  council_gate?: string;
   follows?: FollowsAsk;
 }
 
@@ -62,7 +63,7 @@ export const loginKey = (login: string) => login.trim().toLowerCase();
 
 export const sameLogins = (a: string[], b: string[]): boolean => a.length === b.length && a.every((login, i) => loginKey(login) === loginKey(b[i]));
 
-export type HeldFactory = { priority?: Priority; director?: string; merge_queue?: MergeQueue; machines?: string[]; model?: string; effort?: string; builder?: string };
+export type HeldFactory = { priority?: Priority; director?: string; merge_queue?: MergeQueue; machines?: string[]; model?: string; effort?: string; builder?: string; council_gate?: string };
 
 const kept = <K extends string>(key: K, known: string | undefined, masked: string | undefined): Partial<Record<K, string>> => {
   const value = known ?? (masked === undefined ? undefined : "");
@@ -86,6 +87,7 @@ export async function saveProjectFactory(id: string, factory: FactoryEdit, prior
     ...(model === undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
     ...(factory.builder === undefined ? {} : { builder: factory.builder }),
+    ...(factory.council_gate === undefined ? {} : { council_gate: factory.council_gate }),
     ...(factory.follows === undefined ? {} : { follows: factory.follows }),
   });
   if (!unreadable) return answer;
@@ -103,11 +105,12 @@ export async function saveProjectFactory(id: string, factory: FactoryEdit, prior
     ...kept("model", model ?? held.model, answer.model),
     ...kept("effort", effort ?? held.effort, answer.effort),
     ...kept("builder", factory.builder ?? held.builder, answer.builder),
+    ...(kept("council_gate", factory.council_gate ?? held.council_gate, answer.council_gate) as Pick<ProjectFactory, "council_gate">),
     ...(keptQueue === undefined ? {} : { merge_queue: keptQueue }),
   };
 }
 
-export type FactoryField = "logins" | "on" | "paused" | "priority" | "director" | "merge_queue" | "release_manager" | "machines" | "model" | "effort" | "builder" | "follows";
+export type FactoryField = "logins" | "on" | "paused" | "priority" | "director" | "merge_queue" | "release_manager" | "machines" | "model" | "effort" | "builder" | "council_gate" | "follows";
 
 export function factoryRefusalField(field: string | undefined): FactoryField | undefined {
   switch (field) {
@@ -124,6 +127,7 @@ export function factoryRefusalField(field: string | undefined): FactoryField | u
     case "model":
     case "effort":
     case "builder":
+    case "council_gate":
     case "follows":
       return field;
     default:

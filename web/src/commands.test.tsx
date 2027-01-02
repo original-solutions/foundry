@@ -210,13 +210,14 @@ describe("the Settings pages in Jump to", () => {
 
   it("lists every page in the order of the menu", async () => {
     await renderApp(<Palette screen="board" />);
-    expect(pages().map((b) => b.textContent!.replace("Settings: ", ""))).toEqual(["Factory", "Projects", "Schedules", "Machines", "AI accounts", "Skills", "Director", "Council", "Credentials", "Vims", "This browser", "When nobody is watching", "Labs"]);
+    expect(pages().map((b) => b.textContent!.replace("Settings: ", ""))).toEqual(["Factory", "Projects", "Schedules", "Machines", "AI accounts", "Skills", "Director", "Council", "Council Review Gate", "Credentials", "Vims", "This browser", "When nobody is watching", "Labs"]);
   });
 
   it.each([
     ["Credentials", "/settings/credentials"],
     ["Director", "/settings/director"],
     ["Council", "/settings/council"],
+    ["Council Review Gate", "/settings/council-gate"],
     ["Vims", "/settings/integrations/vims"],
     ["This browser", "/settings/browser"],
     ["Labs", "/settings/labs"],

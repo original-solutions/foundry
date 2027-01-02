@@ -336,6 +336,19 @@ const REPORT_EVERY: Duration = Duration::from_secs(3600);
 /// The most keys the hourly line names.
 const MOST: usize = 5;
 
+const LONGEST_ARGUMENT: usize = 128 * 1024 - 1;
+
+fn long_field_as_stdin(args: &[String]) -> Option<(Vec<String>, Vec<u8>)> {
+    let at = args
+        .windows(2)
+        .position(|pair| pair[0] == "--raw-field" && pair[1].len() > LONGEST_ARGUMENT)?;
+    let (name, value) = args[at + 1].split_once('=')?;
+    let mut short = args.to_vec();
+    short[at] = "--field".into();
+    short[at + 1] = format!("{name}=@-");
+    Some((short, value.as_bytes().to_vec()))
+}
+
 /// The GitHub rate limit a call spends from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Budget {
@@ -903,12 +916,16 @@ impl GhCli {
         if args.iter().any(|arg| arg.contains('\0')) {
             return Answer::NotStarted("an argument contains a NUL byte".into());
         }
+        let (mut command, stdin) = match long_field_as_stdin(args) {
+            Some((short, value)) => (self.command(&short), Some(value)),
+            None => (self.command(args), None),
+        };
         let ran = process::run_bounded(
-            &mut self.command(args),
+            &mut command,
             LIMIT,
             OUTPUT_LIMIT + 1,
             self.clock.as_ref(),
-            None,
+            stdin,
         );
         match ran {
             process::Ran::Exit { held: true, .. } => Answer::TimedOut,
@@ -2124,6 +2141,49 @@ mod tests {
         );
         assert!(!error.to_string().contains("secret"), "{error}");
         assert!(!ran.exists());
+    }
+
+    #[test]
+    fn a_field_too_long_for_one_argument_goes_through_stdin_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let (seen, got) = (dir.path().join("seen"), dir.path().join("got"));
+        let program = fake_gh(
+            dir.path(),
+            &format!(
+                "for one in \"$@\"; do printf '%.20s\\n' \"$one\"; done > '{}'\ncat > '{}'",
+                seen.display(),
+                got.display()
+            ),
+        );
+        let gh = gh_at(&program, Arc::new(FakeClock::new()));
+        let most = 131_071 - "body=".len();
+        for (length, field, rest) in [
+            (most, "--raw-field", "body=@=aaaaaaaaaaaaa"),
+            (most + 1, "--field", "body=@-"),
+        ] {
+            let text = format!("@={}é\n", "a".repeat(length - 5));
+            assert_eq!(text.len(), length);
+            let body = format!("body={text}");
+            gh.gh(&args(&[
+                "api",
+                "repos/acme/app/issues/6/comments",
+                "--raw-field",
+                "side=RIGHT",
+                "--raw-field",
+                &body,
+                "--jq",
+                ".id",
+            ]))
+            .unwrap();
+            let seen = fs::read_to_string(&seen).unwrap();
+            let seen: Vec<&str> = seen.lines().skip(2).collect();
+            assert_eq!(
+                seen,
+                ["--raw-field", "side=RIGHT", field, rest, "--jq", ".id"]
+            );
+            let sent = if length > most { text } else { String::new() };
+            assert!(fs::read_to_string(&got).unwrap() == sent, "{length}");
+        }
     }
 
     #[test]

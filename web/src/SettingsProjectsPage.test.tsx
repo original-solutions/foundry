@@ -422,6 +422,60 @@ describe("the phone pages", () => {
     expect(within(screen.getByRole("button", { name: "Edit demo" })).getByText("High").className).toContain("text-(--set-accent-text)");
   });
 
+  describe("a project's council review", () => {
+    const own = { ...overriding, p2: { ...working, follows: following, council_gate: "advises" as const } };
+    const foundry = { ...at, path: "/settings/projects#project:p2" };
+    const config = (review: object) => fakeDaemon({ "GET /api/projects/p2/factory-config": () => json(200, { text: "", head: "", branch: "main", errors: [], ...review }) });
+    const council = () => screen.getByText("Council review").closest<HTMLElement>(".relative")!;
+    const resetAll = () => screen.getByRole<HTMLButtonElement>("button", { name: "Reset all to defaults" });
+
+    it("starts an override at the default, and goes back to it", async () => {
+      config({});
+      await show({ ...foundry });
+      const start = await within(council()).findByRole<HTMLButtonElement>("button", { name: "Override Council review" });
+      await waitFor(() => expect(start.disabled).toBe(false));
+      expect(within(council()).getByText("Off · Inherited from All projects")).toBeDefined();
+      fireEvent.click(start);
+      expect(screen.getByLabelText<HTMLSelectElement>("Council review for foundry").value).toBe("off");
+      expect(screen.getByText("1 override · 5 inherited settings")).toBeDefined();
+      fireEvent.click(within(council()).getByRole("button", { name: "Use default for Council review" }));
+      expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+    });
+
+    it("is cleared with the other overrides", async () => {
+      config({});
+      await show({ ...foundry, factory: own });
+      await waitFor(() => expect(resetAll().disabled).toBe(false));
+      fireEvent.click(resetAll());
+      expect(within(council()).getByText("Off · Inherited from All projects")).toBeDefined();
+    });
+
+    it("reads the config file's value when the file sets it", async () => {
+      config({ review: "council", review_set: true });
+      await show({ ...foundry, factory: own });
+      expect(await within(council()).findByText("Decides")).toBeDefined();
+      expect(within(council()).getByText("Set in .dw/config.yml")).toBeDefined();
+      expect(within(council()).queryByRole("button")).toBeNull();
+      expect(screen.getByText("0 overrides · 5 inherited settings")).toBeDefined();
+      expect(resetAll().disabled).toBe(true);
+    });
+
+    it("offers another read when the config file cannot be read", async () => {
+      fakeDaemon({ "GET /api/projects/p2/factory-config": () => json(502, { error: "GitHub is away" }) });
+      await show({ ...foundry });
+      expect(await within(council()).findByRole("button", { name: "Try again" })).toBeDefined();
+      expect(within(council()).getByRole<HTMLButtonElement>("button", { name: "Override Council review" }).disabled).toBe(true);
+    });
+
+    it("lists a project that overrides only this under Project overrides, with its value", async () => {
+      await show({ factory: { ...own, p1: { ...working, follows: following } }, fleet: seeded });
+      const heading = screen.getByRole("heading", { name: "Project overrides" });
+      const row = within(heading.nextElementSibling as HTMLElement).getByRole("button", { name: "Edit foundry" });
+      expect(within(row).getByText("Council review: Advises").className).toContain("text-(--set-accent-text)");
+      expect(within(heading.nextElementSibling as HTMLElement).queryByRole("button", { name: "Edit demo" })).toBeNull();
+    });
+  });
+
   it("counts an unsaved override with the groups it moves between", async () => {
     await show(at);
     fireEvent.click(screen.getByRole("button", { name: "Use default for Priority" }));

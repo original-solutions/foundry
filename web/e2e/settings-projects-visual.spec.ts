@@ -42,7 +42,7 @@ for (const theme of themes) {
         return pane;
       },
       reference: { remove: [...UNBUILT, "Factory config & Vims  →", "Run settings  →"], blank: [SCHEMA], uncolour: [MISCOLOURED] },
-      app: (pane) => ({ remove: [...lettered(page), pane.getByTestId("login-notes"), pane.getByRole("row", { name: /Build workflow/ }), pane.getByTestId("project-sections")], blank: [schema(page)], uncolour: [chip(page, "foundry")] }),
+      app: (pane) => ({ remove: [...lettered(page), pane.getByTestId("login-notes"), pane.getByRole("row", { name: /Council review/ }), pane.getByRole("row", { name: /Build workflow/ }), pane.getByTestId("project-sections")], blank: [schema(page)], uncolour: [chip(page, "foundry")] }),
     });
   });
 }

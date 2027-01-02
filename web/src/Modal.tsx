@@ -19,6 +19,7 @@ export const rowButton = `${rowShape} text-(--set-text) ${outlined} enabled:hove
 export const dangerRowButton = `${rowShape} text-(--set-err) outline -outline-offset-[0.5px] outline-(--set-err) enabled:hover:bg-(--set-err)/10`;
 const largeLinkShape = "flex h-[46px] items-center justify-center rounded-lg border px-4 text-[14px] leading-[normal] font-semibold whitespace-nowrap disabled:opacity-50 md:h-10";
 export const largeLinkButton = `${largeLinkShape} border-(--set-border) bg-(--set-card) text-(--set-text) not-disabled:hover:bg-(--set-raised)`;
+export const largeDangerLinkButton = `${largeLinkShape} border-(--set-err)/40 bg-(--set-card) text-(--set-err) not-disabled:hover:bg-(--set-err)/5`;
 export const largeFilledLinkButton = `${largeLinkShape} border-(--set-accent) bg-(--set-accent) text-(--set-on-accent) not-disabled:hover:brightness-110`;
 export const pressed = "aria-pressed:border-sky-400/50 aria-pressed:bg-sky-400/10 aria-pressed:text-sky-200";
 export const viewLook = { on: "bg-neutral-700 text-neutral-50", off: "text-neutral-400 hover:text-neutral-200" };

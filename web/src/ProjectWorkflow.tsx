@@ -273,7 +273,7 @@ function Workflow({ project, state }: { project: Project; state: PageProps["stat
   const own = state.settings.project_factory?.[project.id];
   const config: Place = { category: "projects", hash: projectSpot(project.id, "factory-config"), name: "Factory config", text: "Factory config" };
   const seat = councilSeats(state.settings.council)[0]!;
-  const council: Place = { category: "council", hash: `${seat.id}_agent`, name: "Open Council", text: "Open" };
+  const council: Place = { category: "council-gate", hash: `${seat.id}_agent`, name: "Open Council", text: "Open" };
   const gate = read.data?.gate;
   const reviewers = read.data?.review && reviewersOf[read.data.review];
   const recover = recovery({ ...(state.settings.director ?? directorDefaults), ...own?.director_responses });

@@ -23,12 +23,13 @@ The list on the left is grouped by what you come to do:
 
 - **Operations**: **Factory**, **Projects**, **Schedules** and **Machines**.
 - **Intelligence**: **AI accounts**, **Skills**, **Director** and **Council**.
+- **Review Gates**: **Council Review Gate**.
 - **Integrations**: **Credentials** and **Vims**.
 - **Personal**: **This browser** and **Labs**.
 
 Each group has its own icon and colour, and the category you have open is marked in its group's colour.
 
-A change under the first three applies to every machine. A change on **This browser** stays in this browser. **When nobody is watching**, a page you open from there, applies to every machine and browser.
+A change under any group but **Personal** applies to every machine. A change on **This browser** stays in this browser. **When nobody is watching**, a page you open from there, applies to every machine and browser.
 
 Under each category, a line shows its current values, so you can check a setting without opening its page:
 
@@ -39,7 +40,8 @@ Under each category, a line shows its current values, so you can check a setting
 - **AI accounts**: the providers in use, such as `Claude · Codex`, or `None`.
 - **Skills**: `12 skills`, or `None`.
 - **Director**: `running`, or `off` while it is paused.
-- **Council**: how many voting members it has, such as `2 voting members`. With none, it reads each review seat's own model in list order, such as `opus · Factory's · sonnet`, or `Factory's model` when no seat has one.
+- **Council**: how many voting members it has, such as `2 voting members`, or `Setup required` with none.
+- **Council Review Gate**: `Off · requires Council` while the council has no voting members, `Off · optional` once it has, and `Shadow · 3 seats · 3 lenses` while the gate advises.
 - **Credentials**: always `Services and tokens`.
 - **Vims**: its limit, such as `8 vCPU`, adding `· relay` while the relay is on.
 - **This browser**: `notifications · dark · keys`, naming the theme you chose, or `notifications off · dark · keys` with all three notifications off.
@@ -67,11 +69,11 @@ A field you have not touched follows the fleet's settings as they change. If som
 
 If you try to leave the page, or close the tab, with changes not saved, Foundry asks first: `You have unsaved changes. Leave and lose them?`
 
-Each field on **Director** and each review seat's field on **Council** ends its help with its default, such as `Default: Factory's model, sonnet`. Under a field whose value differs from its default, **Use default** puts the default back, through the bar. The **Lens** and **Agent** of a council seat, and the model and effort of a seat on Codex or Grok, have neither.
+Each field on **Director** ends its help with its default, such as `Default: Factory's model, sonnet`. Under a field whose value differs from its default, **Use default** puts the default back, through the bar.
 
-While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Council**, **Projects**, **Schedules**, the lessons under **Skills**, **AI accounts**, **Vims**, the limits for **All machines** and a machine's **Take new work** switch under **Machines**, and **When nobody is watching**.
+While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Council**, **Council Review Gate**, **Projects**, **Schedules**, the lessons under **Skills**, **AI accounts**, **Vims**, the limits for **All machines** and a machine's **Take new work** switch under **Machines**, and **When nobody is watching**.
 
-This browser's settings save the moment you change them. So does a move in the coordinator order under **Machines**, the Director's **Run the Director** switch, a machine's **Take new work** switch, the council's voting members (on a phone, when you press **Add member**, **Save member** or **Remove member** in the member's dialog) and everything on **AI accounts**. A machine's name and limits, the factory's settings, the Director's kinds and its three limits, the council's review seats, each project's factory settings, Vims's settings and what **When nobody is watching** sends all go through the bar.
+This browser's settings save the moment you change them. So does a move in the coordinator order under **Machines**, the Director's **Run the Director** switch, a machine's **Take new work** switch, the council's voting members (on a phone, when you press **Add member**, **Save member** or **Remove member** in the member's dialog), the switch and the lenses on **Council Review Gate**, and everything on **AI accounts**. A machine's name and limits, the factory's settings, the Director's kinds and its three limits, each project's factory settings, Vims's settings and what **When nobody is watching** sends all go through the bar. The review seats on **Council Review Gate** wait in a panel of their own on that page, with its own **Save** and **Discard**.
 
 ## Factory
 
@@ -113,7 +115,7 @@ Under **Limits**, **Answers per issue** is a number from 1 to 5, with **−** an
 
 ## Council
 
-The page has two lists. The **voting members** are who votes when a question is put to the council. The **Review seats** under them review pull requests. Changing one list does not change the other.
+The **voting members** are who votes when a question is put to the council. The seats that review pull requests are another list, on [Council Review Gate](#council-review-gate). Changing one list does not change the other.
 
 Foundry cannot put a question to the members yet. You can choose them now, and the page reads `Members saved. Foundry cannot ask them yet.` once nothing else is missing.
 
@@ -133,28 +135,52 @@ The council can answer once it has at least two members on different models, and
 
 **Example vote** shows what an answer will look like. It is not a real question. After you add or change a member, `Claude is saved.` stands in its place until you remove a member or open the page again.
 
-Under the example vote, a line says whether **Council Review Gate** is off, advises or decides, and names each project whose own setting differs, such as `On shop it advises.` You cannot change it on this page.
+Under the example vote, a line says whether **Council Review Gate** is off, advises or decides, and names each project whose own setting differs, such as `On shop it advises.` **Shadow review settings** beside it opens [Council Review Gate](#council-review-gate), where you change it.
 
-### Review seats
+## Council Review Gate
 
-Read-only sessions review each pull request on their own, one per seat, and must all agree. There are three seats, one per lens, until you change the list. The page shows the seats in order, each with its own section. **Lens** sets what a seat looks for:
+The council can review each pull request beside Review Gate. This page turns that on or off for every project, and sets the seats and lenses it reviews with. Review Gate still decides whether a pull request passes: the council's findings are advisory.
+
+### Turn the gate on
+
+The gate starts off. Its switch moves it between off and advising, and saves at once.
+
+It can be turned on only while the council can answer and one of your machines can run every seat. Until then the page says what is missing. With no voting members it reads **Set up Council first**, and **Set up Council** opens [Council](#council). You can always turn the gate off.
+
+A gate that is on stays on when something it needs goes missing. The page then says so, with the account or agent that is missing:
+
+- `Council cannot answer questions. This gate stays on until you turn it off.`
+- `No machine can run these seats, so no review can start.`
+
+The switch sets the default. It reaches each project that reviews its pull requests with `review_gate: true`. Where a project's own value differs from the default, the page names the project, such as `On shop it is off.`, and **Projects** beside it opens **Settings → Projects**, where you open that project. To give one project its own value, use **Council review** in [Projects](#override-a-default-for-one-project).
+
+### Lenses
+
+A lens is what a seat looks for: a name, and the question put to the reviewer. Three are built in:
 
 - **Correctness**: does the change work, and is it tested?
 - **Shipping risk**: what breaks if it is wrong, and how hard is it to undo?
 - **Intent**: does the change do what the issue asked, and nothing else?
 
-**Add seat** adds a seat on correctness, with Factory's model and effort. Set its **Lens** to what you want: several seats can share one, and those read `Correctness 1`, `Correctness 2` in list order. **Remove seat** takes a seat out. The last seat cannot be removed. Adding, removing and changing a seat all go through the bar, and **Discard** brings a removed seat back. A review that is already running keeps the seats it started with. A review that waits to start takes the seats Settings names when it starts again.
+You can open a built-in lens to read its question, but you cannot edit or remove it. **Add lens** adds one of your own, with a name no other lens has: `A lens with this name exists.` A lens with no seat is not used, and the page says so, such as `Security is ready. Assign a seat to include it in pull request reviews.` Open a lens you added to edit its question, or to remove it once no seat uses it. A lens saves at once. The list of lenses is hidden while the seats have changes you have not saved.
 
-Each seat you add costs its own model calls on every review, and is one more chance to hold a change up, because a single seat that says no, or that gives no answer, stops the pass. There is no upper limit.
+### Review seats
 
-Keep a seat on every lens if the factory [merges on its own](factory.md#let-the-factory-merge). Without one the page reads, for example, `No seat checks intent. The factory will not merge on its own.` A review can still pass, but its pull request waits for you.
+Read-only sessions review each pull request on their own, one per seat. There are three seats, one per lens, until you change the list. You can change the seats whether the gate is on or off.
 
-Each seat has a **Model**, picked as on **Factory**, and an **Effort**. A seat with no model or effort of its own uses the **Model** and **Effort** on [Factory](#factory): its picker reads `Factory's (sonnet)`, or `Factory's` while the factory's settings load, and its help ends with `Default: Factory's model, sonnet`. Choose `Factory's (medium)` in **Effort**, or press **Use default** under a value a seat holds, to give that value back to Factory's. Changes go through the bar, where a value given back reads `Factory's`.
+Each row is one seat, with its lens, its agent and account, its model and its effort. Several seats can share one lens, and those are numbered in list order. **Add seat** adds a seat, and the trash can at the end of a row removes it. The last seat cannot be removed. On a phone, tap a seat to change it or remove it.
 
-**Agent** sets what a seat runs on: **Claude**, **Codex** or **Grok**. The seat keeps its Claude model and effort for when you set it back.
+What you change waits in a panel on the page, which lists each change and holds **Discard** and **Save**. A review that is already running keeps the seats it started with. A review that waits to start takes the seats Settings names when it starts again.
 
-- A seat on **Codex** has a **Codex model** and a **Codex effort** in place of **Model** and **Effort**, and needs both: a save without one is refused with `Choose a Codex model and an effort for this seat.` It runs on your first Codex account under [AI accounts](#ai-accounts), whether that is a ChatGPT plan, an OpenAI API key or an endpoint.
-- A seat on **Grok** has a **Grok model** and a **Grok effort** in the same way: a save without one is refused with `Choose a Grok model and an effort for this seat.` It runs on a Grok plan. One machine runs every seat of a review, and for a Grok seat that machine needs `grok` 1.0.116 or later, a **Ready** [Grok account](#grok) and, on Linux, `bwrap`. When no machine in the fleet has them, the review could not run: it is tried again after longer and longer waits, and then the run is [stuck with `gate-could-not-run`](factory.md#how-the-council-reviews). When only a machine outside a project's **Allowed machines** has them, the run [waits until an allowed one can take it](#projects). When the machine already chosen for a review loses one of them before its seats start, the review could not run and is tried again in the same way.
+Each seat you add costs its own model calls on every review. There is no upper limit.
+
+Keep a seat on each built-in lens if the factory [merges on its own](factory.md#let-the-factory-merge) where the council decides. Without one, its pull request waits for you. For a project the council decides for, whose merge queue is on `auto`, the page names a built-in lens with no seat: `No seat checks intent. shop can merge without it.`
+
+**Agent & account** sets what a seat runs on. A seat on **Claude**, **Codex** or **Grok** with no account named uses whichever account Foundry finds on the machine. A seat on a named account runs only where that account is signed in. Changing a seat's agent clears its account, its model and its effort. Foundry keeps the model and effort a saved seat last had on Claude, and fills them in again when you move the seat back to Claude.
+
+- A seat on **Claude** with no model or effort of its own uses the **Model** and **Effort** on [Factory](#factory).
+- A seat on **Codex** needs a model and an effort: a save without one is refused with `Choose a Codex model and an effort for this seat.` With no account named, it runs on your first Codex account under [AI accounts](#ai-accounts). A named account or the first one can be a ChatGPT plan, an OpenAI API key or an endpoint.
+- A seat on **Grok** needs both too: `Choose a Grok model and an effort for this seat.` It runs on a Grok plan. One machine runs every seat of a review, and for a Grok seat that machine needs `grok` 1.0.116 or later, a **Ready** [Grok account](#grok) and, on Linux, `bwrap`. When no machine in the fleet has them, the review could not run: it is tried again after longer and longer waits, and then the run is [stuck with `gate-could-not-run`](factory.md#how-the-council-reviews). When only a machine outside a project's **Allowed machines** has them, the run [waits until an allowed one can take it](#projects). When the machine already chosen for a review loses one of them before its seats start, the review could not run and is tried again in the same way.
 
 Update every machine in the fleet before you set a seat to Codex or Grok. Until then Foundry refuses the save and names the machine that is in the way, such as `studio runs an older Foundry, which cannot run Codex. Update it, or remove it from the fleet, then try again.` You can always set a seat back to Claude.
 
@@ -162,20 +188,21 @@ A ChatGPT plan needs one thing more. It pays for a seat only on a machine whose 
 
 The same goes for a list that is not one seat per lens: Foundry refuses the save while a machine is too old for it, such as `studio runs an older Foundry, which cannot run a council that is not one seat per lens. Update it, or remove it from the fleet, then try again.` You can always go back to one seat per lens.
 
-The page reads `One vendor: these seats can share blind spots.` when two or more seats are all on one agent.
+The page says when every seat is on one provider, such as `All seats use Claude`, because seats on another may catch what these miss.
 
 ## Projects
 
-**Settings → Projects** is where you manage projects. A project is a repo and a name, shared by every machine. Five settings are set once for every project, and any project can override any of them:
+**Settings → Projects** is where you manage projects. A project is a repo and a name, shared by every machine. Six settings are set once for every project, and any project can override any of them:
 
 - **GitHub login**. The account the project's claims and pull requests act as. The list offers the logins your machines hold a token for. Where the coordinator holds the GitHub App of the repo's owner and the App is installed on the repo, the factory's own GitHub calls go through the App instead. A line in the project's row says which App or login the factory acts as. It shows while **Factory** is on, or **Overflow to Vims** is on for a project whose **Factory** was never turned on, and the project's newest status holds the lease and has a credential; otherwise there is no line. When it acts as a login and the coordinator holds that App but the App is not on the repo, the line also has the link **Install GitHub App ↗**, which opens GitHub's page for installing it. There is no link when the coordinator holds no App for the repo's owner, or while Foundry could not check the App, unless GitHub had already said that the App is not on the repo, as [Which GitHub credential a project uses](factory.md#which-github-credential-a-project-uses) describes. To name stand-ins, for when the coordinator holds no token for the first login, type them in the [Projects dialog](factory.md#turn-a-projects-factory-on).
 - **Factory**. **Enabled** or **Disabled**. Enabled, the factory builds the project's labelled issues. Disabling it stops the project from claiming new issues, and runs already going carry on. There is no separate pause.
 - **Priority**. **High**, **Normal** or **Low**: the project's share of the fleet beside the others'. A free machine goes to the project furthest below its share, so High takes about twice Normal's share, and Low about half. A machine on an older Foundry that saves the project's setting can put its priority back to Normal, so check it once every machine is updated.
 - **Model** and **Effort**. What a new run of the project starts with. The defaults are the ones on [Factory](#factory). Council seats and builds on Codex keep the models set for them, and the Director always uses `fable`.
+- **Council review**. **Off** or **Advises**: whether the council reviews the project's pull requests beside Review Gate. Its default is the switch on [Council Review Gate](#council-review-gate), not a field on this page.
 
 ### Set the defaults
 
-The list opens with **Default GitHub login** above it and an **All projects** row that holds the other four. A change there reaches every project that uses the default, and the bar says how many, such as `All projects priority (3 projects follow) Normal → Low`. A project whose own GitHub login, Factory or Priority equals the new default uses the default from then on. A project's own Model or Effort stays its own until you press **Use default**.
+The list opens with **Default GitHub login** above it and an **All projects** row that holds **Factory**, **Priority**, **Model** and **Effort**. A change there reaches every project that uses the default, and the bar says how many, such as `All projects priority (3 projects follow) Normal → Low`. A project whose own GitHub login, Factory or Priority equals the new default uses the default from then on. A project's own Model or Effort stays its own until you press **Use default**.
 
 Each project below has one row, with what its factory is doing under its name, such as `1 building, first attempt` or `stopped · .dw/config.yml is missing`. When the factory is on and that file is missing, or has no `factory` key, press **Add config** on the row, or **Create the config** on a narrow screen: Foundry checks the repo and opens New task with the task that writes the file. A ring under a setting means it uses the default, and a chip such as `Low` is the project's own value. On a phone the projects with a value of their own come first, under **Project overrides**, and the rest are under **Using defaults**. If a project that uses a default cannot take a new one, such as **Enabled** for a repo that is not on GitHub, Foundry refuses the change for every project and names that one. Override the setting on that project too. The override and the new default can go in one save.
 
@@ -187,7 +214,16 @@ Click a project to open it. The address names the project, so you can link to it
 
 - **Override** gives the project its own value, starting from the default. It keeps that value when the default changes, even while the two are equal.
 - **Use default** goes back to the default, and follows it from then on.
-- **Reset all to defaults** does the same for all five.
+- **Reset all to defaults** does the same for all six. A **Council review** value the repo's file sets is not counted and is not reset.
+
+A project whose `.dw/config.yml` has a `review` key takes its reviewer from that file. Its **Council review** row shows the file's value with `Set in .dw/config.yml`, and has no button.
+
+Foundry reads that file before it lets you change **Council review**, and the row says `Checking .dw/config.yml…` while it does. When it cannot tell what the file says, the row cannot be changed, gives the reason and offers **Try again**:
+
+- `Foundry could not read .dw/config.yml, which may set this.` The daemon's reason follows. A GitHub project, for example, needs a factory login that can read the repo.
+- `.dw/config.yml does not load, so Foundry cannot tell whether it sets this.` Fix the file in the repo first.
+
+**Reset all to defaults** waits for the file too when the project has its own **Council review** value.
 
 The links under the table open **GitHub logins**, **Factory settings** and the project's **Workflow** page.
 
@@ -489,7 +525,7 @@ A removal cannot be undone, and for now a removed machine cannot rejoin.
 
 ## AI accounts
 
-Which model new sessions start with, and which accounts they run on. A council seat runs on the agent you pick for it under [Council](#council).
+Which model new sessions start with, and which accounts they run on. A council seat runs on the agent you pick for it under [Council Review Gate](#council-review-gate).
 
 Under **Session defaults**, **Provider**, **Model** and **Effort** set what a session you start from **New session** starts with. **Provider** offers only **Claude**; you pick [Codex](sessions.md#start-codex), [Antigravity](sessions.md#start-antigravity) or [Grok](sessions.md#start-grok) for one session at a time, when you start it. Pick the model from the list, or type another under **Custom model…**, and the effort from `low`, `medium`, `high`, `xhigh` and `max`. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. With none set, it starts on `opus` at `high`, and an effort saved before that is not one of the five also starts at `high`. A pick is saved the moment you make it. You can change the model and effort in **New session** for that one session. A new task in the Composer takes its model and effort from here, unless you pick others, and so does a schedule you save from it. A schedule then keeps the model and effort it was saved with. The factory does not use them: its sessions start with what [Factory](#factory) sets.
 
@@ -590,7 +626,7 @@ A Grok account never shows **At limit**. Grok reports a busy server and a used-u
 
 **A `config.toml` can change what pays.** The account's folder is `<home>/accounts/<id>` on its machine, where `<home>` is `FOUNDRY_HOME`, or `~/.local/share/foundry`, and its `config.toml` is Grok's and yours: Foundry writes none. If you put an API key or another sign-in command in it, that pays for the sessions, not the plan you signed in with, and Foundry does not notice.
 
-**What does not run on Grok.** Foundry takes no API key and no endpoint for Grok, and a Grok session never uses the machine's gateway. Factory builds and scheduled tasks do not run on it. A council seat can: pick Grok for it under [Council](#council). It starts with nobody at the terminal, and xAI's terms do not say whether a plan may be used that way.
+**What does not run on Grok.** Foundry takes no API key and no endpoint for Grok, and a Grok session never uses the machine's gateway. Factory builds and scheduled tasks do not run on it. A council seat can: pick Grok for it under [Council Review Gate](#council-review-gate). It starts with nobody at the terminal, and xAI's terms do not say whether a plan may be used that way.
 
 A machine with an older Foundry shows `<machine> runs an older Foundry, which cannot run Grok. Update it first.` in place of the buttons on its rows.
 
@@ -598,7 +634,9 @@ A machine with an older Foundry shows `<machine> runs an older Foundry, which ca
 
 ## Credentials
 
-**Settings → Credentials** shows each GitHub login the fleet uses and which machines hold its token, and stores one token on many machines at once. Use it for a login every machine needs, such as one the coordinator posts under, since any machine can become the coordinator.
+**Settings → Credentials** shows each GitHub login the fleet uses and which machines hold its token, and stores one token on many machines at once. Use it for a login every machine needs, such as one the coordinator posts under, since any machine can become the coordinator. It also holds tokens for GitLab, Bitbucket and other git servers: see [Tokens for other services](#tokens-for-other-services).
+
+The menu above the accounts chooses the service: **GitHub**, **GitLab**, **Bitbucket** or **Other services**, each with its number of accounts. The page opens on **GitHub**, and what follows is about GitHub.
 
 On a phone the accounts come first and the chosen account's machines under them, with shorter labels: **Project logins** is **Project login settings →**, and **Add on 3 machines** is **Add token on 3 machines**. The default account reads **Default**, and the line that says an account is available for project overrides is not shown. The token form takes the whole page there, and **‹ Credentials** above it goes back to the accounts.
 
@@ -635,6 +673,26 @@ Each machine stores its own copy, one after another in the order shown. One mach
 A spelling that was held back was never sent, so its row keeps the status of the save that failed, `Save failed` if it was refused or `Not confirmed` if no answer came, through every report until the machine shows that spelling or you send the token again.
 
 Leaving or reloading the page stops the machines not yet reached. A machine that joins the fleet later needs the token entered again.
+
+### Tokens for other services
+
+A token stored under **GitLab**, **Bitbucket** or **Other services** is for cloning and fetching projects on that host. A machine that holds one uses it for a project there only when the project's repo address starts with `https://`, has no port and no password in it, and its factory is off. Every other project on that host does not use this token. [Projects](getting-started.md#projects) says which token is used when there are several. Nothing else uses it: the factory, issues and pull requests work with GitHub only.
+
+| Service | What to type | The token |
+|---------|--------------|-----------|
+| **GitLab** | **GitLab login**, for gitlab.com | **Personal access token** |
+| **Bitbucket** | **Bitbucket account**, for bitbucket.org | **API token** |
+| **Other services** | **Service hostname**, such as `git.example.com` | **Access token** |
+
+Adding an account, giving its token to more machines, **Retry** and the status list work as they do for GitHub, with these differences:
+
+- Under **Other services** the button reads **Add service**.
+- What you type is stored in lowercase, so each account has one spelling.
+- A GitLab login or a Bitbucket account is letters, digits, `-`, `_` and `.`, at most 255 characters. A hostname has no `https://`, port or path, and cannot be `github.com`, `gitlab.com` or `bitbucket.org`. A name that cannot be used says so under the field, and nothing can be sent.
+- There is no project default among these accounts.
+- A machine whose Foundry is too old to hold these tokens reads `Update needed` and has a lock, even when it can take a GitHub token.
+
+To remove a token, click **Remove token** in the machine's row, then **Remove**. The row reads `Removing…`, then `No token`. If it reads `Remove failed`, the reason is under it. If it reads `Not confirmed`, the machine did not answer, so the token may already be gone: the row corrects itself when the machine next reports without it. In both cases the token still counts as held, and you can click **Remove token** to try again. An account that no machine holds any more leaves the list. Its machines stay on the page, reading `No token`, until you choose something else. A GitHub token cannot be removed from this page.
 
 ## Vims
 

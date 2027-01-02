@@ -94,3 +94,50 @@ test.describe("on a phone", () => {
     }
   });
 });
+
+test("store a token for another service on this machine, see it stored from the machine's own report, and remove it", async ({ page }) => {
+  const host = `e2e-${Date.now()}.example.org`;
+  const token = `e2e-not-a-real-token-${Date.now()}`;
+  const bodies: Promise<string>[] = [];
+  const frames: string[] = [];
+  page.on("response", (response) => bodies.push(response.text().catch(() => "")));
+  page.on("websocket", (socket) => socket.on("framereceived", ({ payload }) => frames.push(payload.toString())));
+  await openPage(page);
+
+  await page.getByRole("heading", { name: "GitHub", exact: true }).getByRole("button").click();
+  await page.getByRole("menuitemradio", { name: /^Other services/ }).click();
+  await expect(page.getByText("Store a token for a service by hostname.")).toBeVisible();
+  await page.getByRole("button", { name: "Add service" }).click();
+  await page.getByRole("textbox", { name: "Service hostname" }).fill(host.toUpperCase());
+  await page.getByLabel("Access token").fill(token);
+  await page.getByRole("button", { name: "Add token on 1 machine" }).click();
+
+  const machine = access(page).getByRole("listitem");
+  const service = page.getByRole("list", { name: "Other services" }).getByRole("button", { name: new RegExp(`^${host}`) });
+  await expect(machine).toContainText("Token saved");
+  await expect(service).toContainText("1 of 1");
+
+  await page.reload();
+  await page.getByRole("heading", { name: "GitHub", exact: true }).getByRole("button").click();
+  await page.getByRole("menuitemradio", { name: /^Other services/ }).click();
+  await service.click();
+  await expect(machine).toContainText("Token stored");
+  await expect(page.getByText("1 of 1 machines confirmed")).toBeVisible();
+
+  await machine.getByRole("button", { name: /^Remove token from / }).click();
+  await expect(machine).toContainText(/Remove this token from .+\?/);
+  await machine.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(machine).toContainText("No token");
+  await expect(machine.getByRole("button", { name: /^Remove token from / })).toHaveCount(0);
+  await expect(service).toHaveCount(0);
+
+  await page.reload();
+  await page.getByRole("heading", { name: "GitHub", exact: true }).getByRole("button").click();
+  await page.getByRole("menuitemradio", { name: /^Other services/ }).click();
+  await expect(service).toHaveCount(0);
+
+  const read = [...(await Promise.all(bodies)), ...frames];
+  expect(frames.some((frame) => frame.includes(`service:${host}`))).toBe(true);
+  expect(read.filter((body) => body.includes(token))).toEqual([]);
+  expect(await page.content()).not.toContain(token);
+});
