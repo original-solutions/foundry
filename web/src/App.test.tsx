@@ -1802,21 +1802,22 @@ describe("App", () => {
     });
 
     describe("council", () => {
-      it("opens the Council page at /settings/council from its nav entry, directly after Director, which reads each seat's model", async () => {
+      it("opens the Council page at /settings/council from its nav entry, directly after Director, which counts its members, with the gate's entry next", async () => {
         daemonActions(factoryIs(fleetFactory));
-        const r = await open("/settings", { ...live, settings: settings({ council: { correctness: { model: "opus" }, intent: { model: "sonnet" } } }) });
+        const r = await open("/settings", { ...live, settings: settings({ council: { members: [{}, { model: "sonnet" }] } }) });
         const nav = await screen.findByRole("navigation", { name: "Settings" });
         const links = within(nav).getAllByRole("link").map((l) => l.textContent ?? "");
         expect(links.findIndex((t) => t.startsWith("Council"))).toBe(links.findIndex((t) => t.startsWith("Director")) + 1);
-        const council = within(nav).getByRole("link", { name: /^Council/ });
-        expect(council.textContent).toContain("opus · Factory's · sonnet");
+        const council = within(nav).getByRole("link", { name: /^Council(?! Review)/ });
+        expect(council.textContent).toContain("2 voting members");
+        expect(links[links.findIndex((t) => t.startsWith("Council")) + 1]).toMatch(/^Council Review GateOff · optional/);
         fireEvent.click(council);
         await waitFor(() => expect(pathname(r)).toBe("/settings/council"));
         expect(await screen.findByRole("heading", { name: "Council" })).toBeDefined();
-        expect(screen.getByRole("region", { name: "Shipping risk" })).toBeDefined();
+        expect(screen.queryByRole("region", { name: "Review seats" })).toBeNull();
       });
 
-      it("finds a seat's model from the jump palette with the value the fleet holds, and opens the Council page at its row", async () => {
+      it("finds a seat's model from the jump palette with the value the fleet holds, and opens the Council Review Gate page at its row", async () => {
         daemonActions(factoryIs(fleetFactory));
         const router = await open("/", { ...live, settings: settings({ council: { intent: { model: "haiku" } } }) });
         fireEvent.keyDown(window, { key: "k", metaKey: true });
@@ -1825,11 +1826,11 @@ describe("App", () => {
         fireEvent.change(input, { target: { value: "intent model" } });
         const found = within(within(palette).getByRole("listbox")).getAllByRole("option")[0];
         expect(found.textContent).toContain("Intent model");
-        expect(found.textContent).toContain("Council");
+        expect(found.textContent).toContain("Council Review Gate");
         expect(found.textContent).toContain("haiku");
         fireEvent.keyDown(input, { key: "Enter" });
         await waitFor(() => expect(router.state.location.hash).toBe("intent_model"));
-        expect(router.state.location.pathname).toBe("/settings/council");
+        expect(router.state.location.pathname).toBe("/settings/council-gate");
       });
     });
   });

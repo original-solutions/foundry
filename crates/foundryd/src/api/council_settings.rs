@@ -5,7 +5,8 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use foundry_proto::factory::{ANTIGRAVITY_SEATS_OPEN, AgentModel, IdentityKey, Provider};
+use foundry_proto::director_thread::{CouncilVote, DirectorAct, DirectorActionState};
+use foundry_proto::factory::{ANTIGRAVITY_SEATS_OPEN, AgentModel, IdentityKey, IssueKey, Provider};
 use foundry_proto::ids::MachineId;
 use foundry_proto::settings::{
     CouncilGate, CouncilLens, CouncilSeat, CouncilSettings, Edit, KeptCouncil, LensSeat, SeatAgent,
@@ -14,12 +15,14 @@ use foundry_proto::settings::{
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use super::director_thread::known;
 use super::factory::{
     COPY_WAIT, codex_sent, copy_since, known_efforts, one_word, one_word_rule, settings_after_save,
 };
 use super::{ApiError, Body, on_store, unprocessable, unprocessable_field};
 use crate::coordinator::Coordinator;
-use crate::factory::council::ready::{cannot_advise, members_lack};
+use crate::factory::council::ready::{cannot_advise, members_lack, seats_lack};
+use crate::factory::director_thread::acts::{Results, project_of};
 use crate::factory::worker::StoreView;
 use crate::store::Store;
 
@@ -36,6 +39,7 @@ pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router
     Router::new()
         .route("/api/council/settings", post(save))
         .route("/api/council/members", get(members))
+        .route("/api/council/seats", get(seats))
         .with_state(Arc::new(Held { coordinator, store }))
 }
 
@@ -48,6 +52,76 @@ pub(crate) struct CouncilSaved {
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(crate) struct CouncilMembers {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    missing: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    newest: Option<CouncilQuestion>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct CouncilQuestion {
+    question: String,
+    choices: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    project_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    issue: Option<IssueKey>,
+    votes: Vec<CouncilVote>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    decided: Option<u32>,
+    #[serde(flatten)]
+    state: DirectorActionState,
+}
+
+fn newest_question(results: &Results, settings: &SharedSettings) -> Option<CouncilQuestion> {
+    let asked = || {
+        results
+            .records()
+            .filter(|held| matches!(held.act, DirectorAct::Council { .. }))
+    };
+    let newest = asked()
+        .filter(|held| held.council.as_ref().is_some_and(|c| c.decided.is_some()))
+        .last()
+        .or_else(|| asked().last())?;
+    let DirectorAct::Council {
+        question,
+        choices,
+        issues,
+        runs,
+        ..
+    } = &newest.act
+    else {
+        return None;
+    };
+    let about = match (issues.first(), runs.first()) {
+        (Some(named), _) => Some((named.repo.as_str(), named.issue)),
+        (None, Some(run)) => Some((run.repo(), run.issue())),
+        (None, None) => None,
+    };
+    let project = about
+        .and_then(|(repo, _)| project_of(settings, repo))
+        .and_then(|id| settings.project(id));
+    let council = newest.council.clone().unwrap_or_default();
+    Some(CouncilQuestion {
+        question: question.clone(),
+        choices: choices.clone(),
+        project_name: project.map(|project| project.name.clone()),
+        issue: about.map(|(_, issue)| issue),
+        votes: council.votes,
+        decided: council.decided,
+        state: known(&newest.state),
+    })
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct CouncilReviewSeats {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     missing: Option<String>,
@@ -581,13 +655,28 @@ pub(super) async fn refuse_until_ready(
 
 async fn members(State(held): State<Arc<Held>>) -> Result<Json<CouncilMembers>, ApiError> {
     let me = held.coordinator.me();
+    let answer = on_store(&held.store, move |store| {
+        let settings = store.settings()?;
+        let view = StoreView::read_ready(store, me, &settings)?;
+        let results = Results::of(store.director_actions()?);
+        Ok(CouncilMembers {
+            missing: members_lack(&settings.council.members, &settings, &view),
+            newest: newest_question(&results, &settings),
+        })
+    })
+    .await?;
+    Ok(Json(answer))
+}
+
+async fn seats(State(held): State<Arc<Held>>) -> Result<Json<CouncilReviewSeats>, ApiError> {
+    let me = held.coordinator.me();
     let missing = on_store(&held.store, move |store| {
         let settings = store.settings()?;
         let view = StoreView::read_ready(store, me, &settings)?;
-        Ok(members_lack(&settings.council.members, &settings, &view))
+        Ok(seats_lack(&settings.council, &settings, &view))
     })
     .await?;
-    Ok(Json(CouncilMembers { missing }))
+    Ok(Json(CouncilReviewSeats { missing }))
 }
 
 async fn save(

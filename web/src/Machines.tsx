@@ -3,7 +3,7 @@ import { machineQuery, placementPreview, type FactoryStatus, type HostSession, t
 import { Link } from "@tanstack/react-router";
 import { DiskBar } from "./DiskBar";
 import { fetchStorage, measuredAgo, NOT_MEASURED, olderStorage, STORAGE_EVERY, storageKey } from "./diskStorage";
-import { rankedMachines, rows, type LiveMachine } from "./fleet";
+import { inCoordinatorOrder, rankedMachines, rows, type LiveMachine } from "./fleet";
 import { compilesWait, couldNot, plural, urgency, type Glyph } from "./labels";
 import { NextTaskHead, RoomLine } from "./MachineRoom";
 import { checkMachine, isPaused, limitsText, machineLink } from "./machineApi";
@@ -58,7 +58,7 @@ export function MachinesPage(props: Props) {
 export function Machines({ machines, history, here, connected, onCreate, factory, settings, hostWorkspaces, hostSessions, protocols }: Props) {
   const now = useNow(1000);
   const ranked = rankedMachines(machines);
-  const sorted = [...ranked, ...machines.filter((m) => m.rank === undefined)];
+  const sorted = inCoordinatorOrder(machines);
   const order = ranked.map((m) => m.id);
   const several = machines.some((m) => m.listed && m.id !== here);
   const facts = machines.map((m) => [m.id, m.status, m.sample?.sessions, m.limits]);

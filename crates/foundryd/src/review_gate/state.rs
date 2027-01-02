@@ -247,10 +247,10 @@ struct Extra {
     sites: Vec<Site>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     personas: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    changed: Vec<Site>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    joined: Vec<Told>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    changed: Option<Vec<Site>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    joined: Option<Vec<Told>>,
 }
 
 pub fn read(body: &str) -> Result<Past, Unread> {
@@ -334,7 +334,12 @@ fn unrecorded(round: u32, score: Option<u8>) -> Vec<RoundLine> {
 
 fn kept(row: Row, extra: Option<Extra>) -> Result<Kept, Unread> {
     let (sites, personas, changed, joined) = match extra {
-        Some(extra) => (extra.sites, extra.personas, extra.changed, extra.joined),
+        Some(extra) => (
+            extra.sites,
+            extra.personas,
+            extra.changed.unwrap_or_default(),
+            extra.joined.unwrap_or_default(),
+        ),
         None => (
             row.sites
                 .iter()
@@ -374,8 +379,30 @@ fn kept(row: Row, extra: Option<Extra>) -> Result<Kept, Unread> {
 }
 
 #[must_use]
-pub fn blocks(past: &Past) -> String {
-    let findings = past.findings.iter().map(row).collect();
+pub fn fixed(past: &Past) -> usize {
+    past.findings.iter().filter(|one| is_fixed(one)).count()
+}
+
+fn is_fixed(one: &Kept) -> bool {
+    one.earlier.state == State::Fixed
+}
+
+#[must_use]
+pub fn blocks_without(past: &Past, oldest_fixed: usize) -> String {
+    let mut rows: Vec<Row> = past.findings.iter().map(row).collect();
+    let mut extras: Vec<Extra> = past.findings.iter().map(extra).collect();
+    let all = past.findings.iter().zip(rows.iter_mut().zip(&mut extras));
+    for (_, (row, extra)) in all.filter(|(one, _)| is_fixed(one)).take(oldest_fixed) {
+        row.scenario.clear();
+        row.sites.clear();
+        extra.sites.clear();
+        if let Some(changed) = &mut extra.changed {
+            changed.clear();
+        }
+        if let Some(joined) = &mut extra.joined {
+            joined.clear();
+        }
+    }
     let score = past.score;
     let block = Block {
         round: past.round,
@@ -383,7 +410,7 @@ pub fn blocks(past: &Past) -> String {
         tool_version: TOOL_VERSION.to_owned(),
         score,
         status: score.map(|score| status(score).to_owned()),
-        findings,
+        findings: rows,
         reopened: Vec::new(),
         thread_epoch: past.epoch.clone(),
         last_comment: (past.last_comment > 0).then_some(past.last_comment),
@@ -393,17 +420,7 @@ pub fn blocks(past: &Past) -> String {
         round: past.round,
         head: past.head.clone(),
         rounds: past.rounds.clone(),
-        findings: past
-            .findings
-            .iter()
-            .map(|one| Extra {
-                id: one.earlier.id.clone(),
-                sites: one.earlier.finding.sites.clone(),
-                personas: one.earlier.finding.personas.clone(),
-                changed: one.earlier.changed.clone(),
-                joined: one.earlier.finding.joined.clone(),
-            })
-            .collect(),
+        findings: extras,
     };
     format!(
         "{MORE}{}{POSTED_STATE_END}\n{POSTED_STATE}{}{POSTED_STATE_END}\n",
@@ -419,6 +436,17 @@ pub fn status(score: u8) -> &'static str {
 
 fn encoded<T: Serialize>(value: &T) -> String {
     base64::encode(&serde_json::to_vec(value).expect("a review's state is plain JSON"))
+}
+
+fn extra(one: &Kept) -> Extra {
+    let finding = &one.earlier.finding;
+    Extra {
+        id: one.earlier.id.clone(),
+        sites: finding.sites.clone(),
+        personas: finding.personas.clone(),
+        changed: (!one.earlier.changed.is_empty()).then(|| one.earlier.changed.clone()),
+        joined: (!finding.joined.is_empty()).then(|| finding.joined.clone()),
+    }
 }
 
 fn row(one: &Kept) -> Row {

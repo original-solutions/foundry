@@ -7,15 +7,18 @@ import { ApiError } from "./api";
 import { Unconfirmed } from "./machineSecrets";
 import { useReturnFocus } from "./Modal";
 import { rove } from "./roving";
-import { addKey, cancelSignIn, codexOn, GROK_HELP, grokOn, installsClis, installsGrok, olderForGrok, planName, providerLabel, signInOutcome, startSignIn, type AgentFleet, type SignInOutcome, type SignInRequest, type SignInStarted } from "./accounts";
+import { addKey, ANTIGRAVITY_ACCOUNT_HELP, antigravityAccountsOn, cancelSignIn, codexOn, GROK_HELP, grokOn, installsClis, installsGrok, machineLoginTaken, olderForAntigravityAccounts, olderForGrok, planName, providerLabel, signInOutcome, startSignIn, type AgentFleet, type AntigravityAccountsOn, type SignInOutcome, type SignInRequest, type SignInStarted } from "./accounts";
 import type { MachineView } from "./fleet";
+import { ANTIGRAVITY_ACCOUNTS_OPEN } from "./generated/limits";
 import { newId } from "./projectApi";
 import { TerminalPane } from "./TerminalPane";
 
 export { outlined, shadow };
 
 export type AddProvider = "claude" | "codex";
-export type SignInProvider = AddProvider | "grok";
+export type SignInProvider = AddProvider | "grok" | "antigravity";
+
+const keyless = (provider: SignInProvider): provider is "grok" | "antigravity" => provider === "grok" || provider === "antigravity";
 export type AddMethod = "sign_in" | "api_key" | "endpoint";
 
 export interface AddAccountOpen {
@@ -68,6 +71,7 @@ const signInWords: Record<SignInProvider, string> = {
   claude: "Pick the machine to sign in on. A terminal opens there running claude auth login. Finish the sign-in in your browser, in Anthropic's own flow. Foundry never sees your token.",
   codex: "Pick the machine to sign in on. A terminal opens there running codex login --device-auth. It shows a link and a code. Open the link in any browser and enter the code, in OpenAI's own flow. Foundry never sees your token.",
   grok: GROK_HELP,
+  antigravity: ANTIGRAVITY_ACCOUNT_HELP,
 };
 
 const codeLook = "whitespace-nowrap rounded px-1 py-px font-mono";
@@ -84,7 +88,18 @@ export function Words({ surface = "bg-(--set-raised)", children }: { surface?: s
   );
 }
 
+const notOpen = "Antigravity accounts are not open in this Foundry yet.";
+const macPause = "On a Mac: Antigravity can pause for a few seconds after you sign in.";
+
+const antigravityCli: Record<AntigravityAccountsOn, CliOn> = {
+  older: { words: "older Foundry", usable: false },
+  missing: { words: "Antigravity not installed", usable: false },
+  closed: { words: "accounts not open", usable: false },
+  open: { words: "online", usable: true },
+};
+
 function cliOn(provider: SignInProvider, fleet: AgentFleet | undefined, here: string | undefined, machine: string): CliOn {
+  if (provider === "antigravity") return antigravityCli[antigravityAccountsOn(fleet, here, machine)];
   const on = provider === "codex" ? codexOn(fleet, here, machine) : provider === "grok" ? grokOn(fleet, here, machine) : undefined;
   if (on === "older") return { words: "older Foundry", usable: false };
   if (on !== "missing") return { words: "online", usable: true };
@@ -93,25 +108,26 @@ function cliOn(provider: SignInProvider, fleet: AgentFleet | undefined, here: st
   return installs(fleet, here, machine) ? { words: `online, installs ${name}`, usable: true } : { words: `${name} not installed`, usable: false };
 }
 
-type OnStarted = (machine: string, started: SignInStarted, title: string, returnsToMachine: boolean) => void;
+type OnStarted = (machine: string, started: SignInStarted, title: string, request: SignInRequest) => void;
 
 interface Starts {
   onStarted: OnStarted;
   onLate: OnStarted;
 }
 
-const cliCommand: Record<SignInProvider, string> = { claude: "claude auth login", codex: "codex login --device-auth", grok: "grok login" };
+const cliCommand: Record<SignInProvider, string> = { claude: "claude auth login", codex: "codex login --device-auth", grok: "grok login", antigravity: "agy" };
 
-const noteGap: Record<SignInProvider, string> = { claude: "md:mt-[34px]", codex: "md:mt-[45px]", grok: "md:mt-[55px]" };
+const noteGap: Record<SignInProvider, string> = { claude: "md:mt-[34px]", codex: "md:mt-[45px]", grok: "md:mt-[55px]", antigravity: "md:mt-[34px]" };
 
 function SignInForm({ provider, open, machines: all, fleet, here, title, onStarted, onLate }: { provider: SignInProvider; open: AddAccountOpen; machines: MachineView[]; fleet?: AgentFleet; here?: string; title: string } & Starts) {
-  const machines = provider === "grok" && open.email !== undefined && open.selected !== undefined ? all.filter((m) => m.id === open.selected) : all;
+  const machines = keyless(provider) && open.email !== undefined && open.selected !== undefined ? all.filter((m) => m.id === open.selected) : all;
   const phone = usePhone();
   const held = new Set(open.held ?? []);
   const cliAt = (id: string) => cliOn(provider, fleet, here, id);
-  const older = provider === "grok" ? machines.filter((m) => m.status === "online" && grokOn(fleet, here, m.id) === "older") : [];
   const choosable = (id: string | undefined) => id !== undefined && !held.has(id) && cliAt(id).usable && machines.some((m) => m.id === id && m.status === "online");
   const online = machines.filter((m) => m.status === "online");
+  const older = provider === "grok" ? online.filter((m) => grokOn(fleet, here, m.id) === "older").map((m) => olderForGrok(m.name)) : [];
+  const accountsOn = provider === "antigravity" ? online.map((m) => ({ name: m.name, on: antigravityAccountsOn(fleet, here, m.id) })) : [];
   const only = held.size === 0 && online.length === 1 && choosable(online[0].id) ? online[0].id : undefined;
   const [selected, setSelected] = useState(() => (choosable(open.selected) ? open.selected : only));
   const [typed, setTyped] = useState("");
@@ -125,12 +141,13 @@ function SignInForm({ provider, open, machines: all, fleet, here, title, onStart
   }, []);
   const start = useMutation({
     mutationFn: ({ machine, request }: { machine: string; request: SignInRequest }) => startSignIn(machine, request),
-    onSuccess: (started, { machine, request }) => (shows.current ? onStarted : onLate)(machine, started, title, request.provider === "codex" && request.device_auth !== true),
+    onSuccess: (started, { machine, request }) => (shows.current ? onStarted : onLate)(machine, started, title, request),
   });
-  const missing = provider !== "claude" && !labelled(label) ? labelRule : choosable(selected) ? undefined : "Pick a machine to sign in on";
+  const taken = provider === "antigravity" && open.email === undefined ? machineLoginTaken(label) : undefined;
+  const missing = provider !== "claude" && !labelled(label) ? labelRule : (taken ?? (choosable(selected) ? undefined : "Pick a machine to sign in on"));
   const go = (device: boolean) => {
     if (selected === undefined || missing !== undefined) return;
-    start.mutate({ machine: selected, request: provider === "claude" ? { provider } : { provider, label, ...(device ? { device_auth: true } : {}) } });
+    start.mutate({ machine: selected, request: provider === "claude" ? { provider } : provider === "antigravity" ? { provider, label } : { provider, label, ...(device ? { device_auth: true } : {}) } });
   };
   const options = machines.map((m) => machineOption(m, held.has(m.id), cliAt(m.id)));
   const chosen = all.find((m) => m.id === selected)?.name;
@@ -144,11 +161,11 @@ function SignInForm({ provider, open, machines: all, fleet, here, title, onStart
       empty="Pick a machine"
       options={options}
       picked={selected === undefined ? [] : [selected]}
-      half={provider === "grok" && open.email === undefined}
+      half={keyless(provider) && open.email === undefined}
       onPick={setSelected}
     />
   );
-  const machineFirst = provider === "grok" && !phone;
+  const machineFirst = keyless(provider) && !phone;
   const blocked = missing !== undefined || start.isPending;
   const place = where ?? "the machine you pick";
   const fields = (
@@ -169,6 +186,11 @@ function SignInForm({ provider, open, machines: all, fleet, here, title, onStart
           Sign in with a device code
         </button>
       )}
+      {taken !== undefined && (
+        <p role="alert" className={`${whole} mt-4 text-[13px] text-(--set-err)`}>
+          {taken}
+        </p>
+      )}
       {start.error && (
         <p role="alert" className={`${whole} mt-4 text-[13px] text-(--set-err)`}>
           {start.error.message}
@@ -183,8 +205,9 @@ function SignInForm({ provider, open, machines: all, fleet, here, title, onStart
           </>
         )}
         <p>{signInWords[provider]}</p>
-        {older.map((m) => (
-          <p key={m.id}>{olderForGrok(m.name)}</p>
+        {provider === "antigravity" && <p>{macPause}</p>}
+        {[...older, ...accountsOn.filter((m) => m.on === "older").map((m) => olderForAntigravityAccounts(m.name)), ...(accountsOn.some((m) => m.on === "closed") ? [notOpen] : [])].map((words) => (
+          <p key={words}>{words}</p>
         ))}
       </div>
       {!(phone && provider === "grok") && (
@@ -234,9 +257,9 @@ const chooseFirst = (event: Event) => choose(event, firstField);
 const chooseSubmit = (event: Event) => choose(event, readySubmit, firstField);
 
 function subtitle(provider: SignInProvider, method: AddMethod, phone: boolean, again = false) {
-  if (provider !== "grok" && method !== "sign_in") return phone || again ? undefined : "Connect Claude, Codex or Grok. Antigravity uses the machine’s Google login.";
+  if (!keyless(provider) && method !== "sign_in") return phone || again ? undefined : ANTIGRAVITY_ACCOUNTS_OPEN ? "Connect Claude, Codex, Grok or Antigravity." : "Connect Claude, Codex or Grok. Antigravity uses the machine’s Google login.";
   if (phone) return "Finish signing in with the provider. Foundry never sees the token.";
-  return provider === "grok" ? "Connect an account on the machine where sessions will run." : "Complete sign-in with the provider. Foundry never sees the token.";
+  return keyless(provider) ? "Connect an account on the machine where sessions will run." : "Complete sign-in with the provider. Foundry never sees the token.";
 }
 
 function Pick({ open, title, machines, ...starts }: { open: AddAccountOpen; title: string; machines: MachineView[] } & Starts) {
@@ -309,7 +332,10 @@ function KeyForm({ provider, endpoint, open, machines, sending, onSending }: { p
   const [typed, setTyped] = useState("");
   const [address, setAddress] = useState("");
   const [secret, setSecret] = useState("");
-  const [ticked, setTicked] = useState<Record<string, boolean>>({});
+  const [ticked, setTicked] = useState<Record<string, boolean>>(() => {
+    const asked = machines.find((m) => m.id === open.selected && m.status === "online" && !open.held?.includes(m.id));
+    return asked ? { [asked.id]: true } : {};
+  });
   const [doubted, setDoubted] = useState<Record<string, boolean>>({});
   const [outcomes, setOutcomes] = useState<Record<string, KeyOutcome>>({});
   const held = new Set(open.held ?? []);
@@ -409,20 +435,37 @@ function KeyForm({ provider, endpoint, open, machines, sending, onSending }: { p
   );
 }
 
-function Segments<T extends string>({ label, options, value, onChoose, disabled }: { label: string; options: { value: T; label: string }[]; value: T; onChoose: (value: T) => void; disabled: boolean }) {
+export function Segments<T extends string>({
+  label,
+  options,
+  value,
+  onChoose,
+  disabled = false,
+  pending = false,
+  className = "mt-4 -mb-0.5",
+}: {
+  label: string;
+  options: { value: T; label: string }[];
+  value: T | undefined;
+  onChoose: (value: T) => void;
+  disabled?: boolean;
+  pending?: boolean;
+  className?: string;
+}) {
+  const entry = value ?? options[0]?.value;
   return (
-    <div className="mt-4 -mb-0.5 flex shrink-0 flex-col gap-[11px]">
+    <div className={`flex shrink-0 flex-col gap-[11px] ${className}`}>
       <span className="px-0.5 text-[15px] font-semibold text-(--set-text)">{label}</span>
-      <div role="radiogroup" aria-label={label} onKeyDown={(event) => rove(event, "[role=radio]:not(:disabled)")?.click()} className={`flex h-[49px] rounded-[10px] bg-(--set-raised) p-1 ${outlined}`}>
+      <div role="radiogroup" aria-label={label} aria-disabled={pending || undefined} onKeyDown={(event) => rove(event, "[role=radio]:not(:disabled)")?.click()} className={`flex h-[49px] rounded-[10px] bg-(--set-raised) p-1 aria-disabled:opacity-50 ${outlined}`}>
         {options.map((option) => (
           <button
             key={option.value}
             type="button"
             role="radio"
             aria-checked={option.value === value}
-            tabIndex={option.value === value ? 0 : -1}
+            tabIndex={option.value === entry ? 0 : -1}
             disabled={disabled}
-            onClick={() => onChoose(option.value)}
+            onClick={() => !pending && onChoose(option.value)}
             className={`flex flex-1 items-center justify-center rounded-[7px] text-[14px] font-semibold whitespace-nowrap disabled:opacity-50 ${focusRing} ${option.value === value ? "bg-(--set-accent) text-(--set-on-accent)" : "text-(--set-muted)"}`}
           >
             {option.label}
@@ -433,7 +476,7 @@ function Segments<T extends string>({ label, options, value, onChoose, disabled 
   );
 }
 
-const providers: { value: SignInProvider; label: string }[] = (["claude", "codex", "grok"] as const).map((value) => ({ value, label: providerLabel(value) }));
+const providers: { value: SignInProvider; label: string }[] = (["claude", "codex", "grok", ...(ANTIGRAVITY_ACCOUNTS_OPEN ? ["antigravity" as const] : [])] as const).map((value) => ({ value, label: providerLabel(value) }));
 
 const methods: { value: AddMethod; label: string }[] = [
   { value: "sign_in", label: "Sign-in" },
@@ -454,7 +497,8 @@ function Choose({ open, machines, fleet, here, ...starts }: { open: AddAccountOp
     if (sending) event.preventDefault();
   };
   const phone = usePhone();
-  const keyed = provider !== "grok" && method !== "sign_in";
+  const keyedProvider = keyless(provider) || method === "sign_in" ? undefined : provider;
+  const keyed = keyedProvider !== undefined;
   const title = addTitle(open, provider, keyed);
   const kinds = provider === "codex" ? methods : methods.filter((m) => m.value !== "endpoint");
   const kind = { label: "Account type", options: kinds, disabled: sending };
@@ -464,7 +508,7 @@ function Choose({ open, machines, fleet, here, ...starts }: { open: AddAccountOp
         {open.email === undefined && (
           <>
             <Select label="Provider" shown={providerLabel(provider)} options={providers} picked={[provider]} disabled={sending} half onPick={pickProvider} />
-            {provider !== "grok" &&
+            {!keyless(provider) &&
               (phone ? (
                 <Segments {...kind} value={method} onChoose={setMethod} />
               ) : (
@@ -472,8 +516,8 @@ function Choose({ open, machines, fleet, here, ...starts }: { open: AddAccountOp
               ))}
           </>
         )}
-        {keyed ? (
-          <KeyForm key={`${provider}-${method}`} provider={provider} endpoint={method === "endpoint"} open={open} machines={machines} sending={sending} onSending={setSending} />
+        {keyedProvider ? (
+          <KeyForm key={`${provider}-${method}`} provider={keyedProvider} endpoint={method === "endpoint"} open={open} machines={machines} sending={sending} onSending={setSending} />
         ) : (
           <SignInForm key={provider} provider={provider} open={open} machines={machines} fleet={fleet} here={here} title={title} {...starts} />
         )}
@@ -543,7 +587,7 @@ function failedAfter(state: { status: string; error: Error | null; errorUpdatedA
   return !linkDown(state.error) || state.errorUpdatedAt - endedAt >= linkDownFor ? state.error : undefined;
 }
 
-export function Signing<O extends { state: string }>({ running, name, title, words, advice, here, queryKey, ask, show, onSignedIn, onEnded }: {
+export function Signing<O extends { state: string }>({ running, name, title, words, advice, here, queryKey, ask, show, onSignedIn, onEnded, cancels = false }: {
   running: Running;
   name: string;
   title: string;
@@ -555,6 +599,7 @@ export function Signing<O extends { state: string }>({ running, name, title, wor
   show: (outcome: O) => ReactNode;
   onSignedIn?: () => void;
   onEnded?: () => void;
+  cancels?: boolean;
 }) {
   const [endedAt, setEndedAt] = useState<number>();
   const [releasedAt, setReleasedAt] = useState<number>();
@@ -592,7 +637,7 @@ export function Signing<O extends { state: string }>({ running, name, title, wor
       data-testid="sign-in-terminal-modal"
       title={title}
       words={<Words>{ended ? `Checking the sign-in on ${name}.` : (words ?? `Signing in on ${name}. Finish the sign-in in your browser.`)}</Words>}
-      closable={!ended || releasedAt === endedAt}
+      closable={!cancels && (!ended || releasedAt === endedAt)}
       width="md:w-[720px]"
       onEscapeKeyDown={(event) => event.preventDefault()}
       onInteractOutside={(event) => event.preventDefault()}
@@ -604,6 +649,13 @@ export function Signing<O extends { state: string }>({ running, name, title, wor
           <TerminalPane id={running.terminal} running active machine={running.machine} here={running.machine === here} statusLine={false} onEnded={ending} />
         </div>
       </div>
+      {cancels && (
+        <div className="shrink-0 px-4 max-md:pb-8 md:px-[30px]">
+          <Foot>
+            <Dialog.Close className={cancelButton}>Cancel</Dialog.Close>
+          </Foot>
+        </div>
+      )}
     </Shell>
   );
 }
@@ -640,8 +692,9 @@ interface AddProps {
 }
 
 function SignInDialog({ open, onClose, onSignedIn, machines, here, back, children }: AddProps & { children: (open: AddAccountOpen, starts: Starts) => ReactNode }) {
-  const [running, setRunning] = useState<Running & { title: string; returnsToMachine: boolean }>();
+  const [running, setRunning] = useState<Running & { title: string; request: SignInRequest }>();
   const { end, ended } = useSignInEnd(running);
+  const cancels = running?.request.provider === "antigravity";
   const close = () => {
     setRunning(undefined);
     onClose();
@@ -659,17 +712,19 @@ function SignInDialog({ open, onClose, onSignedIn, machines, here, back, childre
                 running={running}
                 name={nameOf(running.machine)}
                 title={running.title}
-                advice={running.returnsToMachine ? pageLost(nameOf(running.machine)) : undefined}
+                words={cancels ? antigravityWords : undefined}
+                advice={running.request.provider === "codex" && running.request.device_auth !== true ? pageLost(nameOf(running.machine)) : undefined}
                 here={here}
                 queryKey={signInKey(running)}
                 ask={() => signInOutcome(running.machine, running.sign_in)}
                 show={(outcome) => outcomeShown(outcome, nameOf(running.machine), running.title)}
                 onSignedIn={onSignedIn}
-                onEnded={ended}
+                onEnded={cancels ? undefined : ended}
+                cancels={cancels}
               />
             ) : (
               children(open, {
-                onStarted: (machine, started, title, returnsToMachine) => setRunning({ machine, title, returnsToMachine, ...started }),
+                onStarted: (machine, started, title, request) => setRunning({ machine, title, request, ...started }),
                 onLate: (machine, started) => end({ machine, ...started }),
               })
             ))}

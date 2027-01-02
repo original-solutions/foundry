@@ -8,6 +8,8 @@ import type { AnyRecord, MachineSample, SharedSettings } from "./api";
 import { emptyState, type MachineView } from "./fleet";
 import { ACCOUNTS_SINCE } from "./generated/limits";
 import type { AccountRecord } from "./generated/wire";
+import { cellNames, chooseAction, closeMenu, offers, openRowMenu, problemLines } from "./test-accounts";
+import { SettingsAccountAccess } from "./SettingsAccountAccess";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { settingsToFind } from "./settingSpots";
 import { session, settings } from "./test-fixtures";
@@ -33,9 +35,10 @@ const account = (owner: string, email: string, status: AccountRecord["status"] =
   ...extra,
 });
 
-async function page(accounts: AccountRecord[], extra: { shared?: Partial<SharedSettings>; records?: AnyRecord[]; machines?: MachineView[] } = {}) {
+async function page(accounts: AccountRecord[], extra: { shared?: Partial<SharedSettings>; records?: AnyRecord[]; machines?: MachineView[]; access?: boolean } = {}) {
+  const Shown = extra.access ? SettingsAccountAccess : SettingsAccounts;
   const state = { ...emptyState, synced: true, accounts, records: extra.records ?? [], settings: settings(extra.shared) };
-  return renderApp(<SettingsAccounts {...pageProps({ state, machines: extra.machines ?? fleetOf })} />, "/settings/accounts");
+  return renderApp(<Shown {...pageProps({ state, machines: extra.machines ?? fleetOf })} />, extra.access ? "/settings/accounts/access" : "/settings/accounts");
 }
 
 const list = () => screen.getByRole("list", { name: "Claude accounts" });
@@ -46,55 +49,11 @@ const pickModel = (button: string, value: string) => {
   fireEvent.click(within(within(screen.getByTestId("model-picker-popover")).getByRole("group", { name: "Models" })).getByRole("button", { name: value }));
 };
 const order = (...emails: string[]) => ({ accounts: { providers: { claude: { order: emails.map((e) => `org/${e}`) } } } });
-const listed = (name: string) => {
-  const found = screen.queryByRole("list", { name });
-  return found ? within(found).getAllByRole("listitem").map((r) => /[a-z]+@x\.dev/.exec(r.textContent ?? "")?.[0]) : [];
-};
-
-describe("SettingsAccounts on a phone", () => {
-  it("fits a phone's width: the page's margins close, the defaults' pickers and the Claude note wrap under their words, and rows wrap rather than run off the side", async () => {
-    await page([account("mac", "a@x.io")]);
-    const classes = (el: Element) => el.className.split(" ");
-    expect(classes(screen.getByTestId("settings-main"))).toEqual(expect.arrayContaining(["max-md:px-4", "max-md:py-5"]));
-    const provider = screen.getByRole("button", { name: /^Provider/ });
-    const row = provider.closest("div.border-b")!;
-    expect(classes(row)).toEqual(expect.arrayContaining(["max-md:h-auto", "max-md:flex-wrap"]));
-    expect(classes(provider.parentElement!)).toContain("max-md:w-auto");
-    const note = screen.getByText(/Each account is its own Claude Code home/);
-    expect(classes(note)).toEqual(expect.arrayContaining(["max-md:w-full", "max-md:text-left"]));
-    const head = note.closest("div.border-b")!;
-    expect(classes(head)).toEqual(expect.arrayContaining(["max-md:h-auto!", "max-md:flex-wrap"]));
-    expect(classes(note.parentElement!)).toContain("max-md:flex-wrap");
-    expect(classes(rows()[0])).toContain("max-md:flex-wrap");
-  });
-
-  it("lets a listed account's chips, status line and email wrap, and lets the page's column shrink to the phone", async () => {
-    await page([account("w4", "a@x.dev", "at_limit", { at_limit: { session: "s1", name: "fix" } }), account("w5", "a@x.dev", "signed_out"), account("mac", "a@x.dev")]);
-    const classes = (el: Element) => el.className.split(" ");
-    expect(classes(screen.getByTestId("settings-main").firstElementChild!)).toContain("min-w-0");
-    const row = rows()[0];
-    const chips = within(row).getAllByTestId("machine-chip")[0].parentElement!;
-    expect(classes(chips)).toContain("max-md:flex-wrap");
-    expect(classes(chips.parentElement!)).toContain("min-w-0");
-    const email = within(row).getByTestId("account-email");
-    expect(classes(email)).toEqual(expect.arrayContaining(["max-md:whitespace-normal", "max-md:break-all"]));
-    expect(classes(email.parentElement!)).toContain("max-md:flex-wrap");
-    for (const line of within(row).getAllByTestId("status-line")) {
-      expect(classes(line)).toContain("max-md:flex-wrap");
-      expect(classes(line.firstElementChild!)).toContain("max-md:whitespace-normal");
-    }
-    expect(classes(screen.getByText("The factory keeps its own model and effort."))).toContain("max-md:whitespace-normal");
-    expect(classes(within(row).getByRole("button", { name: "Disable" }).parentElement!)).toEqual(expect.arrayContaining(["max-md:w-full", "max-md:pl-[52px]"]));
-  });
-
-  it("puts a disabled account's buttons under its email on a phone", async () => {
-    await page([account("w4", "a@x.dev"), account("w4", "off@x.dev")], { shared: { accounts: { providers: { claude: { order: ["org/a@x.dev", "org/off@x.dev"], disabled: ["org/off@x.dev"] } } } } });
-    const classes = (el: Element) => el.className.split(" ");
-    const row = within(screen.getByRole("list", { name: "Disabled accounts" })).getByRole("listitem");
-    expect(classes(row)).toContain("max-md:flex-wrap");
-    expect(classes(within(row).getByRole("button", { name: "Enable" }).parentElement!)).toEqual(expect.arrayContaining(["max-md:w-full", "max-md:pl-[52px]"]));
-  });
-});
+const accessRows = () => within(screen.getByRole("list", { name: "Claude and Codex accounts" })).getAllByRole("listitem");
+const accessRow = (email: string) => accessRows().find((row) => row.textContent?.includes(email))!;
+const switchOf = (email: string) => screen.getByRole("switch", { name: `Use Claude ${email}` });
+const onAccess = () => accessRows().map((row) => [/[a-z]+@x\.dev/.exec(row.textContent ?? "")?.[0], within(row).getByRole<HTMLInputElement>("switch").checked]);
+const listed = () => rows().map((row) => /[a-z]+@x\.dev/.exec(row.textContent ?? "")?.[0]);
 
 describe("SettingsAccounts ordering and grouping", () => {
   it("lists the identities in the shared order, numbered from 1, with any identity missing from the order after them", async () => {
@@ -103,21 +62,19 @@ describe("SettingsAccounts ordering and grouping", () => {
     expect(rows().map((r) => within(r).getByTestId("account-position").textContent)).toEqual(["1", "2", "3"]);
   });
 
-  it("groups one identity's records from every machine into one row, with a chip per machine in name order showing its status", async () => {
+  it("groups one identity's records from every machine into one row, with a cell for each machine in the coordinator's order showing its state", async () => {
     await page([account("w5", "a@x.dev"), account("mac", "a@x.dev", "signed_out"), account("w4", "a@x.dev", "at_limit", { at_limit: { session: "s1", name: "fix" } })]);
     expect(rows()).toHaveLength(1);
-    const chips = within(rows()[0]).getAllByTestId("machine-chip").map((c) => c.textContent);
-    expect(chips).toEqual(["name-macSigned out", "name-w4At limit", "name-w5Ready"]);
+    expect(cellNames(rows()[0])).toEqual(["a@x.dev on name-w4: At limit", "a@x.dev on name-w5: First choice", "a@x.dev on name-mac: Signed out", "a@x.dev on name-vps: Sign in"]);
   });
 
-  it("shows the email, the plan and a drag handle on each row, with Disable and Remove", async () => {
+  it("shows the email, the plan and a drag handle on each row, with Disable and Remove in its menu", async () => {
     await page([account("w4", "a@x.dev", "ready", { plan: { subscription: "pro" } })]);
     const row = rows()[0];
     expect(within(row).getByTestId("account-email").textContent).toBe("a@x.dev");
     expect(within(row).getByTestId("account-plan").textContent).toBe("Pro");
     expect(within(row).getByLabelText("Drag to reorder")).toBeDefined();
-    expect(within(row).getByRole("button", { name: "Disable" })).toBeDefined();
-    expect(within(row).getByRole("button", { name: "Remove" })).toBeDefined();
+    expect(offers(row)).toEqual(["Sign in on another machine", "Disable", "Remove"]);
   });
 
   it("leaves out a removed identity and a record its machine marked removed", async () => {
@@ -125,77 +82,77 @@ describe("SettingsAccounts ordering and grouping", () => {
       shared: { accounts: { providers: { claude: { removed: ["org/gone@x.dev"] } } } },
     });
     expect(rows()).toHaveLength(1);
-    expect(within(rows()[0]).getAllByTestId("machine-chip").map((c) => c.textContent)).toEqual(["name-w4Ready"]);
+    expect(cellNames(rows()[0]).slice(0, 2)).toEqual(["a@x.dev on name-w4: First choice", "a@x.dev on name-w5: Sign in"]);
     expect(screen.queryByText("gone@x.dev")).toBeNull();
   });
 
-  it("names a machine the fleet does not list by its id", async () => {
+  it("keeps the row of an account whose only machine the fleet does not list, with no column for that machine", async () => {
     await page([account("elsewhere", "a@x.dev")]);
-    expect(within(rows()[0]).getByTestId("machine-chip").textContent).toBe("elsewhereReady");
+    expect(rows()).toHaveLength(1);
+    expect(screen.getAllByTestId("machine-column").map((column) => column.textContent)).toEqual(["name-w4", "name-w5", "name-mac", "name-vps"]);
   });
 });
 
 describe("SettingsAccounts status lines", () => {
+  const LIMIT = "Hit its usage limit on name-w4 during session fix. Starts on name-w4 stop until a model turn completes.";
+
   it("says where and in which session an identity hit its limit, with Try again opening that session", async () => {
     await page([account("w4", "a@x.dev", "at_limit", { at_limit: { session: "s9", name: "fix-login-redirect" } })], { records: [session("w4", "s9", "ws1", "t9")] });
-    const row = rows()[0];
-    expect(within(row).getByText("Hit its usage limit on name-w4 during session fix-login-redirect. Starts on name-w4 stop until a model turn completes.")).toBeDefined();
-    expect(within(row).getByRole("link", { name: "Try again" }).getAttribute("href")).toBe("/terminals/t9");
+    expect(problemLines()).toEqual(["a@x.devHit its usage limit on name-w4 during session fix-login-redirect. Starts on name-w4 stop until a model turn completes.Try again"]);
+    expect(screen.getByRole("link", { name: "Try again" }).getAttribute("href")).toBe("/terminals/t9");
+  });
+
+  it("opens the failed account's last terminal on that machine with Try again, not a newer one on another machine", async () => {
+    const ran = (owner: string, id: string, terminal: string, version: number) => {
+      const made = session(owner, id, "ws1", terminal);
+      if (made.kind !== "session") throw new Error("not a session");
+      return { ...made, version, body: { ...made.body, account: { identity: "org/a@x.dev", email: "a@x.dev", directory: "/h/a" } } };
+    };
+    await page([account("w4", "a@x.dev", "failed"), account("w5", "a@x.dev")], { records: [ran("w4", "s1", "t1", 1), ran("w4", "s2", "t2", 2), ran("w5", "s3", "t3", 9)] });
+    expect(problemLines()).toEqual(["a@x.devFailed on name-w4.Try again"]);
+    expect(screen.getByRole("link", { name: "Try again" }).getAttribute("href")).toBe("/terminals/t2");
   });
 
   it("leaves Try again off the at-limit line when the session it hit its limit in is not known", async () => {
     await page([account("w4", "a@x.dev", "at_limit", { at_limit: { session: "s9", name: "fix" } })]);
-    const row = rows()[0];
-    expect(within(row).getByText("Hit its usage limit on name-w4 during session fix. Starts on name-w4 stop until a model turn completes.")).toBeDefined();
-    expect(within(row).queryByText("Try again")).toBeNull();
+    expect(problemLines()).toEqual([`a@x.dev${LIMIT}`]);
   });
 
   it("says where an identity is signed out, with Sign in again", async () => {
     await page([account("w5", "ci@x.dev", "signed_out")]);
-    const row = rows()[0];
-    expect(within(row).getByText("Signed out on name-w5.")).toBeDefined();
-    expect(within(row).getByRole("button", { name: "Sign in again" })).toBeDefined();
+    expect(problemLines()).toEqual(["ci@x.devSigned out on name-w5.Sign in again"]);
   });
 
   it("offers Sign in on another machine when every sign-in is ready and a machine has no record for the identity", async () => {
     await page([account("w4", "a@x.dev"), account("w5", "a@x.dev"), account("mac", "a@x.dev"), account("w4", "b@x.dev"), account("w5", "b@x.dev"), account("mac", "b@x.dev"), account("vps", "b@x.dev")]);
-    expect(within(rows()[0]).getByRole("button", { name: "Sign in on another machine" })).toBeDefined();
-    expect(within(rows()[1]).queryByRole("button", { name: "Sign in on another machine" })).toBeNull();
+    expect(offers(rows()[0])).toEqual(["Sign in on another machine", "Disable", "Remove"]);
+    expect(offers(rows()[1])).toEqual(["Disable", "Remove"]);
   });
 
   it("puts the status line in place of Sign in on another machine", async () => {
     await page([account("w5", "ci@x.dev", "signed_out")]);
-    expect(within(rows()[0]).queryByRole("button", { name: "Sign in on another machine" })).toBeNull();
+    expect(offers(rows()[0])).toEqual(["Disable", "Remove"]);
   });
 
   it("counts an offline machine with no record as another machine", async () => {
     await page([account("w4", "a@x.dev"), account("w5", "a@x.dev"), account("mac", "a@x.dev")]);
-    expect(within(rows()[0]).getByRole("button", { name: "Sign in on another machine" })).toBeDefined();
+    expect(offers(rows()[0])).toContain("Sign in on another machine");
   });
 
   it("leaves Sign in on another machine off a row with an at limit sign-in, even with machines that have no record", async () => {
     await page([account("w4", "a@x.dev", "at_limit", { at_limit: { session: "s9", name: "fix" } }), account("mac", "a@x.dev")]);
-    expect(within(rows()[0]).queryByRole("button", { name: "Sign in on another machine" })).toBeNull();
+    expect(offers(rows()[0])).toEqual(["Disable", "Remove"]);
   });
 
   it.each(["failed", "unknown"] as const)("leaves Sign in on another machine off a row with a %s sign-in", async (status) => {
     await page([account("w4", "a@x.dev"), account("w5", "a@x.dev", status)]);
-    expect(within(rows()[0]).queryByRole("button", { name: "Sign in on another machine" })).toBeNull();
+    expect(offers(rows()[0])).toEqual(["Disable", "Remove"]);
   });
 
-  it("draws each status message as one text node, as the reference does", async () => {
-    await page([account("w4", "a@x.dev", "at_limit", { at_limit: { session: "s9", name: "fix" } }), account("w5", "ci@x.dev", "signed_out")]);
-    const messages = rows().map((row) => within(row).getByTestId("status-line").firstElementChild!);
-    expect(messages.map((message) => message.childNodes.length)).toEqual([1, 1]);
-  });
-
-  it("shows the at-limit line and then the signed-out line with Sign in again when one sign-in is at limit and another is signed out", async () => {
+  it("shows a line for each machine with a problem, in the machines' order, and Sign in again opens the dialog on that machine", async () => {
     await page([account("w4", "a@x.dev", "at_limit", { at_limit: { session: "s9", name: "fix" } }), account("w5", "a@x.dev", "signed_out")], { records: [session("w4", "s9", "ws1", "t9")] });
-    const row = rows()[0];
-    const atLimit = within(row).getByText("Hit its usage limit on name-w4 during session fix. Starts on name-w4 stop until a model turn completes.");
-    const signedOut = within(row).getByText("Signed out on name-w5.");
-    expect(atLimit.compareDocumentPosition(signedOut) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    fireEvent.click(within(row).getByRole("button", { name: "Sign in again" }));
+    expect(problemLines()).toEqual([`a@x.dev${LIMIT}Try again`, "a@x.devSigned out on name-w5.Sign in again"]);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
     const modal = screen.getByTestId("add-account-modal");
     expect(isPicked(accountOption("name-w5"))).toBe(true);
     expect(within(modal).getByRole("button", { name: "Open terminal" }).hasAttribute("disabled")).toBe(false);
@@ -203,28 +160,30 @@ describe("SettingsAccounts status lines", () => {
 
   it("adds no status line while every sign-in is ready", async () => {
     await page([account("w4", "a@x.dev")]);
-    expect(within(rows()[0]).queryByTestId("status-line")).toBeNull();
+    expect(problemLines()).toEqual([]);
   });
 });
 
 describe("SettingsAccounts disabled", () => {
-  it("lists a disabled identity under Disabled with Enable and Remove, and not in the main list", async () => {
-    await page([account("w4", "a@x.dev"), account("w4", "old@x.dev", "ready", { plan: { subscription: "pro" } })], {
-      shared: { accounts: { providers: { claude: { disabled: ["org/old@x.dev"] } } } },
-    });
+  const shared = { accounts: { providers: { claude: { disabled: ["org/old@x.dev"] } } } };
+  const both = [account("w4", "a@x.dev"), account("w4", "old@x.dev", "ready", { plan: { subscription: "pro" } })];
+
+  it("leaves a disabled identity out of the table, and counts it in a link to Account access", async () => {
+    await page(both, { shared });
     expect(rows()).toHaveLength(1);
-    expect(screen.getByText("Disabled", { selector: "p" })).toBeDefined();
-    const disabled = within(screen.getByRole("list", { name: "Disabled accounts" })).getAllByRole("listitem");
-    expect(disabled).toHaveLength(1);
-    expect(within(disabled[0]).getByText("old@x.dev")).toBeDefined();
-    expect(within(disabled[0]).getByText("Pro")).toBeDefined();
-    expect(within(disabled[0]).getByRole("button", { name: "Enable" })).toBeDefined();
-    expect(within(disabled[0]).getByRole("button", { name: "Remove" })).toBeDefined();
+    expect(screen.queryByText("old@x.dev")).toBeNull();
+    expect(screen.getByRole("link", { name: "1 disabled" }).getAttribute("href")).toBe("/settings/accounts/access");
   });
 
-  it("shows no Disabled list when nothing is disabled", async () => {
+  it("lists it on Account access, off, with Remove", async () => {
+    await page(both, { shared, access: true });
+    expect(onAccess()).toEqual([["a@x.dev", true], ["old@x.dev", false]]);
+    expect(within(accessRow("old@x.dev")).getByRole("button", { name: "Remove" })).toBeDefined();
+  });
+
+  it("shows no disabled line when nothing is disabled", async () => {
     await page([account("w4", "a@x.dev")]);
-    expect(screen.queryByRole("list", { name: "Disabled accounts" })).toBeNull();
+    expect(screen.queryByRole("link", { name: /disabled/ })).toBeNull();
   });
 });
 
@@ -238,18 +197,19 @@ describe("SettingsAccounts wired actions", () => {
   it("wires Add account, the sign-in links and every other button", async () => {
     await busy();
     const buttons = screen.getAllByRole("button");
-    expect(buttons.filter((b) => b.getAttribute("aria-disabled") === "true").map((b) => b.textContent)).toEqual([]);
-    expect(buttons.map((b) => b.textContent)).toEqual(expect.arrayContaining(["Add account", "Sign in again", "Sign in on another machine", "Disable", "Remove", "Enable", "Claude", "opus"]));
+    expect(buttons.filter((b) => b.getAttribute("aria-disabled") === "true" && !b.getAttribute("aria-label")?.startsWith("Google account")).map((b) => b.getAttribute("aria-label"))).toEqual(["a@x.dev on name-vps: Sign in", "b@x.dev on name-vps: Sign in", "ci@x.dev on name-vps: Sign in"]);
+    expect(buttons.map((b) => b.textContent)).toEqual(expect.arrayContaining(["Add account", "Sign in again", "Claude", "opus"]));
+    expect(rows().map(offers)).toEqual([["Sign in on another machine", "Disable", "Remove"], ["Disable", "Remove"], ["Disable", "Remove"]]);
     expect(effortControl().getAttribute("aria-disabled")).toBeNull();
-    expect(within(rows()[1]).getByRole("link", { name: "Try again" }).getAttribute("aria-disabled")).toBeNull();
+    expect(screen.getByRole("link", { name: "Try again" }).getAttribute("aria-disabled")).toBeNull();
   });
 
   it("shows a not-allowed cursor on no button, the drag handle or Try again", async () => {
     await busy();
     const notAllowed = (el: Element) => el.classList.contains("aria-disabled:cursor-not-allowed") || el.classList.contains("cursor-not-allowed");
-    expect(screen.getAllByRole("button").filter(notAllowed)).toEqual([]);
+    expect(screen.getAllByRole("button").filter((b) => b.dataset.testid !== "account-cell" && notAllowed(b))).toEqual([]);
     expect(screen.getAllByLabelText("Drag to reorder").filter(notAllowed)).toEqual([]);
-    expect(notAllowed(within(rows()[1]).getByRole("link", { name: "Try again" }))).toBe(false);
+    expect(notAllowed(screen.getByRole("link", { name: "Try again" }))).toBe(false);
   });
 });
 
@@ -277,30 +237,25 @@ describe("SettingsAccounts edits", () => {
   }
 
   describe("where the keyboard lands after an account moves or goes", () => {
-    it("lands on the account's Enable once Disable moves it under Disabled", async () => {
+    it("lands on the disabled line once Disable takes the account out of the table", async () => {
       mockFetch(done());
       await page(three, { shared });
-      const disable = within(rows()[1]).getByRole("button", { name: "Disable" });
-      disable.focus();
-      fireEvent.click(disable);
-      const moved = within(screen.getByRole("list", { name: "Disabled accounts" })).getAllByRole("listitem").find((r) => r.textContent?.includes("b@x.dev"))!;
-      await waitFor(() => expect(document.activeElement).toBe(within(moved).getByRole("button", { name: "Enable" })));
+      chooseAction(rows()[1], "Disable");
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("link", { name: "2 disabled" })));
     });
 
-    it("lands on the account's Disable again when Disable is refused", async () => {
+    it("lands on the account's menu button again when Disable is refused", async () => {
       mockFetch(json(409, { error: "the coordinator is busy" }));
       await page(three, { shared });
-      const disable = within(rows()[1]).getByRole("button", { name: "Disable" });
-      disable.focus();
-      fireEvent.click(disable);
+      chooseAction(rows()[1], "Disable");
       await screen.findByRole("alert");
-      await waitFor(() => expect(document.activeElement).toBe(within(rows()[1]).getByRole("button", { name: "Disable" })));
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Actions for b@x.dev" })));
     });
 
     it("lands on Add account once a removed account leaves the list", async () => {
       mockFetch(done());
       await page(three, { shared });
-      fireEvent.click(within(rows()[1]).getByRole("button", { name: "Remove" }));
+      chooseAction(rows()[1], "Remove");
       fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
       await waitFor(() => expect(emails()).toEqual(["a@x.dev", "c@x.dev"]));
       await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add account" })));
@@ -309,10 +264,10 @@ describe("SettingsAccounts edits", () => {
     it("leaves the keyboard where it is when it did not fall to the page", async () => {
       mockFetch(done());
       await page(three, { shared });
-      fireEvent.click(within(rows()[1]).getByRole("button", { name: "Disable" }));
+      chooseAction(rows()[1], "Disable");
       const handle = within(rows()[0]).getByLabelText("Drag to reorder");
       handle.focus();
-      await waitFor(() => expect(within(screen.getByRole("list", { name: "Disabled accounts" })).getAllByRole("listitem")).toHaveLength(2));
+      await waitFor(() => expect(screen.getByRole("link", { name: "2 disabled" })).toBeDefined());
       expect(document.activeElement).toBe(handle);
     });
   });
@@ -371,21 +326,33 @@ describe("SettingsAccounts edits", () => {
   });
 
   it.each([
-    ["Disable", "Claude accounts", "/api/accounts/disable", ["a@x.dev", "c@x.dev"], ["old@x.dev", "b@x.dev"]],
-    ["Remove", "Claude accounts", "/api/accounts/remove", ["a@x.dev", "c@x.dev"], ["old@x.dev"]],
-    ["Enable", "Disabled accounts", "/api/accounts/enable", ["a@x.dev", "old@x.dev", "b@x.dev", "c@x.dev"], []],
-    ["Remove", "Disabled accounts", "/api/accounts/remove", ["a@x.dev", "b@x.dev", "c@x.dev"], []],
-  ])("sends %s from a row of %s to %s with its identity, and moves the row at once", async (action, listName, url, enabledAfter, disabledAfter) => {
+    ["Disable", "/api/accounts/disable", "2 disabled"],
+    ["Remove", "/api/accounts/remove", "1 disabled"],
+  ])("sends %s from a row's menu to %s with its identity, and takes the row out at once", async (action, url, line) => {
     const calls = mockFetch(done());
     await page(three, { shared });
-    const row = within(screen.getByRole("list", { name: listName })).getAllByRole("listitem")[listName === "Claude accounts" ? 1 : 0];
-    fireEvent.click(within(row).getByRole("button", { name: action }));
+    chooseAction(rows()[1], action);
     if (action === "Remove") fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(calls).toHaveLength(1));
-    const identity = listName === "Claude accounts" ? "org/b@x.dev" : "org/old@x.dev";
-    expect(calls[0]).toEqual({ url, method: "POST", body: { provider: "claude", identity } });
-    await waitFor(() => expect(listed("Claude accounts")).toEqual(enabledAfter));
-    expect(listed("Disabled accounts")).toEqual(disabledAfter);
+    expect(calls[0]).toEqual({ url, method: "POST", body: { provider: "claude", identity: "org/b@x.dev" } });
+    await waitFor(() => expect(emails()).toEqual(["a@x.dev", "c@x.dev"]));
+    expect(screen.getByRole("link", { name: line })).toBeDefined();
+  });
+
+  it.each([
+    ["on", "/api/accounts/enable", [["a@x.dev", true], ["old@x.dev", true], ["b@x.dev", true], ["c@x.dev", true]]],
+    ["out with Remove", "/api/accounts/remove", [["a@x.dev", true], ["b@x.dev", true], ["c@x.dev", true]]],
+  ])("takes a disabled account %s from Account access, and shows it at once", async (how, url, after) => {
+    const calls = mockFetch(done());
+    await page(three, { shared, access: true });
+    if (how === "on") fireEvent.click(switchOf("old@x.dev"));
+    else {
+      fireEvent.click(within(accessRow("old@x.dev")).getByRole("button", { name: "Remove" }));
+      fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
+    }
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toEqual({ url, method: "POST", body: { provider: "claude", identity: "org/old@x.dev" } });
+    await waitFor(() => expect(onAccess()).toEqual(after));
   });
 
   it.each([
@@ -425,13 +392,13 @@ describe("SettingsAccounts edits", () => {
       mockFetch();
       await page([], { shared: { accounts: { defaults: { provider: "claude", model: "opus", effort: "hihg" } } } });
       expect(screen.getByText("Not a known effort, so a new session starts at high.")).toBeDefined();
-      expect(screen.queryByText("The effort a new session starts with.")).toBeNull();
+      expect(screen.queryByTitle("The effort a new session starts with.")).toBeNull();
     });
 
     it("keeps the plain line for a known effort", async () => {
       mockFetch();
       await page([], { shared: { accounts: { defaults: { provider: "claude", model: "opus", effort: "low" } } } });
-      expect(screen.getByText("The effort a new session starts with.")).toBeDefined();
+      expect(screen.getByTitle("The effort a new session starts with.")).toBeDefined();
       expect(screen.queryByText("Not a known effort, so a new session starts at high.")).toBeNull();
     });
   });
@@ -463,7 +430,7 @@ describe("SettingsAccounts edits", () => {
   it("shows a refused Disable's error and leaves the row where the settings have it", async () => {
     mockFetch(json(400, { error: "org/b@x.dev is removed" }));
     await page(three, { shared });
-    fireEvent.click(within(rows()[1]).getByRole("button", { name: "Disable" }));
+    chooseAction(rows()[1], "Disable");
     expect((await screen.findByRole("alert")).textContent).toBe("org/b@x.dev is removed");
     expect(emails()).toEqual(["a@x.dev", "b@x.dev", "c@x.dev"]);
   });
@@ -479,9 +446,9 @@ describe("SettingsAccounts edits", () => {
   it("clears a refusal when the next edit is accepted", async () => {
     mockFetch(json(400, { error: "org/b@x.dev is removed" }), done());
     await page(three, { shared });
-    fireEvent.click(within(rows()[1]).getByRole("button", { name: "Disable" }));
+    chooseAction(rows()[1], "Disable");
     await screen.findByRole("alert");
-    fireEvent.click(within(rows()[0]).getByRole("button", { name: "Disable" }));
+    chooseAction(rows()[0], "Disable");
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 
@@ -506,15 +473,15 @@ describe("SettingsAccounts one edit at a time", () => {
     const first = later();
     const daemon = fakeDaemon({}, first.response, done());
     await page(three);
-    fireEvent.click(within(rows()[0]).getByRole("button", { name: "Disable" }));
+    chooseAction(rows()[0], "Disable");
     await waitFor(() => expect(daemon.calls).toHaveLength(1));
     fireEvent.keyDown(within(rows()[1]).getByLabelText("Drag to reorder"), { key: "ArrowUp" });
-    fireEvent.click(within(rows()[1]).getByRole("button", { name: "Disable" }));
+    chooseAction(rows()[1], "Disable");
     first.answer(json(409, { error: "the coordinator is busy" }));
     expect((await screen.findByRole("alert")).textContent).toBe("the coordinator is busy");
     expect(daemon.calls).toHaveLength(1);
-    expect(listed("Claude accounts")).toEqual(["a@x.dev", "b@x.dev", "c@x.dev"]);
-    fireEvent.click(within(rows()[1]).getByRole("button", { name: "Disable" }));
+    expect(listed()).toEqual(["a@x.dev", "b@x.dev", "c@x.dev"]);
+    chooseAction(rows()[1], "Disable");
     await waitFor(() => expect(daemon.calls).toHaveLength(2));
     expect(daemon.calls[1]).toEqual({ url: "/api/accounts/disable", method: "POST", body: { provider: "claude", identity: "org/b@x.dev" } });
   });
@@ -537,17 +504,17 @@ describe("SettingsAccounts one edit at a time", () => {
   it("sends a second edit once the first is accepted, and keeps the accepted one when the second is refused", async () => {
     const calls = mockFetch(done(), json(409, { error: "the coordinator is busy" }));
     await page(three);
-    fireEvent.click(within(rows()[0]).getByRole("button", { name: "Disable" }));
+    chooseAction(rows()[0], "Disable");
     await waitFor(() => {
       expect(calls).toHaveLength(1);
-      expect(within(rows()[1]).getByRole("button", { name: "Disable" }).getAttribute("aria-disabled")).toBeNull();
+      expect(within(rows()[1]).getByLabelText("Drag to reorder").getAttribute("aria-disabled")).toBeNull();
     });
     fireEvent.keyDown(within(rows()[1]).getByLabelText("Drag to reorder"), { key: "ArrowUp" });
     await waitFor(() => expect(calls).toHaveLength(2));
     expect(calls[1]).toEqual({ url: "/api/accounts/order", method: "POST", body: { provider: "claude", order: ["org/c@x.dev", "org/b@x.dev", "org/a@x.dev"] } });
     expect((await screen.findByRole("alert")).textContent).toBe("the coordinator is busy");
-    expect(listed("Claude accounts")).toEqual(["b@x.dev", "c@x.dev"]);
-    expect(listed("Disabled accounts")).toEqual(["a@x.dev"]);
+    expect(listed()).toEqual(["b@x.dev", "c@x.dev"]);
+    expect(screen.getByRole("link", { name: "1 disabled" })).toBeDefined();
   });
 
   it("marks every edit control aria-disabled and dims it while an edit is unanswered, keeps it focusable, and opens no dialog or menu from it", async () => {
@@ -555,27 +522,49 @@ describe("SettingsAccounts one edit at a time", () => {
     const daemon = fakeDaemon({}, first.response);
     await page([...three, account("w4", "old@x.dev")], { shared: { accounts: { providers: { claude: { disabled: ["org/old@x.dev"] } } } } });
     const controls = () => [
-      ...screen.getAllByRole("button", { name: /^(Disable|Enable|Remove)$/ }),
       ...screen.getAllByLabelText("Drag to reorder"),
       ...screen.getAllByRole("button", { name: /^(Provider|Model) / }),
       effortControl(),
     ];
-    expect(controls()).toHaveLength(14);
+    expect(controls()).toHaveLength(6);
     expect(controls().filter((c) => c.hasAttribute("aria-disabled"))).toEqual([]);
-    fireEvent.click(within(rows()[0]).getByRole("button", { name: "Disable" }));
+    chooseAction(rows()[0], "Disable");
     await waitFor(() => expect(controls().filter((c) => c.getAttribute("aria-disabled") !== "true")).toEqual([]));
     expect(controls().filter((c) => c.hasAttribute("disabled"))).toEqual([]);
     expect(controls().filter((c) => c !== effortControl() && !c.classList.contains("aria-disabled:opacity-50"))).toEqual([]);
     expect(effortControl().parentElement!.classList.contains("opacity-50")).toBe(true);
-    fireEvent.click(within(rows()[0]).getByRole("button", { name: "Remove" }));
+    openRowMenu(rows()[0]);
+    expect(screen.getAllByRole("menuitem").filter((item) => item.hasAttribute("data-disabled")).map((item) => item.textContent)).toEqual(["Disable", "Remove"]);
+    closeMenu();
+    chooseAction(rows()[0], "Remove");
     expect(screen.queryByRole("alertdialog")).toBeNull();
+    closeMenu();
     fireEvent.keyDown(screen.getByRole("button", { name: /^Provider / }), { key: "Enter" });
     fireEvent.click(screen.getByRole("button", { name: /^Model / }));
     expect(screen.queryByRole("menu")).toBeNull();
     expect(screen.queryByTestId("model-picker-popover")).toBeNull();
-    fireEvent.click(within(rows()[0]).getByRole("button", { name: "Disable" }));
-    fireEvent.click(screen.getAllByRole("button", { name: "Enable" })[0]);
+    chooseAction(rows()[0], "Disable");
+    closeMenu();
     fireEvent.keyDown(within(rows()[1]).getByLabelText("Drag to reorder"), { key: "ArrowUp" });
+    expect(daemon.calls).toHaveLength(1);
+    first.answer(done());
+    await waitFor(() => expect(controls().filter((c) => c.hasAttribute("aria-disabled"))).toEqual([]));
+    expect(daemon.calls).toHaveLength(1);
+  });
+
+  it("marks every switch and Remove on Account access aria-disabled while an edit is unanswered, and opens no dialog from it", async () => {
+    const first = later();
+    const daemon = fakeDaemon({}, first.response);
+    await page([...three, account("w4", "old@x.dev")], { shared: { accounts: { providers: { claude: { disabled: ["org/old@x.dev"] } } } }, access: true });
+    const controls = () => [...screen.getAllByRole("switch"), ...screen.getAllByRole("button", { name: "Remove" })];
+    expect(controls()).toHaveLength(8);
+    expect(controls().filter((c) => c.hasAttribute("aria-disabled"))).toEqual([]);
+    fireEvent.click(switchOf("a@x.dev"));
+    await waitFor(() => expect(controls().filter((c) => c.getAttribute("aria-disabled") !== "true")).toEqual([]));
+    expect(controls().filter((c) => c.hasAttribute("disabled"))).toEqual([]);
+    fireEvent.click(within(accessRow("b@x.dev")).getByRole("button", { name: "Remove" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(fireEvent.click(switchOf("old@x.dev"))).toBe(false);
     expect(daemon.calls).toHaveLength(1);
     first.answer(done());
     await waitFor(() => expect(controls().filter((c) => c.hasAttribute("aria-disabled"))).toEqual([]));
@@ -651,13 +640,13 @@ describe("SettingsAccounts one edit at a time", () => {
       const grip = within(rows()[0]).getByLabelText("Drag to reorder");
       grip.focus();
       fireEvent.keyDown(grip, { key: "ArrowDown" });
-      await waitFor(() => expect(listed("Claude accounts")).toEqual(["b@x.dev", "a@x.dev", "c@x.dev"]));
+      await waitFor(() => expect(listed()).toEqual(["b@x.dev", "a@x.dev", "c@x.dev"]));
       expect(blurred).toEqual([grip]);
       expect(document.activeElement).toBe(grip);
       await waitFor(() => expect(grip.getAttribute("aria-disabled")).toBeNull());
       expect(document.activeElement).toBe(grip);
       fireEvent.keyDown(grip, { key: "ArrowDown" });
-      await waitFor(() => expect(listed("Claude accounts")).toEqual(["b@x.dev", "c@x.dev", "a@x.dev"]));
+      await waitFor(() => expect(listed()).toEqual(["b@x.dev", "c@x.dev", "a@x.dev"]));
       expect(blurred).toEqual([grip, grip]);
       expect(document.activeElement).toBe(grip);
       expect(daemon.calls.map((c) => c.body)).toEqual([
@@ -674,7 +663,7 @@ describe("SettingsAccounts one edit at a time", () => {
       grip.focus();
       fireEvent.keyDown(grip, { key: "ArrowUp" });
       expect((await screen.findByRole("alert")).textContent).toBe("the coordinator is busy");
-      expect(listed("Claude accounts")).toEqual(["a@x.dev", "b@x.dev", "c@x.dev"]);
+      expect(listed()).toEqual(["a@x.dev", "b@x.dev", "c@x.dev"]);
       expect(blurred).toEqual([grip]);
       expect(document.activeElement).toBe(grip);
     });
@@ -722,9 +711,9 @@ describe("SettingsAccounts settings moving on", () => {
     mockFetch(new Response(null, { status: 200 }));
     const push = await live([account("w4", "a@x.dev"), account("w4", "b@x.dev"), account("w4", "c@x.dev")], order("a@x.dev", "b@x.dev", "c@x.dev"));
     fireEvent.keyDown(within(rows()[1]).getByLabelText("Drag to reorder"), { key: "ArrowUp" });
-    await waitFor(() => expect(listed("Claude accounts")).toEqual(["b@x.dev", "a@x.dev", "c@x.dev"]));
+    await waitFor(() => expect(listed()).toEqual(["b@x.dev", "a@x.dev", "c@x.dev"]));
     push({ seq: 2, ...order("c@x.dev", "a@x.dev", "b@x.dev") });
-    await waitFor(() => expect(listed("Claude accounts")).toEqual(["c@x.dev", "a@x.dev", "b@x.dev"]));
+    await waitFor(() => expect(listed()).toEqual(["c@x.dev", "a@x.dev", "b@x.dev"]));
   });
 });
 
@@ -735,19 +724,19 @@ describe("SettingsAccounts Remove", () => {
   it("asks before it sends, naming the identity and what Remove keeps, and Cancel sends nothing", async () => {
     const calls = mockFetch();
     await page(two, { shared });
-    fireEvent.click(within(rows()[0]).getByRole("button", { name: "Remove" }));
+    chooseAction(rows()[0], "Remove");
     const dialog = await screen.findByRole("alertdialog", { name: "Remove a@x.dev?" });
     expect(within(dialog).getByText(/^Foundry stops using it/).textContent).toBe("Foundry stops using it on every machine. Its directories stay, with their sign-in and transcripts, and running sessions are untouched.");
     expect(calls).toEqual([]);
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(calls).toEqual([]);
-    expect(listed("Claude accounts")).toEqual(["a@x.dev"]);
+    expect(listed()).toEqual(["a@x.dev"]);
   });
 
   it("dims the page behind the confirm with the theme's scrim, not a fixed black", async () => {
     await page(two, { shared });
-    fireEvent.click(within(rows()[0]).getByRole("button", { name: "Remove" }));
+    chooseAction(rows()[0], "Remove");
     await screen.findByRole("alertdialog");
     const overlay = document.querySelector("[data-state=open].fixed.inset-0")!;
     expect(overlay.className.split(" ")).toContain("bg-(--set-scrim)");
@@ -756,19 +745,19 @@ describe("SettingsAccounts Remove", () => {
 
   it("shows a refused Remove's error with nothing to send again", async () => {
     mockFetch(json(503, { error: "the coordinator did not answer" }));
-    await page(two, { shared });
-    fireEvent.click(within(screen.getByRole("list", { name: "Disabled accounts" })).getByRole("button", { name: "Remove" }));
+    await page(two, { shared, access: true });
+    fireEvent.click(within(accessRow("old@x.dev")).getByRole("button", { name: "Remove" }));
     fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe("the coordinator did not answer");
     expect(within(alert).queryByRole("button")).toBeNull();
-    expect(listed("Disabled accounts")).toEqual(["old@x.dev"]);
+    expect(onAccess()).toEqual([["a@x.dev", true], ["old@x.dev", false]]);
   });
 
   it("offers no resend on a refusal of anything but Remove", async () => {
     mockFetch(json(400, { error: "org/a@x.dev is removed" }));
     await page(two, { shared });
-    fireEvent.click(within(rows()[0]).getByRole("button", { name: "Disable" }));
+    chooseAction(rows()[0], "Disable");
     const alert = await screen.findByRole("alert");
     expect(within(alert).queryByRole("button")).toBeNull();
   });
@@ -818,7 +807,7 @@ describe("SettingsAccounts defaults and notes", () => {
     expect(screen.getByRole("button", { name: "Provider Claude" }).textContent).toBe("Claude");
     expect(screen.getByRole("button", { name: "Model sonnet" }).textContent).toBe("sonnet");
     expect(effortControl().value).toBe("medium");
-    expect(screen.getByText("The factory keeps its own model and effort.")).toBeDefined();
+    expect(screen.getByText("Factory runs use their own model and effort.")).toBeDefined();
   });
 
   it("shows Claude, opus and high when the settings hold no defaults", async () => {
@@ -828,11 +817,12 @@ describe("SettingsAccounts defaults and notes", () => {
     expect(effortControl().value).toBe("high");
   });
 
-  it("puts the separate home note beside Add account, and shows a section for each provider", async () => {
+  it("puts the home and login notes under the table, and shows a section for each provider", async () => {
     await page([account("w4", "a@x.dev")]);
     expect(screen.getByRole("button", { name: "Add account" })).toBeDefined();
-    expect(screen.getByText("Each account is its own Claude Code home. Your CLAUDE.md, MCP servers and commands in ~/.claude do not follow into it.")).toBeDefined();
-    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Manual sessions and schedules start with", "Claude", "Codex", "Antigravity", "Grok"]);
+    expect(screen.getByText("Claude accounts have separate homes. CLAUDE.md, MCP servers and commands in ~/.claude don’t carry over.")).toBeDefined();
+    expect(screen.getByText("Antigravity uses one Google login at a time per machine. To switch, run /logout in a session and sign in again.")).toBeDefined();
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Session defaults", "Account priority", "Claude", "Codex", "Antigravity"]);
   });
 });
 
@@ -1009,7 +999,7 @@ describe("SettingsAccounts add account", () => {
   it("says a machine that already holds the identity is signed in there, not just online", async () => {
     daemon();
     await shown([account("w4", "a@x.dev"), account("mac", "a@x.dev")]);
-    fireEvent.click(screen.getByRole("button", { name: "Sign in on another machine" }));
+    chooseAction(rows()[0], "Sign in on another machine");
     expect(machineRadios().map((r) => r.textContent)).toEqual(["name-w4signed in", "name-w5online", "name-macsigned in", "name-vpsOffline"]);
     expect(within(modal()).getByRole("heading").textContent).toBe("Sign in as a@x.dev");
   });
@@ -1017,7 +1007,7 @@ describe("SettingsAccounts add account", () => {
   it("opens with the machines that already hold the identity disabled from Sign in on another machine", async () => {
     daemon();
     await shown([account("w4", "a@x.dev"), account("mac", "a@x.dev")]);
-    fireEvent.click(screen.getByRole("button", { name: "Sign in on another machine" }));
+    chooseAction(rows()[0], "Sign in on another machine");
     expect(isOff(radio("name-w4"))).toBe(true);
     expect(isOff(radio("name-mac"))).toBe(true);
     expect(isOff(radio("name-w5"))).toBe(false);
@@ -1489,24 +1479,27 @@ describe("SettingsAccounts setting access", () => {
   const reason = `An account setting can be edited once the acting coordinator speaks protocol ${ACCOUNTS_SINCE}`;
   const two = [account("w4", "a@x.dev"), account("w4", "b@x.dev")];
 
-  async function behind(coordinator: number, accounts = two, shared?: Partial<SharedSettings>) {
+  async function behind(coordinator: number, accounts = two, shared?: Partial<SharedSettings>, access = false) {
+    const Shown = access ? SettingsAccountAccess : SettingsAccounts;
     const calls = mockFetch(new Response(null, { status: 200 }));
     const state = { ...emptyState, synced: true, accounts, settings: settings(shared), protocol: 33, protocols: { w5: coordinator } };
     const machines = [machine("w4"), { ...machine("w5"), acting: true }];
-    await renderApp(<SettingsAccounts {...pageProps({ state, machines, here: "w4" })} />, "/settings/accounts");
+    await renderApp(<Shown {...pageProps({ state, machines, here: "w4" })} />, access ? "/settings/accounts/access" : "/settings/accounts");
     return calls;
   }
 
-  it("disables Disable and says why on the account's row when the acting coordinator is too old, and a click sends nothing", async () => {
+  it("disables Disable and says why over the table when the acting coordinator is too old, and a click sends nothing", async () => {
     const calls = await behind(ACCOUNTS_SINCE - 1);
-    const disable = within(rows()[0]).getByRole("button", { name: "Disable" });
-    expect(disable.getAttribute("aria-disabled")).toBe("true");
-    expect(within(rows()[0]).getByText(reason)).toBeDefined();
-    fireEvent.click(disable);
+    expect(screen.getAllByText(reason)).toHaveLength(2);
+    openRowMenu(rows()[0]);
+    expect(screen.getByRole("menuitem", { name: "Disable" }).getAttribute("aria-disabled")).toBe("true");
+    closeMenu();
+    chooseAction(rows()[0], "Disable");
+    closeMenu();
     fireEvent.keyDown(within(rows()[1]).getByLabelText("Drag to reorder"), { key: "ArrowUp" });
     await act(async () => {});
     expect(calls).toEqual([]);
-    expect(listed("Claude accounts")).toEqual(["a@x.dev", "b@x.dev"]);
+    expect(listed()).toEqual(["a@x.dev", "b@x.dev"]);
   });
 
   it("sends nothing when an account is dropped on another while the acting coordinator is too old", async () => {
@@ -1519,30 +1512,28 @@ describe("SettingsAccounts setting access", () => {
     fireEvent.dragEnd(grip);
     await act(async () => {});
     expect(calls).toEqual([]);
-    expect(listed("Claude accounts")).toEqual(["a@x.dev", "b@x.dev"]);
+    expect(listed()).toEqual(["a@x.dev", "b@x.dev"]);
   });
 
-  it("disables the session defaults and says why on each of their rows", async () => {
+  it("disables the session defaults and says why once under them and once over the table", async () => {
     await behind(ACCOUNTS_SINCE - 1);
     expect(screen.getByRole("button", { name: /^Provider/ }).getAttribute("aria-disabled")).toBe("true");
     expect(effortControl().getAttribute("aria-disabled")).toBe("true");
-    expect(screen.getAllByText(reason)).toHaveLength(two.length + 3);
+    expect(screen.getAllByText(reason)).toHaveLength(2);
   });
 
-  it("disables Enable and Remove on a disabled account and says why on its row, and clicks send nothing", async () => {
-    const calls = await behind(ACCOUNTS_SINCE - 1, [...two, account("w4", "old@x.dev")], { accounts: { providers: { claude: { disabled: ["org/old@x.dev"] } } } });
-    const row = within(screen.getByRole("list", { name: "Disabled accounts" })).getAllByRole("listitem")[0];
-    const enable = within(row).getByRole("button", { name: "Enable" });
-    const remove = within(row).getByRole("button", { name: "Remove" });
-    expect(enable.getAttribute("aria-disabled")).toBe("true");
+  it("disables the switch and Remove of a disabled account on Account access and says why, and clicks send nothing", async () => {
+    const calls = await behind(ACCOUNTS_SINCE - 1, [...two, account("w4", "old@x.dev")], { accounts: { providers: { claude: { disabled: ["org/old@x.dev"] } } } }, true);
+    const remove = within(accessRow("old@x.dev")).getByRole("button", { name: "Remove" });
+    expect((switchOf("old@x.dev") as HTMLInputElement).disabled).toBe(true);
     expect(remove.getAttribute("aria-disabled")).toBe("true");
-    expect(within(row).getByText(reason)).toBeDefined();
-    fireEvent.click(enable);
+    expect(screen.getByText(reason)).toBeDefined();
+    fireEvent.click(switchOf("old@x.dev"));
     fireEvent.click(remove);
     await act(async () => {});
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(calls).toEqual([]);
-    expect(listed("Disabled accounts")).toEqual(["old@x.dev"]);
+    expect(onAccess().at(-1)).toEqual(["old@x.dev", false]);
   });
 
   it("writes the reason in the same type the Factory and Director rows use", async () => {
@@ -1552,7 +1543,9 @@ describe("SettingsAccounts setting access", () => {
 
   it("leaves Disable editable when the acting coordinator speaks the accounts' protocol", async () => {
     await behind(ACCOUNTS_SINCE);
-    expect(within(rows()[0]).getByRole("button", { name: "Disable" }).getAttribute("aria-disabled")).toBeNull();
+    openRowMenu(rows()[0]);
+    expect(screen.getByRole("menuitem", { name: "Disable" }).getAttribute("aria-disabled")).toBeNull();
+    closeMenu();
     expect(screen.queryByText(reason)).toBeNull();
   });
 });

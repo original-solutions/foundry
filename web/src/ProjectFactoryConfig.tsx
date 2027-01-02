@@ -67,6 +67,7 @@ async function readFactoryConfig(project: string): Promise<FactoryConfig> {
     ...(Array.isArray(json.merge_notes) ? { merge_notes: json.merge_notes.filter((note: unknown): note is string => typeof note === "string") } : {}),
     ...(isGate(json.gate) ? { gate: json.gate } : {}),
     ...(isReview(json.review) ? { review: json.review } : {}),
+    ...(json.review_set === true ? { review_set: true } : {}),
   };
 }
 

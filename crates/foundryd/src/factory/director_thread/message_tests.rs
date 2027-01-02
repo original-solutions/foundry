@@ -149,6 +149,7 @@ impl Rig {
                     actions: said.actions,
                     left: said.left,
                     follow_up: false,
+                    decision: None,
                 },
             )
             .unwrap();
@@ -537,6 +538,7 @@ mod told {
             releases: Vec::new(),
             result: None,
             state: DirectorActionState::Asked,
+            council: None,
         };
         acts::write(&rig.store, machine(1), handed).unwrap();
         rig.tick();

@@ -17,11 +17,12 @@ import { type Context, useTerminalActions } from "../TerminalMenu";
 import { agoText } from "../trail";
 import { flowAttentionKey } from "./attention";
 import { decisionOf } from "./DecisionPart";
-import { type Forget, refused, RETRIED, useForgetRefused } from "./forgetRefused";
+import { type Forget, forgetNow, keepRefused, refused, RETRIED, succeeded, useForgetRefused } from "./forgetRefused";
 import { LucideFactory } from "./icons";
 import { idOf, lookAt } from "./changes";
 import { look } from "./look";
 import { type Goes, kindWord, rowOf, TONE } from "./needText";
+import { peekDraft } from "./peekDraft";
 import { type FlowCard as Placed, type FlowWorkspace, overLimitSession } from "./place";
 import { stripLabel } from "./SlotsStrip";
 
@@ -48,7 +49,9 @@ type Does = typeof RETRY | "send" | "leave";
 
 const sentRetry: Forget = (m) => m.options.meta?.does === RETRY && m.state.status === "success";
 
-const refusedOrSent: Forget = (m) => refused(m) || sentRetry(m);
+const editKept: Forget = (m) => m.options.meta?.does === "send" && peekDraft(String(m.options.mutationKey?.[1])).answer !== undefined;
+
+const refusedOrDone: Forget = (m) => (refused(m) && !editKept(m)) || (succeeded(m) && !isAnswer(m.options.meta?.does));
 
 function useSettle<V>(mutationKey: string[], run: (vars: V) => Promise<void>, does?: Does) {
   const client = useQueryClient();
@@ -56,6 +59,8 @@ function useSettle<V>(mutationKey: string[], run: (vars: V) => Promise<void>, do
     mutationKey,
     mutationFn: run,
     meta: does && { does },
+    onMutate: () => forgetNow(client, mutationKey),
+    onError: () => keepRefused(client, mutationKey, editKept),
     onSettled: async () => {
       await client.invalidateQueries({ queryKey: flowAttentionKey });
     },
@@ -244,6 +249,7 @@ function useDraftAnswer(card: Placed) {
       pressed.current = button;
       (does === "send" ? sending : leaving).mutate({ item, answers });
     },
+    dropRefusal: () => forgetNow(client, mutationKey),
     sendEdited: (button: HTMLButtonElement, item: AttentionItem, text: string, sent: () => void) => {
       pressed.current = button;
       sending.mutateAsync({ item, answers, text }).then(sent, () => {});
@@ -277,7 +283,7 @@ function DraftButton({ does, item, primary, draft, before, fit = "" }: { does: A
 
 export function useEditedSend(card: Placed) {
   const draft = useDraftAnswer(card);
-  return { item: draft.item, disabled: draft.disabled, doing: draft.doing("send"), send: draft.sendEdited };
+  return { item: draft.item, disabled: draft.disabled, doing: draft.doing("send"), send: draft.sendEdited, drop: draft.dropRefusal };
 }
 
 export function DraftFoot({ card, edit }: { card: Placed; edit: () => void }) {
@@ -317,7 +323,7 @@ function SessionResumeButton({ act, name, now, primary, before, refocusRef }: { 
   );
 }
 
-export function NeedActions({ card, now, drafts = true, second = false, quiet = false }: { card: Placed; now: number; drafts?: boolean; second?: boolean; quiet?: boolean }) {
+export function NeedActions({ card, now, drafts = true, second = false, quiet = false, inPeek = false }: { card: Placed; now: number; drafts?: boolean; second?: boolean; quiet?: boolean; inPeek?: boolean }) {
   const at = useTerminalActions();
   const { openChanges } = useShell();
   const client = useQueryClient();
@@ -334,7 +340,7 @@ export function NeedActions({ card, now, drafts = true, second = false, quiet = 
   const asks = decisionOf(card) !== undefined;
   const refocusRef = useRef<string | undefined>(undefined);
   const navigate = useNavigate();
-  useForgetRefused(mutationKey, refusedOrSent);
+  useForgetRefused(mutationKey, refusedOrDone);
   const rows = useMutationState({ filters: { mutationKey }, select: (m) => ({ state: m.state, retry: m.options.meta?.does === RETRY }) });
   const last = rows.at(-1)?.state;
   const busy = rows.some((r) => r.state.status === "pending");
@@ -356,7 +362,7 @@ export function NeedActions({ card, now, drafts = true, second = false, quiet = 
     pressed.current = null;
     if (button.isConnected && lostFocus()) button.focus();
   }, [busy, last]);
-  const resume = useRunResume(card.run?.held ? card.run.item : undefined, card.resumable === true);
+  const resume = useRunResume(card.run?.held ? card.run.item : undefined, card.resumable === true, inPeek);
   const reasons = card.reasons ?? [];
   if (acts.length === 0 && reasons.length === 0 && !resume.offered && !sent && draft.said === null && (drafts || failed === null)) return null;
   const resumeAt = acts.findIndex(({ act }) => act.does === "retry" || act.does === "send") + 1;

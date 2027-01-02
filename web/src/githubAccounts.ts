@@ -133,6 +133,8 @@ export function settle(transfers: Transfers, key: string, id: string, answer: An
   return withOutcome(transfers, key, id, unsavedOutcome(left, awaited));
 }
 
+export const forget = (transfers: Transfers, key: string, id: string) => withOutcome(transfers, key, id, undefined);
+
 function withOutcome(transfers: Transfers, key: string, id: string, outcome: Outcome | undefined): Transfers {
   const transfer = transfers.get(key);
   if (!transfer) return transfers;

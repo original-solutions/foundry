@@ -1651,6 +1651,80 @@ mod lessons_switch {
     }
 
     #[test]
+    fn lessons_write_here_says_automatic_writing_is_on_or_off_and_what_that_means() {
+        let home = tempfile::tempdir().unwrap();
+        for (choice, says) in [
+            (
+                "on",
+                "foundryd lessons write-here: automatic writing is on. This machine now writes each new lesson to references/field-lessons.md in its skills source folders. It never commits. To turn it off, run: foundryd lessons write-here off\n",
+            ),
+            (
+                "off",
+                "foundryd lessons write-here: automatic writing is off. This machine no longer writes lessons.\n",
+            ),
+        ] {
+            let out = isolated(&["lessons", "write-here", choice], &home)
+                .output()
+                .expect("foundryd runs");
+            assert_eq!(out.status.code(), Some(0), "exit: {:?}", out.status);
+            assert_eq!(String::from_utf8_lossy(&out.stdout), says);
+        }
+    }
+
+    fn hub_skill(root: &std::path::Path, name: &str) {
+        let skill = root.join(".claude/skills").join(name);
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), format!("# {name}\n")).unwrap();
+    }
+
+    fn warned(home: &tempfile::TempDir, choice: &str) -> String {
+        let out = isolated(&["lessons", "write-here", choice], home)
+            .output()
+            .expect("foundryd runs");
+        assert_eq!(out.status.code(), Some(0), "exit: {:?}", out.status);
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    }
+
+    #[test]
+    fn lessons_write_here_on_warns_when_the_machine_has_no_skills() {
+        let home = tempfile::tempdir().unwrap();
+        let hub = home.path().join(".claude/skills");
+        let says = format!(
+            "foundryd lessons write-here: warning: {} holds no skills, so this machine writes no lessons until it does.\n",
+            hub.display()
+        );
+
+        assert_eq!(warned(&home, "on"), says);
+        std::fs::create_dir_all(&hub).unwrap();
+        assert_eq!(warned(&home, "on"), says);
+        assert_eq!(warned(&home, "off"), "");
+    }
+
+    #[test]
+    fn lessons_write_here_on_names_only_the_skills_outside_a_git_clone() {
+        let home = tempfile::tempdir().unwrap();
+        let clone = tempfile::tempdir().unwrap();
+        std::fs::create_dir(clone.path().join(".git")).unwrap();
+        hub_skill(clone.path(), "triage");
+        std::fs::create_dir_all(home.path().join(".claude/skills")).unwrap();
+        std::os::unix::fs::symlink(
+            clone.path().join(".claude/skills/triage"),
+            home.path().join(".claude/skills/triage"),
+        )
+        .unwrap();
+
+        assert_eq!(warned(&home, "on"), "");
+
+        hub_skill(home.path(), "loose");
+        hub_skill(home.path(), "stray");
+        assert_eq!(
+            warned(&home, "on"),
+            "foundryd lessons write-here: warning: these skills are not in a git clone, so their lessons are not written: loose, stray\n"
+        );
+        assert_eq!(warned(&home, "off"), "");
+    }
+
+    #[test]
     fn lessons_write_here_with_neither_on_nor_off_exits_2_and_stores_nothing() {
         let home = tempfile::tempdir().unwrap();
 

@@ -5,7 +5,7 @@ import { button, primaryButton } from "./Modal";
 import type { Change, Refusal } from "./reviewDiff";
 import type { Access } from "./settingAccess";
 
-function useLeaveGuard(dirty: boolean) {
+export function useLeaveGuard(dirty: boolean) {
   useBlocker({
     shouldBlockFn: ({ current, next }) => current.pathname !== next.pathname && !window.confirm("You have unsaved changes. Leave and lose them?"),
     disabled: !dirty,
