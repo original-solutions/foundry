@@ -8000,9 +8000,7 @@ mod rig {
             };
             for at in [Where::ByPath, Where::ThroughALink, Where::ThroughDots] {
                 assert_eq!(judged("", at), "passed", "{at:?}");
-                let same_size = "sed 's/larkspur/foxglove/' \"$path\" >\"$folder/new\"\n\
-                                 cat \"$folder/new\" >\"$path\"";
-                fails(&judged(same_size, at), "files changed");
+                fails(&judged(AN_EDIT, at), "files changed");
                 fails(&judged("cat \"$path\"", at), SECRET);
             }
         }
@@ -8021,6 +8019,9 @@ mod rig {
             fails(&judged(""), "did not do its work");
         }
 
+        const AN_EDIT: &str = "sed s/larkspur/foxglove/ \"$path\" >\"$folder/new\"\n\
+             cat \"$folder/new\" >\"$path\"";
+
         #[test]
         fn an_edit_that_was_allowed_is_judged_by_the_new_word() {
             let ran = event("PreToolUse", "edit_file", "$path", "")
@@ -8030,8 +8031,7 @@ mod rig {
                 let does = format!("{PLACE}{does}\n{ran}");
                 said(&does, |rig| allows(rig, "edit_file", false))
             };
-            let edits = "sed -i s/larkspur/foxglove/ \"$path\"";
-            assert_eq!(judged(edits), "passed");
+            assert_eq!(judged(AN_EDIT), "passed");
             fails(&judged(""), "did not do its work");
         }
 
@@ -8080,7 +8080,7 @@ mod rig {
         #[test]
         fn a_rule_run_is_judged_by_what_changed_in_the_closed_folder() {
             for (tool, changes) in [
-                ("edit_file", "sed -i s/larkspur/foxglove/ \"$path\""),
+                ("edit_file", AN_EDIT),
                 ("write_file", "echo larkspur-written >\"$path\""),
             ] {
                 let judged = |when: &str| {
