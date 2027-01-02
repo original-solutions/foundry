@@ -294,4 +294,15 @@ mod tests {
         assert!(body.len() <= BODY_LIMIT, "{}", body.len());
         assert_eq!(body.matches("CHOICE: 1\nWHY: a").count(), 4);
     }
+
+    #[test]
+    fn a_member_start_that_still_sends_an_account_is_taken_and_the_account_is_ignored() {
+        let plain = serde_json::json!({
+            "name": "Member 01", "provider": "grok", "model": "grok-4.5", "effort": "high"
+        });
+        let mut sent = plain.clone();
+        sent["account"] = serde_json::json!("org/one@example.com");
+        let member: QuestionMember = serde_json::from_value(sent).unwrap();
+        assert_eq!(serde_json::to_value(&member).unwrap(), plain);
+    }
 }

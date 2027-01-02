@@ -37,7 +37,7 @@ const held = {
   other: { agents: [{ provider: "codex", models: [{ model: "gpt-6-mini", efforts: ["low"] }] }] },
 } as unknown as FleetState["held"];
 
-const members: CouncilSeat[] = [{ account: "c-work" }, { account: "x-work", codex: { model: "gpt-5.4", effort: "high" } }];
+const members: CouncilSeat[] = [{}, { codex: { model: "gpt-5.4", effort: "high" } }];
 const codex = { model: "gpt-5.4", effort: "high" };
 const keyboard = { id: "l-1", name: "Accessibility", question: "Can it be used with a keyboard?" };
 const ON: CouncilSettings = { members, gate: "advises" };
@@ -233,13 +233,13 @@ describe("the Council Review Gate page", () => {
   describe("the seats", () => {
     const four: CouncilSettings = { ...ON, seats: [{ lens: "correctness" }, { lens: "shipping_risk" }, { lens: "correctness", codex }, { lens: "intent" }] };
 
-    it("lists each seat with its lens, agent and account, model and effort", async () => {
-      await show({ council: { ...ON, seats: [{ lens: "correctness", account: "c-work" }, { lens: "intent", account: "x-work", codex }] } });
+    it("lists each seat with its lens, agent, model and effort", async () => {
+      await show({ council: { ...ON, seats: [{ lens: "correctness" }, { lens: "intent", codex }] } });
       expect(lensesShown()).toEqual(["Correctness", "Intent"]);
-      expect(shownIn("Correctness agent and account")).toBe("Claude · Work");
+      expect(shownIn("Correctness agent")).toBe("Claude");
       await waitFor(() => expect(control("Correctness model").textContent).toBe("Factory (opus)"));
       expect(shownIn("Correctness effort")).toBe("Factory (high)");
-      expect(shownIn("Intent agent and account")).toBe("Codex · Work");
+      expect(shownIn("Intent agent")).toBe("Codex");
       expect(control("Intent model").value).toBe("gpt-5.4");
       expect(control("Intent effort").value).toBe("high");
       expect(bar()).toBeNull();
@@ -255,12 +255,12 @@ describe("the Council Review Gate page", () => {
 
     it("saves one changed seat in a list that keeps every other seat as it is stored", async () => {
       const later = { provider: "antigravity", model: "gemini-3-pro" } as CouncilSeat["agent"];
-      const { posts } = await show({ council: { ...ON, seats: [{ lens: "correctness", account: "c-work" }, { lens: "intent", agent: later, account: "g-work" }, { lens: "shipping_risk", codex }] } });
+      const { posts } = await show({ council: { ...ON, seats: [{ lens: "correctness" }, { lens: "intent", agent: later }, { lens: "shipping_risk", codex }] } });
       await choose(control("Correctness effort"), "low");
       expect(within(bar()!).getByText("1 pending change")).toBeDefined();
       expect(within(bar()!).getByText("Changed seat 01 (Correctness).")).toBeDefined();
       await save();
-      expect(posts()).toEqual([{ seats: [{ lens: "correctness", effort: "low", account: "c-work" }, { lens: "intent", agent: later, account: "g-work" }, { lens: "shipping_risk", codex, account: "" }] }]);
+      expect(posts()).toEqual([{ seats: [{ lens: "correctness", effort: "low" }, { lens: "intent", agent: later }, { lens: "shipping_risk", codex }] }]);
       expect(bar()).toBeNull();
       expect(screen.getByText("Shadow review settings saved. All three seats will review the next pull request.")).toBeDefined();
     });
@@ -272,27 +272,27 @@ describe("the Council Review Gate page", () => {
       expect(screen.getByText("Shadow review settings saved. The seats review once the gate is on.")).toBeDefined();
     });
 
-    it("clears the account of a seat that changes its agent, asks for a model and an effort, and keeps the Claude model beside them", async () => {
-      const { posts } = await show({ council: { ...ON, seats: [{ lens: "correctness", account: "c-work", model: "opus" }] } });
-      await choose(control("Correctness agent and account"), "codex|");
+    it("asks a seat that changes its agent for a model and an effort, and keeps the Claude model beside them", async () => {
+      const { posts } = await show({ council: { ...ON, seats: [{ lens: "correctness", model: "opus" }] } });
+      await choose(control("Correctness agent"), "codex");
       await save();
       expect(within(rows()[0]!).getByText("Choose a Codex model and an effort for this seat.")).toBeDefined();
       await choose(control("Correctness model"), "gpt-5.4");
       await choose(control("Correctness effort"), "medium");
       await save();
-      expect(posts()).toEqual([{ seats: [{ lens: "correctness", model: "opus", codex: { model: "gpt-5.4", effort: "medium" }, account: "" }] }]);
+      expect(posts()).toEqual([{ seats: [{ lens: "correctness", model: "opus", codex: { model: "gpt-5.4", effort: "medium" } }] }]);
     });
 
     it("keeps the Claude model and effort stored beside a Codex seat's own when that seat changes", async () => {
       const { posts } = await show({ council: { ...ON, seats: [{ lens: "intent", model: "opus", effort: "max", codex }] } });
       await choose(control("Intent effort"), "medium");
       await save();
-      expect(posts()).toEqual([{ seats: [{ lens: "intent", model: "opus", effort: "max", codex: { model: "gpt-5.4", effort: "medium" }, account: "" }] }]);
+      expect(posts()).toEqual([{ seats: [{ lens: "intent", model: "opus", effort: "max", codex: { model: "gpt-5.4", effort: "medium" } }] }]);
     });
 
     it("brings the stored Claude model and effort back when a seat returns to Claude", async () => {
       const { posts } = await show({ council: { ...ON, seats: [{ lens: "intent", model: "opus", effort: "max", codex }] } });
-      await choose(control("Intent agent and account"), "claude|");
+      await choose(control("Intent agent"), "claude");
       expect([control("Intent model").textContent, control("Intent effort").value]).toEqual(["opus", "max"]);
       await save();
       expect((posts()[0] as CouncilSettings).seats).toEqual([expect.objectContaining({ lens: "intent", model: "opus", effort: "max" })]);
@@ -307,37 +307,34 @@ describe("the Council Review Gate page", () => {
       await click(within(screen.getByTestId("model-picker-popover")).getByRole("button", { name: /^Factory/ }));
       expect(control("Intent model").textContent).toBe("Factory (opus)");
       await save();
-      expect(posts()).toEqual([{ seats: [{ lens: "intent", account: "" }] }]);
+      expect(posts()).toEqual([{ seats: [{ lens: "intent" }] }]);
     });
 
     it("sends nothing while a seat is half chosen", async () => {
       const { posts } = await show();
-      await choose(control("Intent agent and account"), "codex|x-work");
+      await choose(control("Intent agent"), "codex");
       await save();
       expect(posts()).toEqual([]);
       expect(screen.getAllByText("Choose a Codex model and an effort for this seat.")).toHaveLength(1);
-      await choose(control("Intent agent and account"), "claude|");
+      await choose(control("Intent agent"), "claude");
       expect(bar()).toBeNull();
     });
 
-    it("offers the models of the machines signed in to the chosen account, and every one for none", async () => {
+    it("offers every model the listed machines report for the agent", async () => {
       await show();
-      const offered = () => [...control("Intent model").options].map((o) => o.value).filter(Boolean);
-      await choose(control("Intent agent and account"), "codex|x-home");
-      expect(offered()).toEqual(["gpt-6-mini"]);
-      await choose(control("Intent agent and account"), "codex|");
-      expect(offered().sort()).toEqual(["gpt-5.4", "gpt-6-mini"]);
+      await choose(control("Intent agent"), "codex");
+      expect([...control("Intent model").options].map((o) => o.value).filter(Boolean).sort()).toEqual(["gpt-5.4", "gpt-6-mini"]);
     });
 
     it("takes a typed Grok model with an effort, and posts both", async () => {
       const { posts } = await show({ council: { ...ON, seats: [{ lens: "intent" }] } });
-      await choose(control("Intent agent and account"), "grok|");
+      await choose(control("Intent agent"), "grok");
       const typed = control("Intent model") as unknown as HTMLInputElement;
       await write(typed, "grok-5");
       await act(async () => fireEvent.blur(typed));
       await choose(control("Intent effort"), "high");
       await save();
-      expect(posts()).toEqual([{ seats: [{ lens: "intent", agent: { provider: "grok", model: "grok-5", effort: "high" }, account: "" }] }]);
+      expect(posts()).toEqual([{ seats: [{ lens: "intent", agent: { provider: "grok", model: "grok-5", effort: "high" } }] }]);
     });
 
     describe("on Grok while machines report its models", () => {
@@ -347,13 +344,13 @@ describe("the Council Review Gate page", () => {
 
       it("offers every reported model with every effort, and posts the one picked", async () => {
         const { posts } = await show({ council: { ...ON, seats: [{ lens: "intent" }] }, more });
-        await choose(control("Intent agent and account"), "grok|");
+        await choose(control("Intent agent"), "grok");
         expect(listed("Intent model")).toEqual(["Choose a model", "grok-4.7", "grok-4.6"]);
         expect([...control("Intent effort").options].map((o) => o.value).filter(Boolean)).toEqual([...EFFORTS]);
         await choose(control("Intent model"), "grok-4.6");
         await choose(control("Intent effort"), "max");
         await save();
-        expect(posts()).toEqual([{ seats: [{ lens: "intent", agent: { provider: "grok", model: "grok-4.6", effort: "max" }, account: "" }] }]);
+        expect(posts()).toEqual([{ seats: [{ lens: "intent", agent: { provider: "grok", model: "grok-4.6", effort: "max" } }] }]);
       });
 
       it("keeps a stored model no machine reports, also on save", async () => {
@@ -370,7 +367,7 @@ describe("the Council Review Gate page", () => {
     it("asks an Antigravity seat for a model alone once those seats are open", async () => {
       seatsOn.antigravity = true;
       const { posts } = await show({ council: { ...ON, seats: [{ lens: "intent" }] } });
-      await choose(control("Intent agent and account"), "antigravity|");
+      await choose(control("Intent agent"), "antigravity");
       await save();
       expect(screen.getByText("Choose an Antigravity model for this seat.")).toBeDefined();
       expect(control("Intent effort").matches(":disabled")).toBe(true);
@@ -378,7 +375,7 @@ describe("the Council Review Gate page", () => {
       await write(typed, "gemini-3-pro");
       await act(async () => fireEvent.blur(typed));
       await save();
-      expect(posts()).toEqual([{ seats: [{ lens: "intent", agent: { provider: "antigravity", model: "gemini-3-pro" }, account: "" }] }]);
+      expect(posts()).toEqual([{ seats: [{ lens: "intent", agent: { provider: "antigravity", model: "gemini-3-pro" } }] }]);
     });
 
     it("still shows a stored model no machine reports", async () => {
@@ -439,11 +436,11 @@ describe("the Council Review Gate page", () => {
     });
 
     it("says what a seat changed elsewhere now runs on, when the lenses stayed the same", async () => {
-      const seats: LensSeat[] = [{ lens: "correctness", account: "c-work" }, { lens: "shipping_risk" }, { lens: "intent" }];
+      const seats: LensSeat[] = [{ lens: "correctness" }, { lens: "shipping_risk" }, { lens: "intent" }];
       const { savedElsewhere } = await show({ council: { ...ON, seats } });
       await choose(control("Intent effort"), "low");
-      await savedElsewhere({ ...ON, seats: [{ lens: "correctness", account: "x-work", codex }, ...seats.slice(1)] });
-      expect(screen.getByText("Seat 01 is now Correctness on Codex · Work, gpt-5.4, high.")).toBeDefined();
+      await savedElsewhere({ ...ON, seats: [{ lens: "correctness", codex }, ...seats.slice(1)] });
+      expect(screen.getByText("Seat 01 is now Correctness on Codex, gpt-5.4, high.")).toBeDefined();
       await savedElsewhere({ ...ON, seats: [seats[0]!, { lens: "shipping_risk", effort: "max" }, seats[2]!] });
       expect(screen.getByText("Seat 02 is now Shipping risk on Claude, the factory’s model, max.")).toBeDefined();
       expect(screen.queryByText(/^Seat 01 is now/)).toBeNull();
@@ -453,8 +450,8 @@ describe("the Council Review Gate page", () => {
       const seats: LensSeat[] = [{ lens: "correctness" }, { lens: "shipping_risk" }, { lens: "intent" }];
       const { savedElsewhere } = await show({ council: { ...ON, seats } });
       await choose(control("Intent effort"), "low");
-      await savedElsewhere({ ...ON, seats: [seats[1]!, { lens: "intent", account: "x-work", codex }] });
-      expect(screen.getByText("Seat 02 is now Intent on Codex · Work, gpt-5.4, high.")).toBeDefined();
+      await savedElsewhere({ ...ON, seats: [seats[1]!, { lens: "intent", codex }] });
+      expect(screen.getByText("Seat 02 is now Intent on Codex, gpt-5.4, high.")).toBeDefined();
       expect(screen.queryByText(/^Seat 01 is now/)).toBeNull();
     });
 
@@ -499,19 +496,67 @@ describe("the Council Review Gate page", () => {
     });
   });
 
+  describe("a seat's agent, with no account", () => {
+    const names = ["ant", "bee", "cat", "dog", "elk", "fox"];
+    const machines = names.map((name) => ({ id: name, name, listed: true, status: "online", workspaces: [] })) as unknown as MachineView[];
+    const grok = names.map((owner, n) => ({ ...account("grok", `work-${n}`, "Work", owner), status: "ready" }) as AccountRecord);
+    const runs = (provider: string, model: string) => ({ provider, models: [{ model }], seat: { can: true } });
+    const on = (facts: Record<string, object>) => facts as unknown as FleetState["held"];
+    const more = { accounts: grok, held: on({ ant: { sandbox: true, agents: [runs("grok", "grok-4.7")] }, bee: { sandbox: true, agents: [runs("grok", "grok-4.6")] }, cat: { sandbox: true, agents: [runs("codex", "gpt-5.4")] } }) };
+    const council: CouncilSettings = { ...ON, seats: [{ lens: "intent", agent: { provider: "grok", model: "grok-4.7", effort: "high" } }] };
+    const listed = (select: HTMLElement) => [...(select as HTMLSelectElement).options].map((o) => o.textContent);
+    const dialog = () => within(screen.getByTestId("seat-dialog"));
+
+    it("lists Grok once for six accounts of the same label on six machines", async () => {
+      await show({ council, machines, more });
+      expect(listed(control("Intent agent"))).toEqual(["Claude", "Codex", "Grok"]);
+      await press("Add seat");
+      expect(listed(dialog().getByLabelText("Agent"))).toEqual(["Claude", "Codex", "Grok"]);
+    });
+
+    it("says under the field which machines can run the agent", async () => {
+      await show({ council, machines, more });
+      expect(within(rows()[0]!).getByText("Runs on ant, bee.")).toBeDefined();
+      await press("Add seat");
+      await choose(dialog().getByLabelText("Agent"), "grok");
+      expect(dialog().getByText("Runs on ant, bee.")).toBeDefined();
+      await choose(dialog().getByLabelText("Agent"), "codex");
+      expect(dialog().getByText("No machine can run Codex now.")).toBeDefined();
+    });
+
+    it("adds and saves a seat on an agent no machine can run", async () => {
+      const { posts } = await show({ council, machines, more: { accounts: [], held: {} } });
+      await press("Add seat");
+      expect(dialog().getByText("No machine can run Claude now.")).toBeDefined();
+      await click(dialog().getByRole("button", { name: "Add seat" }));
+      await save();
+      expect(posts()).toEqual([{ seats: [{ ...council.seats![0] }, { lens: "correctness" }] }]);
+      expect(within(rows()[1]!).getByText("No machine can run Claude now.")).toBeDefined();
+    });
+
+    it("offers every model of the agent, and names the agent and no account over them", async () => {
+      await show({ council, machines, more });
+      expect(listed(control("Intent model"))).toEqual(["Choose a model", "grok-4.7", "grok-4.6"]);
+      await press("Add seat");
+      await choose(dialog().getByLabelText("Agent"), "grok");
+      await act(async () => fireEvent.keyDown(dialog().getByLabelText("Model on Grok"), { key: "Enter" }));
+      expect(within(screen.getByTestId("models-menu")).getAllByRole("menuitemradio").map((o) => o.textContent)).toEqual(["grok-4.7", "grok-4.6"]);
+      expect(document.body.textContent).not.toMatch(/this account|Work/);
+    });
+  });
+
   describe("adding a seat", () => {
     const dialog = () => within(screen.getByTestId("seat-dialog"));
 
-    it("adds a seat with the account, model and effort chosen in the dialog, and saves the list", async () => {
+    it("adds a seat with the agent, model and effort chosen in the dialog, and saves the list", async () => {
       const fleet = [ME, "other"].map((id) => ({ id, name: id, listed: true, status: "online", workspaces: [] })) as unknown as MachineView[];
       const { posts } = await show({ machines: fleet });
       await press("Add seat");
       expect(dialog().getByText("A fourth seat adds another independent review without blocking the PR.")).toBeDefined();
-      await click(dialog().getByRole("button", { name: /^Agent & connected account/ }));
-      await click(within(screen.getByTestId("accounts-menu")).getByRole("button", { name: /^Codex · Work, signed in on 1 of 2 machines$/ }));
+      await choose(dialog().getByLabelText("Agent"), "codex");
       const add = () => dialog().getByRole("button", { name: "Add seat" }) as HTMLButtonElement;
       expect(add().disabled).toBe(true);
-      await act(async () => fireEvent.keyDown(dialog().getByLabelText("Model on Codex · Work"), { key: "Enter" }));
+      await act(async () => fireEvent.keyDown(dialog().getByLabelText("Model on Codex"), { key: "Enter" }));
       const model = within(screen.getByTestId("models-menu")).getByRole("menuitemradio", { name: "gpt-5.4" });
       expect(document.activeElement).toBe(model);
       await act(async () => fireEvent.keyDown(model, { key: "Enter" }));
@@ -520,21 +565,19 @@ describe("the Council Review Gate page", () => {
       expect(screen.queryByTestId("seat-dialog")).toBeNull();
       expect(rows()).toHaveLength(4);
       expect(within(rows()[3]!).getByText("Added")).toBeDefined();
-      expect(within(bar()!).getByText("Added a Correctness seat using Codex · Work and gpt-5.4.")).toBeDefined();
+      expect(within(bar()!).getByText("Added a Correctness seat using Codex and gpt-5.4.")).toBeDefined();
       expect(posts()).toEqual([]);
       await save();
-      expect((posts()[0] as CouncilSettings).seats?.[3]).toEqual({ lens: "correctness", codex, account: "x-work" });
+      expect((posts()[0] as CouncilSettings).seats?.[3]).toEqual({ lens: "correctness", codex });
       expect(screen.getByText("Shadow review settings saved. All four seats will review the next pull request.")).toBeDefined();
     });
 
-    it("points out a seat that repeats an account and a lens", async () => {
-      await show({ council: { ...ON, seats: [{ lens: "correctness", account: "c-work" }] } });
+    it("points out a seat that repeats an agent and a lens", async () => {
+      await show({ council: { ...ON, seats: [{ lens: "correctness" }] } });
       await press("Add seat");
-      await click(dialog().getByRole("button", { name: /^Agent & connected account/ }));
-      await click(within(screen.getByTestId("accounts-menu")).getByRole("button", { name: /^Claude · Work/ }));
-      expect(dialog().getByTestId("seat-advice").textContent).toBe("Seat 01 uses this account and lens. Choose another provider for an independent perspective.");
+      expect(dialog().getByTestId("seat-advice").textContent).toBe("Seat 01 uses this agent and lens. Choose another provider for an independent perspective.");
       await click(within(dialog().getByRole("radiogroup", { name: "Review lens" })).getByRole("radio", { name: /^Intent/ }));
-      expect(dialog().getByTestId("seat-advice").textContent).not.toContain("uses this account and lens");
+      expect(dialog().getByTestId("seat-advice").textContent).not.toContain("uses this agent and lens");
     });
 
     it("adds nothing on Cancel", async () => {
@@ -622,7 +665,7 @@ describe("the Council Review Gate page", () => {
     });
 
     it("opens each seat a lens holds from that lens, and edits that seat alone", async () => {
-      const held: LensSeat[] = [{ lens: "correctness" }, { lens: "intent" }, { lens: "correctness", account: "x-work", codex }];
+      const held: LensSeat[] = [{ lens: "correctness" }, { lens: "intent" }, { lens: "correctness", codex }];
       const { posts } = await show({ council: { ...ON, seats: held } });
       await press("Correctness");
       await press(/^Seat 03/, dialog());
@@ -631,9 +674,9 @@ describe("the Council Review Gate page", () => {
       await press("Done", seat);
       await save();
       expect((posts()[0] as CouncilSettings).seats).toEqual([
-        { lens: "correctness", account: "" },
-        { lens: "intent", account: "" },
-        { lens: "correctness", account: "x-work", codex: { model: "gpt-5.4", effort: "medium" } },
+        { lens: "correctness" },
+        { lens: "intent" },
+        { lens: "correctness", codex: { model: "gpt-5.4", effort: "medium" } },
       ]);
     });
 
@@ -680,7 +723,7 @@ describe("the Council Review Gate page", () => {
       const { posts } = await show({ more: speaks(COUNCIL_GATE_SINCE - 1), machines: acting });
       expect(screen.getByText(new RegExp(`speaks protocol ${COUNCIL_GATE_SINCE}`))).toBeDefined();
       expect(gate().disabled).toBe(true);
-      for (const name of ["Correctness lens", "Correctness agent and account", "Correctness model", "Correctness effort", "Remove Correctness"]) expect(control(name).matches(":disabled")).toBe(true);
+      for (const name of ["Correctness lens", "Correctness agent", "Correctness model", "Correctness effort", "Remove Correctness"]) expect(control(name).matches(":disabled")).toBe(true);
       for (const button of screen.getAllByRole("button", { name: /Add (seat|lens)/ })) expect((button as HTMLButtonElement).disabled).toBe(true);
       expect(posts()).toEqual([]);
     });
@@ -718,15 +761,14 @@ describe("the Council Review Gate page", () => {
       await choose(dialog.getByLabelText("Effort"), "low");
       await press("Done", dialog);
       await save();
-      expect((posts()[0] as CouncilSettings).seats?.[2]).toEqual({ lens: "intent", effort: "low", account: "" });
+      expect((posts()[0] as CouncilSettings).seats?.[2]).toEqual({ lens: "intent", effort: "low" });
     });
 
     it("brings the stored Claude model and effort back in a dialog too", async () => {
       const { posts } = await show({ council: { ...ON, seats: [{ lens: "intent", model: "opus", effort: "max", codex }] }, narrow: true });
       await press("Edit Intent");
       const dialog = within(screen.getByRole("dialog"));
-      await click(dialog.getByRole("button", { name: /^Agent & connected account/ }));
-      await click(within(screen.getByTestId("accounts-menu")).getByRole("button", { name: /^Claude/ }));
+      await choose(dialog.getByLabelText("Agent"), "claude");
       expect((dialog.getByLabelText("Effort") as HTMLSelectElement).value).toBe("max");
       await press("Done", dialog);
       await save();
@@ -741,7 +783,7 @@ describe("the Council Review Gate page", () => {
       await choose(dialog.getByLabelText("Effort"), "");
       await press("Done", dialog);
       await save();
-      expect(posts()).toEqual([{ seats: [{ lens: "intent", model: "opus", account: "" }] }]);
+      expect(posts()).toEqual([{ seats: [{ lens: "intent", model: "opus" }] }]);
     });
 
     it("still refuses a seat's edit after a visit to Add lens when the list changed elsewhere on the way", async () => {
@@ -804,7 +846,7 @@ describe("the Council Review Gate page", () => {
         const spot = setting.href.split("#")[1]!;
         const [, lens, part] = /^(.*)_(agent|model|effort)$/.exec(spot)!;
         const label = { correctness: "Correctness", shipping_risk: "Shipping risk", intent: "Intent" }[lens!]!;
-        await waitFor(() => expect(document.activeElement).toBe(control(`${label} ${part === "agent" ? "agent and account" : part}`)));
+        await waitFor(() => expect(document.activeElement).toBe(control(`${label} ${part}`)));
         view.unmount();
       }
     });

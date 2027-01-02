@@ -832,3 +832,40 @@ mod a_plan_needs_a_worker_that_takes_it {
         }
     }
 }
+
+mod the_machine_picks_the_account {
+    use serde_json::json;
+
+    use super::*;
+
+    fn stored(provider: &str, model: &str, account: &str) -> CouncilSeat {
+        serde_json::from_value(json!({
+            "agent": { "provider": provider, "model": model, "effort": "high" },
+            "account": account
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_member_stored_with_an_account_of_one_machine_is_ready_on_another() {
+        let mut fleet = Fleet::new();
+        let a = fleet.machine("a", runs(vec![can(Provider::Grok)]));
+        let b = fleet.machine("b", behind_a_gateway(vec![can(Provider::Grok)]));
+        fleet.account(a, Provider::Grok, "one@a.dev", AccountStatus::Ready);
+        fleet.account(b, Provider::Grok, "two@b.dev", AccountStatus::Ready);
+        let list = [claude("opus"), stored("grok", "grok-4.5", "org/one@a.dev")];
+        assert_eq!(fleet.ready(&list), [b]);
+        assert!(fleet.answers(&list));
+    }
+
+    #[test]
+    fn a_stored_account_at_its_limit_is_not_waited_for_while_another_is_ready() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", runs(vec![can(Provider::Grok)]));
+        let full = fleet.account(mac, Provider::Grok, "full", AccountStatus::AtLimit);
+        fleet.account(mac, Provider::Grok, "free", AccountStatus::Ready);
+        let list = [stored("grok", "grok-4.5", &full.to_string())];
+        let waits = at_limit_on(&wanted(&list), &fleet.settings, &fleet.view(), mac);
+        assert!(waits.is_empty(), "{waits:?}");
+    }
+}

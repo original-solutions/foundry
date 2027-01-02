@@ -591,6 +591,71 @@ mod gate {
     }
 }
 
+mod no_account {
+    use super::*;
+
+    fn stored_with_accounts() -> CouncilSettings {
+        let mut member = grok();
+        member["account"] = json!("org-1/gone@example.com");
+        let mut seat = member.clone();
+        seat["lens"] = json!("intent");
+        serde_json::from_value(json!({ "seats": [seat], "members": [member] })).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_body_that_still_sends_an_account_is_taken_and_the_account_is_ignored() {
+        for account in [
+            json!("org-1/one@example.com"),
+            json!("not a key"),
+            json!(""),
+            json!(null),
+            json!(7),
+        ] {
+            let served = Served::new().await;
+            let mut member = grok();
+            member["account"] = account.clone();
+            let mut seat = member.clone();
+            seat["lens"] = json!("intent");
+            let council = saved(&served, json!({ "seats": [seat], "members": [member] })).await;
+            assert_eq!(council.seats()[0].seat, on_grok(), "{account}");
+            assert_eq!(council.members, [on_grok()], "{account}");
+
+            let mut each = whole();
+            each["intent"] = json!({ "model": "opus", "account": account });
+            let council = saved(&served, each).await;
+            assert_eq!(council.seats()[2].seat, on_claude("opus"), "{account}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_save_over_a_stored_account_is_taken_and_drops_it() {
+        for body in [
+            json!({ "seats": [{ "lens": "intent" }] }),
+            json!({ "members": [grok()] }),
+            whole(),
+        ] {
+            let served = Served::new().await;
+            served.hold(stored_with_accounts());
+            let council = saved(&served, body.clone()).await;
+            let written = serde_json::to_string(&council).unwrap();
+            assert!(!written.contains("account"), "{body} stored {written}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_member_stored_with_an_account_no_machine_has_runs_where_its_agent_is_signed_in() {
+        let served = Served::new().await;
+        able(&served, &["two@example.com"]);
+        let mut held = stored_with_accounts();
+        held.members.push(on_claude("opus"));
+        served.hold(held);
+        for asked in ["GET /api/council/members", "GET /api/council/seats"] {
+            let (status, answer) = served.ask(asked, String::new()).await;
+            assert_eq!((status, answer), (200, json!({})), "{asked}");
+        }
+    }
+}
+
 mod accounts {
     use super::*;
 

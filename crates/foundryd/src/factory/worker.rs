@@ -6934,4 +6934,20 @@ mod agent_providers {
         };
         assert_eq!(serde_json::to_value(&codex).unwrap()["provider"], "codex");
     }
+
+    #[test]
+    fn a_seat_start_that_still_sends_an_account_is_taken_and_the_account_is_ignored() {
+        let plain = serde_json::json!({
+            "lens": "intent", "provider": "grok", "model": "grok-4.5", "effort": "high"
+        });
+        for account in [
+            serde_json::json!("org/one@example.com"),
+            serde_json::json!("not a key"),
+        ] {
+            let mut sent = plain.clone();
+            sent["account"] = account;
+            let seat: CouncilSeatStart = serde_json::from_value(sent.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&seat).unwrap(), plain, "{sent}");
+        }
+    }
 }

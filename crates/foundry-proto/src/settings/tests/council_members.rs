@@ -149,3 +149,43 @@ fn a_projects_gate_is_empty_until_it_has_its_own_and_an_own_off_is_kept() {
     assert_eq!(serde_json::to_value(&own).unwrap()["council_gate"], "off");
     assert_round_trip(&own);
 }
+
+mod no_account {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn named(key: &str) -> Value {
+        json!({ "model": "opus", "effort": "high", "account": key })
+    }
+
+    #[test]
+    fn a_stored_account_is_read_past_and_the_next_write_drops_it() {
+        let members = json!([named("org/two"), { "account": "org/three" }]);
+        for (stored, written) in [
+            (
+                json!({ "intent": named("org/one"), "members": members }),
+                json!({
+                    "intent": { "model": "opus", "effort": "high" },
+                    "members": [{ "model": "opus", "effort": "high" }, {}]
+                }),
+            ),
+            (
+                json!({ "seats": [
+                    { "lens": "intent", "model": "opus", "account": "org/one" },
+                    { "lens": "intent", "account": "not a key" }
+                ] }),
+                json!({ "seats": [{ "lens": "intent", "model": "opus" }, { "lens": "intent" }] }),
+            ),
+        ] {
+            let read: CouncilSettings = serde_json::from_value(stored.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&read).unwrap(), written, "{stored}");
+        }
+    }
+
+    #[test]
+    fn a_seat_with_only_a_stored_account_is_empty() {
+        let seat: CouncilSeat = serde_json::from_value(json!({ "account": "org/one" })).unwrap();
+        assert_eq!(seat, CouncilSeat::default());
+    }
+}
