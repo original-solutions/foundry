@@ -472,6 +472,13 @@ describe("the experiments in the settings search", () => {
     expect(found(["unlocks"])?.value).toBe("On");
   });
 
+  it("finds Click away to close on Settings → Labs, off until it is on", () => {
+    const found = (experiments?: string[]) => named(settingsToFind({ ...base, experiments }), "Click away to close", "Labs");
+    expect(found()).toMatchObject({ value: "Off", href: "/settings/labs#clickAway" });
+    expect(found(["unlocks"])?.value).toBe("Off");
+    expect(found(["clickAway"])?.value).toBe("On");
+  });
+
   it("follows the switch through useSettingsToFind", () => {
     const client = new QueryClient();
     const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
@@ -483,6 +490,7 @@ describe("the experiments in the settings search", () => {
 
   it("marks the experiment's place on the page and nothing else", () => {
     expect(spotOn("labs")("#unlocks")).toEqual({ mark: "unlocks", kept: false });
+    expect(spotOn("labs")("#clickAway")).toEqual({ mark: "clickAway", kept: false });
     expect(spotOn("labs")("#other")).toBeUndefined();
   });
 });

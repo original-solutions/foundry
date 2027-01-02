@@ -351,15 +351,15 @@ A session can note what it learned about a skill. Foundry gives it a lessons fil
 - **Lessons** opens a skill's lessons. A long lesson shows its first lines, and **Show all** opens the rest. Each names its project and date.
 - **Discard** asks first. Click **Discard lesson** to confirm, or **Cancel**.
 
-One machine writes the lessons: the one that holds your skills source, the git clone the hub's skills come from. Turn it on there:
+One machine writes the lessons: the one that holds your skills source, the git clone the hub's skills come from. Turn automatic writing on there, once:
 
 ```bash
 foundryd lessons write-here on
 ```
 
-That machine adds each lesson to `references/field-lessons.md` in the skill's source folder, then the lesson leaves the page. It only appends, and it never commits: the lessons wait in the clone for you to fold them into the skill and commit. It skips a skill whose folder is not inside a git work tree, and a lesson for a skill its hub does not hold stays on the page until you discard it. `foundryd lessons write-here off` turns it off.
+The command is a switch: it stays on until you turn it off with `foundryd lessons write-here off`. While it is on, that machine adds each new lesson to `references/field-lessons.md` in the skill's source folder, then the lesson leaves the page. It only appends, and it never commits: the lessons wait in the clone for you to fold them into the skill and commit. It skips a skill whose folder is not inside a git work tree: the command warns you when it finds such skills, or no skills at all, on that machine. A lesson for such a skill, and one for a skill its hub does not hold, stays on the page until you discard it.
 
-The band says when no machine has it on: `No machine writes lessons. Run foundryd lessons write-here on on the machine that holds your skills source.` When two do, it reads `Mac and VPS both write lessons. Turn it off on one.`, since each would add the same lesson to its own folders. With more than two, it reads `Mac, VPS and Pi all write lessons. Leave it on for one.`
+When no machine has it on, the band says so: `No machine writes lessons yet. To have them written to your skills automatically, run this once on the machine that holds your skills source:` Under that it shows the command with a **Copy** button, and then `From then on, that machine adds each new lesson to the skill's references/field-lessons.md by itself. It never commits.` When two machines have it on, it reads `Mac and VPS both write lessons. Turn it off on one.`, since each would add the same lesson to its own folders. With more than two, it reads `Mac, VPS and Pi all write lessons. Leave it on for one.`
 
 ## Machines
 
@@ -737,6 +737,8 @@ Nothing is sent until these have been saved once. Until then the page says so, a
 
 ## Labs
 
-New features you can try before they change Foundry for everyone. Every experiment starts off. Its switch saves at once, for this browser only, and you can turn it off at any time. The top of the page says how many are on, such as `1 of 1 enabled`. If the browser refuses to store the choice, it lasts until you reload the page.
+New features you can try before they change Foundry for everyone. Every experiment starts off. Its switch saves at once, for this browser only, and you can turn it off at any time. The top of the page says how many are on, such as `1 of 2 enabled`. If the browser refuses to store the choice, it lasts until you reload the page.
 
 **What this unlocks** names the waiting issues under each blocker on the board, whichever column it is in. Without it, **Up next** shows only how many there are. The page has a preview of it, and **Open the board** takes you to the column with the first names. [Set what is up next](board.md#set-what-is-up-next) says how to read the names.
+
+**Click away to close** closes a card's peek when you click empty space on the board, such as the gap between two columns. `Esc` and the close button still work. **Open the board** takes you there. The peek stays open while you select text in it, and while it holds text you typed and did not send or a council finding you ticked. [Peek at a card](board.md#peek-at-a-card) has more.

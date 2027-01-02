@@ -80,7 +80,7 @@ describe("the Labs page", () => {
     const page = screen.getByRole("region", { name: "Labs" });
     expect(within(page).getByRole("heading", { level: 2 }).textContent).toBe("Labs");
     expect(within(page).getByText("Try new features in this browser. Every experiment starts off and can be turned off at any time.")).toBeDefined();
-    expect(within(page).getByText("0 of 1 enabled")).toBeDefined();
+    expect(within(page).getByText("0 of 2 enabled")).toBeDefined();
     expect(within(page).getByText("Your choice applies only to this browser. Other people and machines keep their own settings.")).toBeDefined();
   });
 
@@ -101,13 +101,13 @@ describe("the Labs page", () => {
     fireEvent.click(toggle());
     expect(localStorage.getItem("foundry.labs")).toBe('{"unlocks":true}');
     expect(toggle().checked).toBe(true);
-    expect(screen.getByText("1 of 1 enabled")).toBeDefined();
+    expect(screen.getByText("1 of 2 enabled")).toBeDefined();
     expect(within(card()).getByText("On")).toBeDefined();
     expect(within(card()).getByText("Preview enabled")).toBeDefined();
     expect(within(card()).getByText("Open the board to see the issue names below each blocker.")).toBeDefined();
     expect(within(card()).queryByText("Off by default")).toBeNull();
     fireEvent.click(toggle());
-    expect(screen.getByText("0 of 1 enabled")).toBeDefined();
+    expect(screen.getByText("0 of 2 enabled")).toBeDefined();
     expect(fetched).not.toHaveBeenCalled();
   });
 
@@ -117,7 +117,7 @@ describe("the Labs page", () => {
     });
     await show();
     fireEvent.click(toggle());
-    expect(screen.getByText("1 of 1 enabled")).toBeDefined();
+    expect(screen.getByText("1 of 2 enabled")).toBeDefined();
   });
 
   it("draws the sample hidden from screen readers, behind one sentence", async () => {
@@ -172,6 +172,65 @@ describe("the Labs page", () => {
   it("lands on the switch from Jump to", async () => {
     await show("/settings/labs#unlocks");
     await waitFor(() => expect(document.activeElement).toBe(toggle()));
+  });
+
+  describe("Click away to close", () => {
+    const away = () => screen.getByRole("region", { name: "Click away to close" });
+    const flip = () => screen.getByRole<HTMLInputElement>("switch", { name: "Click away to close" });
+    const board = () => within(away()).getByRole("link", { name: "Open the board" });
+
+    it("comes after What this unlocks, off by default", async () => {
+      await show();
+      expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["What this unlocks", "Click away to close"]);
+      expect(within(away()).getByText("Close a card’s peek by clicking empty space on the board. Esc and the close button still work.")).toBeDefined();
+      expect(flip().checked).toBe(false);
+      expect(within(away()).getByText("Off by default")).toBeDefined();
+      expect(within(away()).getByText("Turn on to close a card's peek by clicking empty space on the board.")).toBeDefined();
+    });
+
+    it("turns on by itself, and counts beside the first", async () => {
+      await show();
+      fireEvent.click(flip());
+      expect(localStorage.getItem("foundry.labs")).toBe('{"clickAway":true}');
+      expect(toggle().checked).toBe(false);
+      expect(screen.getByText("1 of 2 enabled")).toBeDefined();
+      expect(within(away()).getByText("Preview enabled")).toBeDefined();
+      expect(within(away()).getByText("Click empty space on the board to close a card's peek.")).toBeDefined();
+      fireEvent.click(toggle());
+      expect(screen.getByText("2 of 2 enabled")).toBeDefined();
+    });
+
+    it("draws its sample hidden from screen readers, behind one sentence", async () => {
+      await show();
+      expect(away().querySelector("[data-drawing]")!.getAttribute("aria-hidden")).toBe("true");
+      const said = away().querySelector("[data-testid=labs-preview] .sr-only")!;
+      expect(said.textContent).toBe("Sample: a click on empty space between the board's columns closes the peek at #2411 API reference access rules.");
+      expect(said.closest("[aria-hidden]")).toBeNull();
+    });
+
+    it("draws the click in the Personal colour while off and in green while on", async () => {
+      await show();
+      const mark = () => away().querySelector("[data-drawing-click]")!.className;
+      expect(mark()).toContain("text-(--set-personal)");
+      fireEvent.click(flip());
+      expect(mark()).toContain("text-(--set-ok-text)");
+      expect(mark()).not.toContain("--set-personal");
+    });
+
+    it("opens the board, from an outlined link while off and a filled one while on", async () => {
+      await show();
+      expect(board().className).toContain(linkButton);
+      fireEvent.click(flip());
+      expect(board().className).toContain(filledLinkButton);
+      fireEvent.click(board());
+      await waitFor(() => expect(screen.getByLabelText("path").textContent).toBe("/"));
+      expect(inView(["merge", "next"])).toBe("merge");
+    });
+
+    it("lands on its switch from Jump to", async () => {
+      await show("/settings/labs#clickAway");
+      await waitFor(() => expect(document.activeElement).toBe(flip()));
+    });
   });
 
   describe("while the experiment is on, the line below Preview enabled", () => {
