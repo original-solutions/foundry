@@ -684,7 +684,7 @@ describe("flow card title", () => {
         });
       });
 
-      it("hands a press of Whole reason to the card's onPick, as a click on the card does", async () => {
+      it("hands a press of Whole reason to the card's onPick and asks it to keep the peek open", async () => {
         const onPick = vi.fn();
         await renderApp(
           <Shell.Provider value={noShell}>
@@ -695,6 +695,7 @@ describe("flow card title", () => {
         fireEvent.click(screen.getByRole("button", { name: "Whole reason" }));
         expect(onPick).toHaveBeenCalledTimes(1);
         expect(onPick.mock.calls[0][0].type).toBe("click");
+        expect(onPick.mock.calls[0][1]).toBe(true);
       });
     });
 

@@ -34,6 +34,8 @@ const test = settingsTest({
   events: [{ type: "factory_status", protocol: (fleet.snapshot as unknown as { protocol: number }).protocol, status: factory }],
 });
 
+const second = "Click away to close";
+
 const toggle = (pane: Locator) => pane.getByRole("switch", { name: "What this unlocks" });
 
 async function turnOn(pane: Locator) {
@@ -42,14 +44,6 @@ async function turnOn(pane: Locator) {
   await toggle(pane).blur();
   await pane.page().mouse.move(0, 0);
 }
-
-const undrawn = {
-  reference: { blank: ["Try new features in this browser. Every "] },
-  app: (pane: Locator) => ({
-    remove: [pane.getByRole("region", { name: "On every machine" })],
-    blank: [pane.getByText(/^Try new features before they change Foundry for everyone\./)],
-  }),
-};
 
 const box = async (part: Locator) => (await part.boundingBox())!;
 
@@ -62,21 +56,29 @@ async function expectDrawn(pane: Locator, name: string, part: Locator, drawn: { 
   if (drawn.height !== undefined) close(height, drawn.height, "height");
 }
 
+const oneExperiment = (count: string) => ({
+  reference: { blank: [count, "Try new features in this browser. Every "] },
+  app: (pane: Locator) => ({
+    remove: [pane.getByRole("region", { name: second }), pane.getByRole("region", { name: "On every machine" })],
+    blank: [pane.getByText(/^\d of 2 enabled$/), pane.getByText(/^Try new features before they change Foundry for everyone\./)],
+  }),
+});
+
 for (const theme of themes) {
   test(`${theme}: Settings → Labs matches its frame`, async ({ page, guard }) => {
-    await compareSettings(page, guard, { theme, frame: "labs", open: "/settings/labs", ...undrawn });
+    await compareSettings(page, guard, { theme, frame: "labs", open: "/settings/labs", ...oneExperiment("0 of 1 enabled") });
   });
 
   test(`${theme}: Settings → Labs with the experiment on matches its frame`, async ({ page, guard }) => {
     await compareSettings(page, guard, {
       theme,
       frame: "labs-on",
+      ...oneExperiment("1 of 1 enabled"),
       open: async (page, guard, theme) => {
         const pane = await openSettings(page, guard, theme, "/settings/labs");
         await turnOn(pane);
         return pane;
       },
-      ...undrawn,
     });
   });
 
@@ -102,6 +104,7 @@ for (const theme of themes) {
       state: card.getByText("Off by default"),
       hint: card.getByText(/^Turn on to see/),
       open,
+      next: pane.getByRole("region", { name: second }),
       note: pane.getByText(/^Your choice applies only to this browser\./),
     };
     const tops: number[] = [];

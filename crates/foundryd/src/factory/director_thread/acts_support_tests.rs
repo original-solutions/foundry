@@ -56,6 +56,7 @@ pub(crate) fn replied(store: &Arc<Mutex<Store>>, me: MachineId, said: &str, item
                 actions: listed.actions,
                 left: listed.left,
                 follow_up: false,
+                decision: None,
             },
         )
         .unwrap();

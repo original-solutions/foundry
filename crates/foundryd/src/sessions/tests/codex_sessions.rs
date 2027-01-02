@@ -691,7 +691,7 @@ mod seats {
         CouncilStart {
             provider: Provider::Codex,
             project: ProjectId::random(),
-            lens: CouncilLens::Correctness,
+            lens: Some(CouncilLens::Correctness),
             label: "correctness".into(),
             model: MODEL.into(),
             effort: "high".into(),
@@ -701,8 +701,16 @@ mod seats {
     }
 
     async fn start_seat(c: &Codex, first: Message) -> Result<SessionId, SessionError> {
+        start_as(c, starts(None), first).await
+    }
+
+    async fn start_as(
+        c: &Codex,
+        start: CouncilStart,
+        first: Message,
+    ) -> Result<SessionId, SessionError> {
         c.f.sessions
-            .start_council_session(c.workspace, c.f.worktree.path(), starts(None), first)
+            .start_council_session(c.workspace, c.f.worktree.path(), start, first)
             .await
     }
 
@@ -823,6 +831,37 @@ mod seats {
             )
         );
         assert!(!crate::skills::folder(c.f.data.path(), id).exists());
+    }
+
+    #[tokio::test]
+    async fn a_council_member_starts_under_a_seats_profile_with_no_github_token() {
+        let c = Codex::acting(TOKENS_SCRIPT).await;
+        c.hold(Some(&key(None)));
+        let member = CouncilStart {
+            lens: None,
+            label: "Member 01".into(),
+            ..starts(None)
+        };
+
+        let id = start_as(&c, member, brief()).await.unwrap();
+
+        let seen = seen(&c.f, id).await;
+        assert_eq!(args(&seen)[..2], ["-p".to_owned(), format!("foundry-{id}")]);
+        assert_blank_github_tokens(&seen);
+        let program = codex::program_folder(
+            &c.f.sessions.inner.config.codex,
+            std::env::var_os("PATH").as_deref(),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(c.profile(id)).unwrap(),
+            codex::tests::seat_profile(
+                &c.f.worktree.path().canonicalize().unwrap(),
+                &messages(&c, id),
+                &program,
+                &c.f.curl_file(id),
+            )
+        );
     }
 
     #[tokio::test]

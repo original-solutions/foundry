@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::factory::{GivenAnswer, IssueKey, RunId};
+use crate::factory::{GivenAnswer, IssueKey, Provider, RunId};
 use crate::ids::{MachineId, ProjectId, SessionId};
 use crate::settings::Stamp;
 
@@ -109,6 +109,16 @@ pub struct DirectorReply {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(as = "Option<bool>", optional))]
     pub follow_up: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub decision: Option<CouncilPlace>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct CouncilPlace {
+    pub reply: Stamp,
+    pub index: u32,
 }
 
 fn is_zero(count: &u32) -> bool {
@@ -175,6 +185,21 @@ pub enum DirectorAct {
         repo: String,
         note: String,
     },
+    Council {
+        question: String,
+        choices: Vec<String>,
+        leaning: u32,
+        why: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(
+            any(test, feature = "ts"),
+            ts(as = "Option<Vec<DirectorIssue>>", optional)
+        )]
+        issues: Vec<DirectorIssue>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(any(test, feature = "ts"), ts(as = "Option<Vec<RunId>>", optional))]
+        runs: Vec<RunId>,
+    },
     NotTaken {
         name: String,
         reason: String,
@@ -189,6 +214,7 @@ impl DirectorAct {
             Self::Comment { .. } | Self::Close { .. } => crate::messages::DIRECTOR_COMMENTS_SINCE,
             Self::QueueNote { .. } => crate::messages::QUEUE_NOTE_SINCE,
             Self::Message { .. } => crate::messages::DIRECTOR_MESSAGE_SINCE,
+            Self::Council { .. } => crate::messages::COUNCIL_ASK_SINCE,
             Self::Retry { .. }
             | Self::Resume { .. }
             | Self::Answer { .. }
@@ -198,6 +224,51 @@ impl DirectorAct {
             | Self::Unknown => crate::messages::DIRECTOR_ACTS_SINCE,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct DirectorIssue {
+    pub repo: String,
+    pub issue: IssueKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct CouncilVote {
+    pub member: String,
+    pub provider: Provider,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub choice: Option<u32>,
+    pub why: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct CouncilAsked {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub turn_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub given_at: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(any(test, feature = "ts"), ts(as = "Option<u32>", optional))]
+    pub given_back: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub machine: Option<MachineId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(as = "Option<Vec<CouncilVote>>", optional)
+    )]
+    pub votes: Vec<CouncilVote>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub decided: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,6 +299,9 @@ pub struct DirectorAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub council: Option<CouncilAsked>,
     #[serde(flatten)]
     pub state: DirectorActionState,
 }
@@ -377,6 +451,7 @@ mod tests {
             actions: Vec::new(),
             left: 0,
             follow_up: false,
+            decision: None,
         }
     }
 
@@ -739,6 +814,7 @@ pub(crate) mod director_acts {
             releases: Vec::new(),
             result: None,
             state,
+            council: None,
         }
     }
 
@@ -976,6 +1052,7 @@ pub(crate) mod director_acts {
             actions: Vec::new(),
             left: 0,
             follow_up: false,
+            decision: None,
         };
         let json = serde_json::to_value(&plain).unwrap();
         for field in ["actions", "left", "follow_up"] {
@@ -1045,5 +1122,117 @@ mod director_message {
             "Two tests."
         );
         assert_round_trip(&answered);
+    }
+}
+
+#[cfg(test)]
+mod council_question {
+    use serde_json::json;
+
+    use super::director_acts::action;
+    use super::*;
+    use crate::assert_round_trip;
+    use crate::factory::FactoryBody;
+    use crate::messages::COUNCIL_ASK_SINCE;
+
+    fn question() -> DirectorAct {
+        DirectorAct::Council {
+            question: "Keep the old column?".into(),
+            choices: vec!["Keep it".into(), "Drop it".into()],
+            leaning: 2,
+            why: "Nothing reads it.".into(),
+            issues: vec![DirectorIssue {
+                repo: "acme/app".into(),
+                issue: 12.into(),
+            }],
+            runs: vec![RunId::new("acme/app", 12, 1).unwrap()],
+        }
+    }
+
+    fn vote(choice: Option<u32>) -> CouncilVote {
+        CouncilVote {
+            member: "Opus".into(),
+            provider: Provider::Claude,
+            model: "opus".into(),
+            choice,
+            why: "It is unused.".into(),
+        }
+    }
+
+    #[test]
+    fn a_question_names_its_choices_its_leaning_and_what_it_is_about() {
+        let json = json!({
+            "do": "council",
+            "question": "Keep the old column?",
+            "choices": ["Keep it", "Drop it"],
+            "leaning": 2,
+            "why": "Nothing reads it.",
+            "issues": [{"repo": "acme/app", "issue": 12}],
+            "runs": [RunId::new("acme/app", 12, 1).unwrap()],
+        });
+        assert_eq!(serde_json::to_value(question()).unwrap(), json);
+        assert_round_trip(&question());
+    }
+
+    #[test]
+    fn a_question_needs_the_council_ask_protocol() {
+        let record = FactoryBody::DirectorAction(DirectorAction {
+            act: question(),
+            ..action(DirectorActionState::Asked)
+        });
+        assert_eq!(record.since(), COUNCIL_ASK_SINCE);
+    }
+
+    #[test]
+    fn an_action_keeps_each_vote_and_one_without_a_council_still_parses() {
+        let plain = action(DirectorActionState::Done);
+        let json = serde_json::to_value(&plain).unwrap();
+        assert!(json.get("council").is_none(), "{json}");
+        let asked = DirectorAction {
+            act: question(),
+            council: Some(CouncilAsked {
+                turn_at: Some("2027-01-02T09:00:00.000Z".into()),
+                given_at: Some("2027-01-02T09:01:00.000Z".into()),
+                given_back: 0,
+                machine: Some(MachineId(Uuid::from_u128(3))),
+                votes: vec![vote(Some(2)), vote(None)],
+                decided: None,
+            }),
+            ..plain
+        };
+        let json = serde_json::to_value(&asked).unwrap();
+        assert_eq!(json["council"]["votes"][0]["choice"], 2);
+        assert!(json["council"]["votes"][1].get("choice").is_none());
+        assert!(json["council"].get("decided").is_none());
+        assert!(json["council"].get("given_back").is_none());
+        assert_round_trip(&asked);
+    }
+
+    #[test]
+    fn a_reply_says_which_decision_it_carries_out() {
+        let plain = DirectorReply {
+            message: DirectorMessageId(Uuid::from_u128(5)),
+            place: Stamp {
+                seq: 9,
+                by: MachineId(Uuid::from_u128(1)),
+            },
+            at: "2027-01-02T09:00:00.000Z".into(),
+            answer: DirectorAnswer::Answered { text: "Ok.".into() },
+            work: None,
+            actions: Vec::new(),
+            left: 0,
+            follow_up: false,
+            decision: None,
+        };
+        let json = serde_json::to_value(&plain).unwrap();
+        assert!(json.get("decision").is_none(), "{json}");
+        assert_round_trip(&plain);
+        assert_round_trip(&DirectorReply {
+            decision: Some(CouncilPlace {
+                reply: plain.place,
+                index: 3,
+            }),
+            ..plain
+        });
     }
 }

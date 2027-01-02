@@ -273,7 +273,15 @@ describe("SettingsSkills drawn rows", () => {
 });
 
 describe("SettingsSkills lessons band", () => {
-  const NONE = "No machine writes lessons. Run foundryd lessons write-here on on the machine that holds your skills source.";
+  const COMMAND = "foundryd lessons write-here on";
+  const NONE = "No machine writes lessons yet. To have them written to your skills automatically, run this once on the machine that holds your skills source:";
+  const THEN = "From then on, that machine adds each new lesson to the skill's references/field-lessons.md by itself. It never commits.";
+  const copyButton = () => within(band()).getByRole("button");
+  const noWriter = async () => {
+    lessonServer([held(1, "review", "- a")]);
+    await open({ m1: withHub([hubSkill("review")]), m2: machineHeld() });
+    await screen.findByText(/1 new lesson in 1 skill\./);
+  };
   const band = () => screen.getByRole("region", { name: "Lessons" });
 
   it("names the one machine that writes them", async () => {
@@ -284,10 +292,50 @@ describe("SettingsSkills lessons band", () => {
   });
 
   it("says no machine writes them, and how to turn it on", async () => {
+    await noWriter();
+    expect(within(band()).getByText("1 new lesson in 1 skill.")).toBeDefined();
+    expect(within(band()).getByText(NONE)).toBeDefined();
+    expect(within(band()).getByText(COMMAND).tagName).toBe("CODE");
+    expect(copyButton().textContent).toBe("Copy");
+    expect(copyButton().getAttribute("aria-label")).toBe(`Copy ${COMMAND}`);
+    expect(within(band()).getByText(THEN)).toBeDefined();
+    expect(band().textContent).toBe(`1 new lesson in 1 skill. ${NONE}${COMMAND}Copy${THEN}`);
+  });
+
+  it("copies exactly the command, and reads Copied for two seconds", async () => {
+    const written: string[] = [];
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: async (text: string) => void written.push(text) } });
+    await noWriter();
+    vi.useFakeTimers();
+    try {
+      await act(async () => fireEvent.click(copyButton()));
+      expect(written).toEqual(["foundryd lessons write-here on"]);
+      act(() => void vi.advanceTimersByTime(1999));
+      expect(copyButton().textContent).toBe("Copied");
+      expect(copyButton().getAttribute("aria-label")).toBe(`Copied ${COMMAND}`);
+      act(() => void vi.advanceTimersByTime(1));
+      expect(copyButton().textContent).toBe("Copy");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("selects the command and says to copy it by hand when the clipboard is refused", async () => {
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: async () => Promise.reject(new DOMException("denied", "NotAllowedError")) } });
+    await noWriter();
+    expect(band().textContent).not.toContain("Selected:");
+    fireEvent.click(copyButton());
+    expect(await within(band()).findByText("Selected: press Ctrl+C or ⌘C to copy it.")).toBeDefined();
+    expect(window.getSelection()?.toString()).toBe(COMMAND);
+    expect(copyButton().textContent).toBe("Copy");
+  });
+
+  it("offers no command while a machine writes them", async () => {
     lessonServer([held(1, "review", "- a")]);
-    await open({ m1: withHub([hubSkill("review")]), m2: machineHeld() });
+    await open({ m1: withHub([hubSkill("review")], { writes_lessons: true }) });
     await screen.findByText(/1 new lesson in 1 skill\./);
-    expect(band().textContent).toBe(`1 new lesson in 1 skill. ${NONE}`);
+    expect(within(band()).queryByRole("button")).toBeNull();
+    expect(screen.queryByText(COMMAND)).toBeNull();
   });
 
   it("names both machines when two write them", async () => {

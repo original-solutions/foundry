@@ -490,6 +490,7 @@ impl DirectorRecords {
             releases: Vec::new(),
             result: None,
             state,
+            council: None,
         };
         self.lock()
             .write_own_factory(self.me, FactoryBody::DirectorAction(action))

@@ -7,7 +7,7 @@ import { lookAtColumn } from "./flow/columnInView";
 import { filterBoard, useFlowFilter } from "./flow/filter";
 import { firstNamed, useShownGroups } from "./flow/UpNext";
 import { FlowBoardContext } from "./flow/useFlowBoard";
-import { ArrowRightIcon, FlaskConicalIcon, GitForkIcon, MonitorIcon } from "./icons";
+import { ArrowRightIcon, CloseIcon, FlaskConicalIcon, GitForkIcon, MonitorIcon, MousePointerClickIcon } from "./icons";
 import { setDetailedSessions } from "./labsApi";
 import { useLanding } from "./landing";
 import { MD, useMediaQuery } from "./media";
@@ -99,6 +99,50 @@ function UnlocksDrawing({ tone }: { tone: string }) {
   );
 }
 
+const WORDS = "h-1.5 rounded-full bg-(--set-border)";
+
+function SampleColumn({ cards }: { cards: number }) {
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-2 self-stretch @min-[700px]:gap-3">
+      <span className={`${WORDS} w-2/3`} />
+      {Array.from({ length: cards }, (_, at) => (
+        <div key={at} className="flex flex-col gap-2 rounded-lg border border-(--set-border) bg-(--set-card) px-2 py-2.5 @min-[700px]:px-3 @min-[700px]:py-3.5">
+          <span className={`${WORDS} w-1/2`} />
+          <span className={`${WORDS} w-full`} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ClickAwayDrawing({ tone }: { tone: string }) {
+  return (
+    <>
+      <p className="sr-only">Sample: a click on empty space between the board's columns closes the peek at #2411 API reference access rules.</p>
+      <div data-drawing aria-hidden="true" className="relative flex items-stretch gap-3 leading-[normal] @min-[700px]:gap-8">
+        <div className="flex min-w-0 flex-1 items-center gap-2 @min-[700px]:gap-4">
+          <SampleColumn cards={2} />
+          <span data-drawing-click className={`grid size-9 shrink-0 place-items-center rounded-full border-2 border-current @min-[700px]:size-12 ${tone}`}>
+            <MousePointerClickIcon size="size-[18px] @min-[700px]:size-6" />
+          </span>
+          <SampleColumn cards={1} />
+        </div>
+        <div className="flex w-[118px] shrink-0 flex-col rounded-[10px] border border-dashed border-(--set-border) bg-(--set-card) px-[11px] pt-[9px] pb-3 @min-[700px]:w-[38%] @min-[700px]:px-4 @min-[700px]:pt-[14px]">
+          <div className="flex items-center justify-between gap-2 text-(--set-muted)">
+            <span className="font-flow-mono text-[12px] @min-[700px]:text-[14px]">#2411</span>
+            <span className={tone}>
+              <CloseIcon />
+            </span>
+          </div>
+          <p className="mt-3 text-[13px] font-semibold break-words text-(--set-text) @min-[700px]:text-[16px]">API reference access rules</p>
+          <span className={`${WORDS} mt-4 w-full`} />
+          <span className={`${WORDS} mt-2 w-2/3`} />
+        </div>
+      </div>
+    </>
+  );
+}
+
 interface Face {
   Icon: FC<{ size?: string }>;
   place: string;
@@ -117,16 +161,24 @@ function UnlocksOn({ projects }: { projects: Project[] }) {
   return <>{blocker === undefined ? "Open Up next to see the issue names below each blocker." : `Open Up next to see the issues under ${issueShown(blocker)}.`}</>;
 }
 
-function OpenUpNext({ filled }: { filled: boolean }) {
+function BoardLink({ filled, onClick, children }: { filled: boolean; onClick?: () => void; children: string }) {
   return (
     <Link
       to="/"
-      onClick={() => lookAtColumn("next")}
+      onClick={onClick}
       className={`${filled ? filledLinkButton : `${linkButton} text-(--set-text)`} h-11! min-w-[182px] gap-2.5! rounded-lg! text-[14px]! max-[719px]:w-full`}
     >
-      Open Up next
+      {children}
       <ArrowRightIcon />
     </Link>
+  );
+}
+
+function OpenUpNext({ filled }: { filled: boolean }) {
+  return (
+    <BoardLink filled={filled} onClick={() => lookAtColumn("next")}>
+      Open Up next
+    </BoardLink>
   );
 }
 
@@ -139,9 +191,17 @@ const faces: Record<ExperimentKey, Face> = {
     On: UnlocksOn,
     Open: OpenUpNext,
   },
+  clickAway: {
+    Icon: MousePointerClickIcon,
+    place: "BOARD",
+    Drawing: ClickAwayDrawing,
+    off: "Turn on to close a card's peek by clicking empty space on the board.",
+    On: () => "Click empty space on the board to close a card's peek.",
+    Open: ({ filled }) => <BoardLink filled={filled}>Open the board</BoardLink>,
+  },
 };
 
-function CardHead({ id, title, help, on, heading: Heading = "h3", disabled, onChange }: { id: string; title: string; help: string; on: boolean; heading?: "h3" | "h4"; disabled?: boolean; onChange: (on: boolean) => void }) {
+function CardHead({ id, title, help, on, heading: Heading = "h3", disabled, onChange }: { id: string; title: string; help: string; on: boolean; heading?: "h3" | "h5"; disabled?: boolean; onChange: (on: boolean) => void }) {
   return (
     <>
       <div className="mt-[5px] mr-0.5 flex items-start gap-4 max-[719px]:mt-2 max-[719px]:mr-0">
@@ -220,11 +280,11 @@ function EveryMachine({ fleet, seq, access }: { fleet: boolean; seq: number; acc
   const { on, error, choose } = useDetailedSessions(fleet, seq);
   return (
     <section aria-labelledby={id} className="mt-7 flex flex-col gap-4 max-[719px]:mt-4">
-      <h3 id={id} className="text-[18px] leading-[normal] font-semibold text-(--set-text)">
+      <h4 id={id} className="text-[18px] leading-[normal] font-semibold text-(--set-text)">
         On every machine
-      </h3>
+      </h4>
       <section aria-labelledby={`${id}-card`} data-land={detailedSessionsCopy.key} data-row="" className={`${CARD} pb-[27px]`}>
-        <CardHead id={`${id}-card`} title={detailedSessionsCopy.label} help={detailedSessionsCopy.help} on={on} heading="h4" disabled={!access.editable} onChange={(next) => void choose(next)} />
+        <CardHead id={`${id}-card`} title={detailedSessionsCopy.label} help={detailedSessionsCopy.help} on={on} heading="h5" disabled={!access.editable} onChange={(next) => void choose(next)} />
         <p className="mt-[11px] text-[14px] text-(--set-muted) max-[719px]:mt-1.5 max-[719px]:text-[13px]">Applies to every machine and to Claude sessions started from now on. Sessions already running don’t change.</p>
         <LockedReason reason={access.editable ? undefined : access.reason} className="mt-[11px]" />
         {error && (

@@ -1,7 +1,8 @@
-import { antigravityOn, codexOn, groupAccounts, installsClis, isKey, olderForAntigravity, payLabel, usesGateway, type Identity } from "./accounts";
+import { antigravityAccounts, antigravityOn, codexOn, groupAccounts, installsClis, isKey, MACHINE_LOGIN, olderForAntigravity, payLabel, usesGateway, type Identity } from "./accounts";
 import { cellState, startAccount, type CellState } from "./accountMatrix";
 import type { AnyRecord } from "./api";
 import type { FleetState, MachineView } from "./fleet";
+import { ANTIGRAVITY_ACCOUNTS_OPEN } from "./generated/limits";
 import type { AccountRecord, AccountSettings, AgentHeld, IdentityKey } from "./generated/wire";
 
 export const stateWords: Record<CellState, string> = {
@@ -31,6 +32,7 @@ export interface TableRow {
   key: string;
   provider: TableProvider;
   identity?: Identity;
+  record?: AccountRecord;
   name: string;
   second?: string;
   cells: AccountCell[];
@@ -50,9 +52,9 @@ export function columnsOf(machines: MachineView[]): MachineView[] {
 
 const throughGateway = (machine: string) => `Claude sessions on ${machine} run through its gateway, not on an account here.`;
 
-function cell(name: string, machine: MachineView, state: CellState, why: string | undefined, record?: AccountRecord): AccountCell {
+function cell(name: string, machine: MachineView, state: CellState, why: string | undefined, record?: AccountRecord, said = stateWords[state]): AccountCell {
   const offline = machine.status === "offline";
-  const label = `${name} on ${machine.name}: ${stateWords[state]}`;
+  const label = `${name} on ${machine.name}: ${said}`;
   return { machine, state, label, title: [label, offline ? `${machine.name} is offline. This is its last report.` : undefined, why].filter(Boolean).join(". ").replaceAll("..", "."), dim: offline || why !== undefined || state === "unknown", offline, ...(record && { record }) };
 }
 
@@ -112,13 +114,33 @@ function antigravityState({ agent, installs }: AgyMachine): CellState {
   return agent.signed_in ? "first" : "sign_in";
 }
 
-export function antigravityRow(facts: Omit<FleetFacts, "shown">): TableRow {
+function addedRow(record: AccountRecord, columns: AgyMachine[]): TableRow {
+  const state = record.status === "ready" ? "first" : record.status;
   return {
+    key: record.id,
+    provider: "antigravity",
+    record,
+    name: record.email,
+    cells: columns.map(({ machine }) =>
+      machine.id === record.owner ? cell(record.email, machine, state, undefined, record, state === "first" ? "Signed in" : undefined) : cell(record.email, machine, "not_installed", undefined, undefined, "Not added here"),
+    ),
+  };
+}
+
+export function antigravityRows(facts: Omit<FleetFacts, "shown">): TableRow[] {
+  const columns = antigravityMachines({ ...facts, machines: columnsOf(facts.machines) });
+  const name = ANTIGRAVITY_ACCOUNTS_OPEN ? MACHINE_LOGIN : GOOGLE_ACCOUNT;
+  const own: TableRow = {
     key: "antigravity",
     provider: "antigravity",
-    name: GOOGLE_ACCOUNT,
-    cells: antigravityMachines({ ...facts, machines: columnsOf(facts.machines) }).map((on) => cell(GOOGLE_ACCOUNT, on.machine, antigravityState(on), on.older ? olderForAntigravity(on.machine.name) : undefined)),
+    name,
+    cells: columns.map((on) => {
+      const state = antigravityState(on);
+      return cell(name, on.machine, state, on.older ? olderForAntigravity(on.machine.name) : undefined, undefined, ANTIGRAVITY_ACCOUNTS_OPEN && state === "first" ? "Signed in" : undefined);
+    }),
   };
+  const added = columns.flatMap(({ machine, agent }) => antigravityAccounts(facts.state.accounts, agent === "missing" ? undefined : agent, machine.id));
+  return [own, ...added.map((record) => addedRow(record, columns))];
 }
 
 export function terminalOfSession(records: AnyRecord[], machine: string, session: string): string | undefined {
@@ -141,6 +163,7 @@ export type Problem = { text: string; tone: "warn" | "err"; action?: { kind: "si
 
 export function problemOf(records: AnyRecord[], row: TableRow, { record, machine }: AccountCell): Problem | undefined {
   const identity = row.identity;
+  if (row.record && record?.status === "signed_out") return { text: `Signed out on ${machine.name}.`, tone: "err", action: { kind: "sign_in" } };
   if (!identity || !record) return undefined;
   if (record.status === "signed_out") return { text: `Signed out on ${machine.name}.`, tone: "err", ...(!isKey(identity.kind) && { action: { kind: "sign_in" } }) };
   if (record.status === "at_limit") {

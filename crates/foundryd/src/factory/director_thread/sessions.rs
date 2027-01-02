@@ -3,10 +3,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 
 use super::message::{MessageAsk, MessageRead, Told};
+use super::question::{QuestionAsk, QuestionRead, QuestionStart};
 use crate::factory::worker::WorkerError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +95,13 @@ pub struct NotPlaced {
     pub paused: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuestionPlace {
+    On(MachineId),
+    Waits(String),
+    Never(String),
+}
+
 pub trait ThreadSessions: Send + Sync {
     fn place(&self, kind: ThreadKind) -> Result<MachineId, NotPlaced>;
 
@@ -119,6 +127,28 @@ pub trait ThreadSessions: Send + Sync {
     ) -> Result<LastMessages, WorkerError>;
 
     fn message(&self, machine: MachineId, ask: &MessageAsk) -> Told;
+
+    fn place_question(&self, project: ProjectId) -> QuestionPlace;
+
+    fn hold_question(&self, machine: Option<MachineId>);
+
+    fn ask_council(
+        &self,
+        machine: MachineId,
+        start: &QuestionStart,
+    ) -> Result<QuestionRead, WorkerError>;
+
+    fn council_read(
+        &self,
+        machine: MachineId,
+        ask: &QuestionAsk,
+    ) -> Result<QuestionRead, WorkerError>;
+
+    fn council_stop(
+        &self,
+        machine: MachineId,
+        ask: &QuestionAsk,
+    ) -> Result<QuestionRead, WorkerError>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,6 +183,11 @@ struct FakeState {
     older: BTreeSet<MachineId>,
     asked: Vec<(MachineId, Vec<SessionId>)>,
     said: BTreeMap<MachineId, Result<LastMessages, WorkerError>>,
+    question_place: VecDeque<QuestionPlace>,
+    council_reads: VecDeque<Result<QuestionRead, WorkerError>>,
+    questions: Vec<(MachineId, QuestionStart)>,
+    stopped: Vec<QuestionAsk>,
+    question_hold: Option<MachineId>,
 }
 
 impl Default for FakeThreads {
@@ -179,6 +214,28 @@ impl FakeThreads {
 
     pub fn calls(&self) -> Vec<ThreadCall> {
         self.lock().calls.clone()
+    }
+
+    pub fn on_question_place(&self, place: QuestionPlace) -> &Self {
+        self.lock().question_place.push_back(place);
+        self
+    }
+
+    pub fn on_council(&self, read: Result<QuestionRead, WorkerError>) -> &Self {
+        self.lock().council_reads.push_back(read);
+        self
+    }
+
+    pub fn questions(&self) -> Vec<(MachineId, QuestionStart)> {
+        self.lock().questions.clone()
+    }
+
+    pub fn stopped(&self) -> Vec<QuestionAsk> {
+        self.lock().stopped.clone()
+    }
+
+    pub fn question_hold(&self) -> Option<MachineId> {
+        self.lock().question_hold
     }
 
     pub fn on_place(&self, answer: Result<MachineId, NotPlaced>) -> &Self {
@@ -342,6 +399,47 @@ impl ThreadSessions for FakeThreads {
                 reason: "The session is working.".to_owned(),
             })
         })
+    }
+
+    fn place_question(&self, _: ProjectId) -> QuestionPlace {
+        let mut state = self.lock();
+        let place = state
+            .question_place
+            .pop_front()
+            .unwrap_or(QuestionPlace::On(self.machine));
+        if let QuestionPlace::On(machine) = place {
+            state.question_hold = Some(machine);
+        }
+        place
+    }
+
+    fn hold_question(&self, machine: Option<MachineId>) {
+        self.lock().question_hold = machine;
+    }
+
+    fn ask_council(
+        &self,
+        machine: MachineId,
+        start: &QuestionStart,
+    ) -> Result<QuestionRead, WorkerError> {
+        let mut state = self.lock();
+        state.questions.push((machine, start.clone()));
+        state
+            .council_reads
+            .pop_front()
+            .unwrap_or(Ok(QuestionRead::Running))
+    }
+
+    fn council_read(&self, _: MachineId, _: &QuestionAsk) -> Result<QuestionRead, WorkerError> {
+        self.lock()
+            .council_reads
+            .pop_front()
+            .unwrap_or(Ok(QuestionRead::Running))
+    }
+
+    fn council_stop(&self, _: MachineId, ask: &QuestionAsk) -> Result<QuestionRead, WorkerError> {
+        self.lock().stopped.push(ask.clone());
+        Ok(QuestionRead::Unknown)
     }
 }
 
