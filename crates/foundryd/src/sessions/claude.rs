@@ -496,6 +496,11 @@ pub fn scheduled_settings_json(curl_config: &Path) -> Value {
     settings
 }
 
+pub fn show_details(settings: &mut Value) {
+    settings["verbose"] = json!(true);
+    settings["showThinkingSummaries"] = json!(true);
+}
+
 pub fn event_name(hook: Hook) -> &'static str {
     hook.name().unwrap_or_default()
 }

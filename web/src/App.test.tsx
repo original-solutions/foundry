@@ -699,6 +699,23 @@ describe("App", () => {
     expect(effort?.textContent).toContain("medium");
   });
 
+  it("finds Detailed sessions from the jump palette with the fleet's value, and Enter opens Labs at its switch", async () => {
+    const router = await open("/", { ...live, settings: settings({ detailed_sessions: true }) });
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Jump to" });
+    const input = within(dialog).getByRole("combobox");
+    fireEvent.change(input, { target: { value: "Detailed" } });
+    const [first] = within(within(dialog).getByRole("listbox")).getAllByRole("option");
+    expect(first?.textContent).toContain("Detailed sessions");
+    expect(first?.textContent).toContain("Labs");
+    expect(first?.textContent).toMatch(/On$/);
+    fireEvent.keyDown(input, { key: "Enter" });
+    const toggle = await screen.findByRole<HTMLInputElement>("switch", { name: "Detailed sessions" });
+    expect(`${router.state.location.pathname}#${router.state.location.hash}`).toBe("/settings/labs#detailed-sessions");
+    expect(toggle.checked).toBe(true);
+    await waitFor(() => expect(document.activeElement).toBe(toggle));
+  });
+
   describe("a new task from the jump palette", () => {
     const projects = [
       { id: "p1", name: "demo", repo: "/tmp/demo.git" },

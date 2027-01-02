@@ -1,321 +1,290 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { Popover } from "radix-ui";
-import { Fragment, useEffect, useId, useRef, useState, type FC, type ReactNode, type Ref } from "react";
+import { useEffect, useId, useRef, useState, type FC, type ReactNode, type Ref } from "react";
 import { factoryOverview, type FactoryStatus, type Project, type ProjectFactory } from "./api";
+import { CheckIcon, InfoIcon, PlusIcon } from "./accountIcons";
+import { focusRing, outlined, usePhone } from "./AccountDialog";
 import { useComposerDrafts } from "./composerDraft";
-import { coverage } from "./coverage";
+import { ConfigButton, useConfigChecks } from "./CreateConfig";
 import { factoryKey, useProjectFactory } from "./factory";
+import { readFactory, type Shown } from "./factoryReadout";
 import type { MachineView } from "./fleet";
 import { FACTORY_DEFAULTS } from "./generated/limits";
 import type { ReviewMode } from "./generated/rest";
-import { appInstallUrl, readFactory, needsActionOnProject, type Shown } from "./factoryReadout";
-import { ModelPicker } from "./ModelPicker";
-import { ChevronIcon, InfoIcon } from "./accountIcons";
-import { MoreIcon } from "./icons";
-import { button, largeButton, Modal } from "./Modal";
-import { githubRepo, onGithub } from "./integrations";
+import { onGithub } from "./integrations";
 import { projectSpot, readProject, readProjectPart, useLanding } from "./landing";
-import { ProjectFace } from "./ProjectFace";
+import { phoneButton, PhoneHeading } from "./MachinePhone";
+import { useMeasuredWidth } from "./media";
+import { button, compactButton, linkButton, Modal } from "./Modal";
 import { useRemoval, useRenaming, type Removal, type Renaming } from "./projectApi";
-import { type AllowedChoice, allowedChoices, allowedLine, BUILDER_HELP, BUILDER_LABEL, builderChoices, COLUMNS, COUNCIL_GATES, COUNCIL_HELP, COUNCIL_LABEL, councilGateLabel, fleetKeyOf, followed, followValue, joinIds, keyBuilder, keyCouncil, keyDirector, keyMachines, keyMergeQueue, keyReleaseManager, keyVims, machinesWithoutBuilder, NOT_SET, PRIORITIES, reviewLines, type Setting, SETTING_HELP, SETTING_LABEL, settingKey, SETTINGS, settingText, splitIds } from "./projectFields";
-import { keyFollows, keyOn, type Values } from "./projectSavePlan";
-import { ResetIcon, StackIcon } from "./overrideIcons";
+import { ProjectChip } from "./ProjectChip";
+import { ActsAsLine, CoverageLine, DefaultControl, LoginHint, Machines, OverrideControl } from "./ProjectControls";
+import { FactoryConfigBlock, useFactoryConfig } from "./ProjectFactoryConfig";
+import { type AllowedChoice, allowedChoices, allowedLine, BUILDER_HELP, BUILDER_LABEL, builderChoices, COLUMNS, COUNCIL_GATES, COUNCIL_HELP, COUNCIL_LABEL, councilGateLabel, heldLogins, joinIds, keyBuilder, keyCouncil, keyDirector, keyMachines, keyMergeQueue, keyReleaseManager, machinesWithoutBuilder, reviewLines, type Setting, SETTING_HELP, SETTING_LABEL, SETTINGS, splitIds } from "./projectFields";
+import { AddProjectForm, RemoveButtons, RemoveRefusal, RenameForm, RenameRefusal } from "./ProjectForms";
+import { ArrowIcon16, BranchIcon, GitHubIcon17, InheritIcon, LayersIcon20, MoreIcon18, ResetIcon14 } from "./projectIcons";
+import { MergeQueueBlock } from "./ProjectMergeQueue";
+import { ProjectNote } from "./ProjectNote";
+import { ChildRows, hasRuns } from "./ProjectRuns";
+import { claimsWork, counted, lacksConfig, problemsOf, projectStatus, rowSettings, settingOn, type StatusWords } from "./projectStatus";
+import { ProjectStatusLine } from "./ProjectStatusLine";
+import { type DefaultRowProps, PhoneDefaultRow, PhoneLinks, phoneLined, PhoneProjects, PhoneSetting } from "./ProjectsPhone";
+import { VimsBlock } from "./ProjectVims";
 import { ReviewBar } from "./ReviewBar";
 import { LockedReason, UseDefault } from "./SettingsFactory";
 import { TodoLine } from "./SettingsFactoryStatus";
-import { SettingEffort, SettingInput, SettingPick, SettingSelect } from "./SettingSelect";
+import { SettingInput, SettingSelect } from "./SettingSelect";
 import { changeMark, Page, pageAction, Row, type PageProps } from "./SettingsRow";
-import { BranchIcon } from "./SplitTasks";
-import { rightNow } from "./slots";
-import { useProjectsDraft, type CouncilSource, type ProjectsDraft, type ProjectsDraftProps } from "./useProjectsDraft";
-import { focusRing } from "./AccountDialog";
-import { FactoryConfigBlock, useFactoryConfig } from "./ProjectFactoryConfig";
-import { AddProjectForm, RemoveButtons, RemoveRefusal, RenameForm, RenameRefusal } from "./ProjectForms";
-import { MergeQueueBlock } from "./ProjectMergeQueue";
-import { ChangedNote, ProjectNote } from "./ProjectNote";
-import { ChildRows, hasRuns } from "./ProjectRuns";
-import { VimsBlock } from "./ProjectVims";
-
-const ON_OPTIONS = [
-  { value: "true", label: "Enabled" },
-  { value: "false", label: "Disabled" },
-];
-
-const withValue = (offered: readonly string[], value: string) => [...offered, ...(value && !offered.includes(value) ? [value] : [])].map((v) => ({ value: v, label: v }));
-
-const loginChoices = (held: readonly string[], value: string) => (value === "" ? [{ value: "", label: "None" }, ...withValue(held, value)] : withValue(held, value));
-
-function heldLogins(held: PageProps["state"]["held"], machines: MachineView[]): string[] {
-  const listed = new Set(machines.map((m) => m.id));
-  return [...new Set(Object.entries(held).flatMap(([id, h]) => (listed.has(id) ? h.logins : [])))].sort();
-}
+import { type CouncilSource, useProjectsDraft, type ProjectsDraft, type ProjectsDraftProps } from "./useProjectsDraft";
+import { ArrowLeftIcon, ArrowUpRightIcon, ChevronRightIcon } from "./workflowIcons";
 
 const HELP = {
   director:
     "Only for rulings on review-gate findings: the GitHub login the Director posts them under. Answers and retries need no login. It needs write access to the repo. It must not be one of the project's GitHub logins or an instructor.",
   machines: "Only these machines build this project and run its gate. When none of them can take an issue, it waits, and it does not overflow to Vims. A run already going keeps its machine.",
 };
-const rail = "relative before:pointer-events-none before:absolute before:inset-y-0 before:left-1/2 before:w-px before:bg-(--set-accent-text)/40";
-const rowButton = `${largeButton} w-40 @max-xl:w-auto`;
 
-const branchIcon = <BranchIcon className="size-3.5 shrink-0 text-(--set-accent-text)" />;
-
-function Mark({ shown, plain = false }: { shown: string; plain?: boolean }) {
-  if (shown === "")
-    return <span aria-hidden className="relative z-10 inline-block size-4 rounded-full border-2 border-(--set-accent-text) bg-(--set-card)" />;
-  return (
-    <span className={`relative z-10 inline-flex items-center gap-1.5 rounded-md border bg-(--set-card) px-2.5 py-1.5 text-[13px] ${plain ? "border-(--set-border) text-(--set-text)" : "border-(--set-accent-text)/50 font-semibold text-(--set-accent-text)"}`}>
-      {!plain && branchIcon}
-      <span className="min-w-0 break-words">{shown}</span>
-    </span>
-  );
-}
-
-function statusWords(status: FactoryStatus | undefined): { line: string; busy: boolean } {
-  if (!status) return { line: "no status yet", busy: false };
-  const { building, freeing, gates, waiting, blocked } = rightNow([status]);
-  const counted: [number, string][] = [
-    [building, "building"],
-    [freeing, "freeing up"],
-    [gates, "in the gate"],
-    [waiting, "ready"],
-    [blocked, "blocked"],
-  ];
-  const parts = counted.filter(([count]) => count > 0).map(([count, what]) => `${count} ${what}`);
-  if (parts.length > 0) return { line: parts.join(" · "), busy: building + freeing + gates > 0 };
-  return { line: status.idle ? "idle" : "nothing ready", busy: false };
-}
-
-const claimsWork = (saved: ProjectFactory, now: Values, id: string) => now[keyOn(id)] === true || (!saved.on && now[keyVims(id)] === true);
-
-function StatusLine({ id, shown, status, on, unread }: { id: string; shown: Shown | undefined; status: FactoryStatus | undefined; on: boolean | undefined; unread: string | undefined }) {
-  if (on === undefined) return null;
-  const problem = shown?.facts.problems.find((pr) => needsActionOnProject(shown.entry, pr));
-  const { line, busy } = unread ? { line: unread, busy: false } : statusWords(status);
-  const [dot, words, tone] = problem ? ["bg-(--set-err)", problem.line ?? "", "text-(--set-err)"] : !on ? ["bg-(--set-dim)", "factory off", "text-(--set-muted)"] : [busy ? "bg-(--set-accent-text)" : "bg-(--set-dim)", line, "text-(--set-muted)"];
-  return (
-    <p id={id} className={`mt-1 flex min-w-0 items-baseline gap-2 pl-0.5 text-[13px] ${tone}`}>
-      <span aria-hidden className={`size-1.5 shrink-0 -translate-y-px rounded-full ${dot}`} />
-      <span className="truncate" title={words}>
-        {words}
-      </span>
-    </p>
-  );
-}
-
-const PRIORITY_LINE = "Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.";
-
-function Machines({ ids, machines }: { ids: string[]; machines: MachineView[] }) {
-  return ids.map((id, i) => (
-    <Fragment key={id}>
-      {i > 0 && ", "}
-      <Link to="/settings/machines/$machine" params={{ machine: id }} className="text-(--set-accent-text) hover:underline">
-        {machines.find((m) => m.id === id)?.name ?? id}
-      </Link>
-    </Fragment>
-  ));
-}
-
-function CoverageLine({ login, state, machines, readByActing = false }: { login: string; state: PageProps["state"]; machines: MachineView[]; readByActing?: boolean }) {
-  const found = coverage(login, state.held, machines);
-  if (!found) return null;
-  const acting = readByActing ? machines.find((m) => m.acting === true) : undefined;
-  const lacking = acting !== undefined && (found.missing.includes(acting.id) || found.unknown.includes(acting.id)) ? acting : undefined;
-  if (lacking) {
-    const others = (ids: string[]) => ids.filter((id) => id !== lacking.id);
-    return <CoverageParts login={login} machines={machines} holding={found.holding} missing={others(found.missing)} unknown={others(found.unknown)} acting={lacking} />;
-  }
-  if (machines.length > 0 && found.holding.length === machines.length) {
-    return (
-      <p data-testid="coverage" title={login.trim()} className={`mt-1 text-xs ${found.none ? "text-(--set-warn)" : "text-(--set-muted)"}`}>
-        held on {machines.length}/{machines.length} machines
-      </p>
-    );
-  }
-  if (found.none) {
-    return (
-      <p data-testid="coverage" className="mt-1 text-xs text-(--set-warn)">
-        No online machine reports holding this login.
-      </p>
-    );
-  }
-  return <CoverageParts login={login} machines={machines} holding={found.holding} missing={found.missing} unknown={found.unknown} />;
-}
-
-function CoverageParts({ login, machines, holding, missing, unknown, acting }: { login: string; machines: MachineView[]; holding: string[]; missing: string[]; unknown: string[]; acting?: MachineView }) {
-  const parts: [string, string[]][] = [
-    ["held on", holding],
-    ["not on", missing],
-    ["unknown on", unknown],
-  ];
-  return (
-    <p data-testid="coverage" className={`mt-1 text-xs ${acting ? "text-(--set-warn)" : "text-(--set-muted)"}`}>
-      {login.trim()}
-      {parts
-        .filter(([, ids]) => ids.length > 0)
-        .map(([label, ids]) => (
-          <Fragment key={label}>
-            {" · "}
-            {label} <Machines ids={ids} machines={machines} />
-          </Fragment>
-        ))}
-      {acting && (
-        <>
-          {" · "}
-          not on <Machines ids={[acting.id]} machines={machines} />, the acting coordinator
-        </>
-      )}
-    </p>
-  );
-}
+const PRIORITY_LINE = "Priority: a free slot goes to the project furthest below its share. High takes about twice Normal's share, Low about half.";
+const PHONE_BELOW = 640;
+const card = `rounded-xl bg-(--set-card) ${outlined}`;
+const plainButton = `${compactButton} px-[11px]! text-[13px]! ${focusRing}`;
+const listGrid = "[--add-right:calc(var(--tail)+4*var(--col)+12px)] [--col:112px] [--pick:104px] [--tail:32px] @min-[62.5rem]:[--col:160px] @min-[62.5rem]:[--pick:134px] @min-[62.5rem]:[--tail:70px]";
+const listColumns = "grid grid-cols-[minmax(0,1fr)_repeat(4,var(--col))_var(--tail)]";
 
 export const SettingsProjects: FC<PageProps> = ({ state, machines, here }) => {
   const projects = state.settings.projects;
   const context = useProjectFactory();
-  const drafts = useComposerDrafts();
+  const body = useRef<HTMLDivElement>(null);
+  const width = useMeasuredWidth(body);
+  const phone = usePhone();
+  const small = phone || (!!width && width < PHONE_BELOW);
+  const spot = readProject(useLocation({ select: (l) => l.hash }))?.mark;
+  const open = projects.find((p) => projectSpot(p.id) === spot);
+  const removal = useRemoval();
+  const renaming = useRenaming();
+  const [menuOf, setMenuOf] = useState<string | null>(null);
+  if (menuOf !== null && menuOf !== open?.id) setMenuOf(null);
+  const menu = open && <ProjectMenu project={open} removal={removal} renaming={renaming} open={menuOf === open.id} setOpen={(opened) => setMenuOf(opened ? open.id : null)} />;
   const [adding, setAdding] = useState(false);
-  const navigate = useNavigate();
+  const add = <AddButton small={small} adding={adding} onAdd={() => setAdding(true)} />;
   return (
-    <Page
-      title="Projects"
-      intro="Set defaults for every project here, and override one where it needs something different. A project is a repo and a name, shared by every machine."
-      action={
-        <Modal
-          open={adding}
-          onOpenChange={setAdding}
-          wide
-          trigger={
-            <button type="button" className={pageAction}>
-              Add project
-            </button>
-          }
-          title="Add project"
-          description="A project is a repo and a name, shared by every machine."
-        >
-          <AddProjectForm
-            onAdded={(projectId) => {
-              setAdding(false);
-              drafts.pickProject(projectId);
-              void navigate({ to: ".", search: (s) => s, hash: projectSpot(projectId) });
-            }}
-            className="mt-4"
-          >
-            <button type="button" onClick={() => setAdding(false)} className={button}>
-              Cancel
-            </button>
-          </AddProjectForm>
-        </Modal>
-      }
-    >
-      {projects.length === 0 && <p className="text-(--set-dim)">No projects yet.</p>}
-      <Blocks projects={projects} context={context} state={state} machines={machines} here={here} />
-    </Page>
+    <div ref={body} className={small ? "[&_h2]:text-[26px] [&_h2]:pl-px [&_h2]:font-normal" : "-mt-px"}>
+      <Page
+        title={small && open ? open.name : "Projects"}
+        intro={small ? undefined : "Set defaults for current and future projects. Select a project to override individual settings."}
+        action={small && open ? <div className="-my-1">{menu}</div> : small && projects.length > 0 ? undefined : add}
+      >
+        {projects.length === 0 && <p className="text-(--set-dim)">No projects yet.</p>}
+        <Blocks projects={projects} context={context} state={state} machines={machines} here={here} small={small} measured={width !== undefined} selected={open} spot={spot} add={add} menu={menu} removal={removal} renaming={renaming} />
+      </Page>
+      <AddProject adding={adding} setAdding={setAdding} />
+    </div>
   );
 };
 
-function Blocks(props: ProjectsDraftProps) {
-  const { projects, context, state, machines } = props;
-  const draft = useProjectsDraft(props);
-  const { fleetRefusal, nameOf, seeded, changes, stale, discard, save, look, defaults, lockOf, followers, overridden } = draft;
-  const removal = useRemoval();
-  const renaming = useRenaming();
+function AddButton({ small, adding, onAdd }: { small: boolean; adding: boolean; onAdd: () => void }) {
+  return (
+    <button type="button" aria-haspopup="dialog" aria-expanded={adding} onClick={onAdd} className={small ? `-my-2 flex min-w-[91px] items-center gap-px py-2 text-[13px] font-semibold text-(--set-accent-text) ${focusRing}` : pageAction}>
+      {!small && <PlusIcon />}
+      {small ? "Add project" : <span className="pt-px">Add project</span>}
+      {small && <PlusIcon />}
+    </button>
+  );
+}
+
+function AddProject({ adding, setAdding }: { adding: boolean; setAdding: (adding: boolean) => void }) {
+  const drafts = useComposerDrafts();
   const navigate = useNavigate();
-  const selected = readProject(useLocation({ select: (l) => l.hash }))?.mark;
-  const setSelected = (projectId: string | undefined) => void navigate({ to: ".", search: (s) => s, hash: projectId === undefined ? "" : projectSpot(projectId) });
-  const heading = useRef<HTMLHeadingElement>(null);
-  const last = useRef(selected);
+  return (
+    <Modal
+      open={adding}
+      onOpenChange={setAdding}
+      wide
+      title="Add project"
+      description="A project is a repo and a name, shared by every machine."
+    >
+      <AddProjectForm
+        onAdded={(projectId) => {
+          setAdding(false);
+          drafts.pickProject(projectId);
+          void navigate({ to: ".", search: (s) => s, hash: projectSpot(projectId) });
+        }}
+        className="mt-4"
+      >
+        <button type="button" onClick={() => setAdding(false)} className={button}>
+          Cancel
+        </button>
+      </AddProjectForm>
+    </Modal>
+  );
+}
+
+interface BlocksProps extends ProjectsDraftProps {
+  small: boolean;
+  measured: boolean;
+  selected: Project | undefined;
+  spot: string | undefined;
+  add: ReactNode;
+  menu: ReactNode;
+  removal: Removal;
+  renaming: Renaming;
+}
+
+function Blocks({ small, measured, selected, spot, add, menu, removal, renaming, ...props }: BlocksProps) {
+  const { projects, context, state, machines, here } = props;
+  const draft = useProjectsDraft(props);
+  const { fleetRefusal, nameOf, seeded, savedOf, now, changes, stale, discard, save, look, defaults, lockOf, followers, overridden } = draft;
+  const checks = useConfigChecks(selected !== undefined);
+  const navigate = useNavigate();
+  const openProject = (projectId: string | undefined) => void navigate({ to: ".", search: (s) => s, hash: projectId === undefined ? "" : projectSpot(projectId) });
+  const heading = useRef<HTMLElement>(null);
+  const last = useRef(spot);
   const { data: overview, isError: unreadable } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
   const unread = overview ? undefined : unreadable ? "status could not be read" : "reading status…";
   const reading = readFactory(overview, state.factory, state.settings, nameOf);
   const shownBy = (p: Project) => reading.shown.find((r) => r.entry.id === p.id);
   const logins = heldLogins(state.held, machines);
-  const selectedProject = projects.find((p) => projectSpot(p.id) === selected);
+  const fleet = { state, machines, here };
+  const wordsOf = (p: Project) => projectStatus({ project: p, saved: savedOf(p.id), now, shown: shownBy(p), status: state.factory?.[p.id], unread });
   useEffect(() => {
     const was = last.current;
-    if (was === selected) return;
-    last.current = selected;
+    if (was === spot) return;
+    last.current = spot;
     if (document.activeElement && document.activeElement !== document.body) return;
-    if (selectedProject) heading.current?.focus();
+    if (selected) heading.current?.focus();
     else document.querySelector<HTMLElement>(`[data-opens="${CSS.escape(was ?? "")}"]`)?.focus();
-  }, [selected, selectedProject]);
+  }, [spot, selected]);
 
-  const rowOf = (p: Project, chosen?: boolean) => <ProjectRow key={p.id} project={p} chosen={chosen === true} compact={chosen !== undefined} onPick={() => setSelected(p.id)} shown={shownBy(p)} status={state.factory?.[p.id]} unread={unread} draft={draft} />;
+  const configOf = (p: Project) => {
+    const shown = shownBy(p);
+    return shown && lacksConfig(shown) ? <ConfigButton shown={shown} fleet={fleet} checks={checks} place={small ? "block" : "row"} /> : undefined;
+  };
+  const rowOf = (p: Project, chosen?: boolean) => <ProjectRow key={p.id} project={p} projects={projects} chosen={chosen === true} compact={chosen !== undefined} onPick={() => openProject(p.id)} words={wordsOf(p)} config={configOf(p)} draft={draft} />;
+  const loginHint = seeded && logins.length === 0 && <LoginHint logins={logins} current={defaults.login} machines={machines} />;
+  const notices = (
+    <>
+      {[...new Set(SETTINGS.map((setting) => lockOf(setting, true)))].map((reason) => (
+        <LockedReason key={reason ?? ""} reason={reason} className="mt-2" />
+      ))}
+      {fleetRefusal && (
+        <p role="alert" className="mt-2 text-xs text-(--set-err)">
+          {fleetRefusal.message}
+        </p>
+      )}
+    </>
+  );
+  const parts = selected && { project: selected, shown: shownBy(selected), draft, state, machines, logins, menu, removal, renaming };
+
+  const allProjects = (
+    <button type="button" onClick={() => openProject(undefined)} className={`flex min-w-[105px] shrink-0 items-center gap-2 font-medium text-(--set-accent-text) hover:underline ${focusRing}`}>
+      <ArrowLeftIcon size={17} />
+      All projects
+    </button>
+  );
 
   return (
     <>
-      {projects.length > 0 && !selectedProject && (
+      {projects.length > 0 && !selected && small && (
+        <PhoneProjects
+          projects={projects}
+          draft={draft}
+          counted={!!context}
+          logins={logins}
+          wordsOf={wordsOf}
+          configOf={configOf}
+          onPick={openProject}
+          add={add}
+          notices={
+            <>
+              {loginHint}
+              {notices}
+            </>
+          }
+          priority={PRIORITY_LINE}
+        />
+      )}
+      {projects.length > 0 && !selected && !small && (
         <>
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
-            <h3 className="text-[20px] font-semibold text-(--set-text)">{`${projects.length} ${projects.length === 1 ? "project" : "projects"}`}</h3>
-            {context && <span className="text-sm text-(--set-muted)">{`${projects.length - overridden} ${projects.length - overridden === 1 ? "uses" : "use"} every default · ${overridden} ${overridden === 1 ? "has overrides" : "have overrides"}`}</span>}
-            <span className="ml-auto flex items-center gap-3 max-sm:ml-0 max-sm:w-full">
-              <span className="text-sm text-(--set-muted)">Default GitHub login</span>
-              <span className="w-64 min-w-0 max-sm:flex-1"><DefaultControl setting="login" label="Default GitHub login" draft={draft} logins={logins} /></span>
+          <div className="flex min-h-[43px] items-center gap-x-[18px] pt-2">
+            <h3 className="-mt-0.5 min-w-[82px] text-base leading-[normal] font-semibold whitespace-nowrap text-(--set-text)">{counted(projects.length, "project", "projects")}</h3>
+            {context && <span className="mt-0.5 min-w-0 truncate text-[13px] text-(--set-muted)">{`${counted(projects.length - overridden, "uses", "use")} every default · ${counted(overridden, "has overrides", "have overrides")}`}</span>}
+            <span className="ml-auto flex shrink-0 items-center gap-[23px]">
+              <span className="min-w-[128px] text-[13px] font-medium text-(--set-muted)">Default GitHub login</span>
+              <span>
+                <DefaultControl setting="login" label="Default GitHub login" draft={draft} logins={logins} look="scope" icon={<GitHubIcon17 />} className="w-[199px]" />
+              </span>
             </span>
           </div>
-          <div className="text-right max-sm:text-left">{seeded && logins.length === 0 && <LoginHint logins={logins} current={defaults.login} machines={machines} />}</div>
-          {[...new Set(SETTINGS.map((setting) => lockOf(setting, true)))].map((reason) => <LockedReason key={reason ?? ""} reason={reason} className="mt-2 text-right max-sm:text-left" />)}
-          {fleetRefusal && (
-            <p role="alert" className="mt-2 text-xs text-(--set-err)">
-              {fleetRefusal.message}
-            </p>
-          )}
-          <div className="@container mt-5 overflow-hidden rounded-xl border border-(--set-border) bg-(--set-card)">
-            <div className="grid grid-cols-2 gap-3 border-b border-(--set-border) bg-(--set-accent-wash) px-5 py-5 @xl:grid-cols-4 @4xl:flex @4xl:items-end">
-              <div className="col-span-full min-w-0 flex-1 self-center">
-                <p className="flex items-center gap-2.5 text-[18px] font-semibold text-(--set-text)">
-                  <StackIcon />
-                  All projects
-                </p>
-                <p className="mt-1.5 text-[13px] text-(--set-muted)">Select a project to edit its settings.</p>
+          {loginHint}
+          {notices}
+          <div className="@container mt-[23px]">
+            <div className={`overflow-hidden pb-px ${card} ${listGrid}`}>
+              <div className={`min-h-[103px] bg-(--set-raised) ${listColumns}`}>
+                <AllProjects sub="Select a project to edit its settings." />
+                {COLUMNS.map((setting) => (
+                  <div key={setting} className="min-w-0 pt-[17px] pb-3">
+                    <p className="pl-1.5 text-xs leading-[15px] font-semibold text-(--set-muted)">{SETTING_LABEL[setting]}</p>
+                    <div className="mt-2.5 w-(--pick)">
+                      <DefaultControl setting={setting} label={`${SETTING_LABEL[setting]} for all projects`} draft={draft} logins={logins} className="w-[calc(100%+2px)]" />
+                    </div>
+                  </div>
+                ))}
               </div>
-              {COLUMNS.map((setting) => (
-                <div key={setting} className="min-w-0 @4xl:w-36 @4xl:shrink-0 @4xl:px-1">
-                  <p className="mb-1.5 text-[13px] font-medium text-(--set-muted)">{SETTING_LABEL[setting]}</p>
-                  <DefaultControl setting={setting} label={`${SETTING_LABEL[setting]} for all projects`} draft={draft} logins={logins} />
-                </div>
-              ))}
-              <span className="hidden w-16 shrink-0 @4xl:block" />
+              <div className="[&>*:last-child_[data-rail]]:before:bottom-1/2">{projects.map((p) => rowOf(p))}</div>
             </div>
-            <div className="divide-y divide-(--set-border)">{projects.map((p) => rowOf(p))}</div>
           </div>
-          <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px] text-(--set-muted)">
-            <span className="flex items-center gap-2">
-              <Mark shown="" />
+          <div className="mt-[21px] flex flex-wrap items-center gap-x-[33px] gap-y-2 text-xs font-medium text-(--set-muted)">
+            <span className="flex min-w-[100px] items-center gap-2">
+              <InheritIcon size={15} className="-mt-px text-(--set-rail)" />
               Uses default
             </span>
             <span className="flex items-center gap-2">
-              {branchIcon}
+              <BranchIcon size={15} className="-mt-px text-(--set-accent-text)" />
               Project override
             </span>
           </div>
-          <p className="mt-4 text-xs text-(--set-dim)">{PRIORITY_LINE}</p>
+          <p className="mt-5 text-xs leading-[17px] text-(--set-dim)">{PRIORITY_LINE}</p>
+          <nav aria-label="Related settings" className="mt-[26px] flex flex-wrap gap-x-10 gap-y-3 [&>a:nth-child(2)]:-mr-0.5 [&>a:nth-child(3)]:min-w-[136px]">
+            <PageLink category="director">Director responses</PageLink>
+            <PageLink category="credentials">GitHub logins</PageLink>
+            <PageLink category="factory">Factory settings</PageLink>
+          </nav>
         </>
       )}
-      {selectedProject && (
+      {parts && (
         <>
-          <nav aria-label="Breadcrumb" className="flex items-center gap-3 text-[15px]">
-            <button type="button" onClick={() => setSelected(undefined)} className="flex items-center gap-2 font-medium text-(--set-accent-text) hover:underline">
-              <span aria-hidden>←</span>
-              All projects
-            </button>
-            <span className="text-(--set-dim)">/</span>
-            <span className="font-semibold text-(--set-text)">{selectedProject.name}</span>
-          </nav>
-          <div className="@container mt-5">
-            <div className="grid overflow-hidden rounded-xl border border-(--set-border) bg-(--set-card) @min-[60rem]:grid-cols-[17rem_minmax(0,1fr)] @min-[80rem]:grid-cols-[22rem_minmax(0,1fr)]">
-              <div className="hidden border-r border-(--set-border) @min-[60rem]:block">
-                <button type="button" onClick={() => setSelected(undefined)} className="block w-full border-b border-(--set-border) bg-(--set-accent-wash) px-5 py-5 text-left hover:bg-(--set-accent-wash)/80">
-                  <span className="flex items-center gap-2.5 text-[18px] font-semibold text-(--set-text)">
-                    <StackIcon />
-                    All projects
-                  </span>
-                  <span className="mt-1.5 block text-[13px] text-(--set-muted)">Return to shared defaults</span>
-                </button>
-                <div className="divide-y divide-(--set-border)">{projects.map((p) => rowOf(p, p.id === selectedProject.id))}</div>
-              </div>
-              <ProjectPage project={selectedProject} heading={heading} shown={shownBy(selectedProject)} draft={draft} state={state} machines={machines} logins={logins} removal={removal} renaming={renaming} />
+          {small ? (
+            <nav aria-label="Breadcrumb" className="-mt-3 mb-6 hidden text-sm min-[720px]:flex">
+              {allProjects}
+            </nav>
+          ) : (
+            <div className="flex min-h-[43px] pt-2 pr-[7px] items-center justify-between gap-4">
+              <nav aria-label="Breadcrumb" className="flex min-w-0 items-center text-sm">
+                {allProjects}
+                <span className="ml-[11px] min-w-0 truncate font-semibold text-(--set-text)" title={parts.project.name}>
+                  {`/ ${parts.project.name}`}
+                </span>
+              </nav>
+              {changes.length === 0 && (
+                <span className="flex min-w-[152px] shrink-0 items-center gap-[7px] text-[13px] text-(--set-muted)">
+                  <CheckIcon />
+                  No pending changes
+                </span>
+              )}
+            </div>
+          )}
+          <div className={small ? "" : "@container mt-[23px]"}>
+            <div className={small ? "" : "grid grid-cols-[minmax(0,1fr)] @min-[60rem]:grid-cols-[300px_minmax(0,1fr)] @min-[68rem]:grid-cols-[380px_minmax(0,1fr)]"}>
+              {!small && (
+                <div className={`relative z-10 hidden overflow-hidden rounded-r-none pb-px [--add-right:18px] @min-[60rem]:col-start-1 @min-[60rem]:row-start-1 @min-[60rem]:block ${card}`}>
+                  <button type="button" onClick={() => openProject(undefined)} className={`flex h-[103px] items-start w-full bg-(--set-raised) text-left ${focusRing} -outline-offset-2`}>
+                    <AllProjects sub="Return to shared defaults" />
+                  </button>
+                  {projects.map((p) => rowOf(p, p.id === parts.project.id))}
+                </div>
+              )}
+              <OpenProject {...parts} small={small} measured={measured} heading={heading} />
             </div>
           </div>
         </>
@@ -325,268 +294,381 @@ function Blocks(props: ProjectsDraftProps) {
   );
 }
 
-function ProjectRow({ project: p, chosen, compact, onPick, shown, status, unread, draft }: { project: Project; chosen: boolean; compact: boolean; onPick: () => void; shown: Shown | undefined; status: FactoryStatus | undefined; unread: string | undefined; draft: ProjectsDraft }) {
-  const id = useId();
-  const { savedOf, now, hasDefault, shownOf } = draft;
+function AllProjects({ sub }: { sub: string }) {
+  return (
+    <span className="block min-w-0 pt-6 pr-3 pl-5">
+      <span className="flex items-center gap-3 text-[18px] leading-[22px] font-semibold text-(--set-text)">
+        <LayersIcon20 className="relative top-px text-(--set-accent-text)" />
+        All projects
+      </span>
+      <span className="mt-3.5 block truncate text-[13px] leading-4 font-medium text-(--set-muted)">{sub}</span>
+    </span>
+  );
+}
+
+const LINK_WIDTH = { director: "min-w-[154px]", credentials: "min-w-[127px]", factory: "min-w-[135px]" };
+
+function PageLink({ category, children }: { category: "director" | "credentials" | "factory"; children: ReactNode }) {
+  return (
+    <Link to="/settings/$category" params={{ category }} className={`flex items-center justify-between gap-2 text-[13px] leading-4 font-semibold text-(--set-accent-text) hover:underline ${focusRing} ${LINK_WIDTH[category]}`}>
+      {children}
+      <ArrowUpRightIcon size={16} />
+    </Link>
+  );
+}
+
+function ProjectRow({ project: p, projects, chosen, compact, onPick, words, config, draft }: { project: Project; projects: Project[]; chosen: boolean; compact: boolean; onPick: () => void; words: StatusWords | undefined; config: ReactNode; draft: ProjectsDraft }) {
+  const { savedOf, hasDefault, shownOf, overridesOf, values } = draft;
   const saved = savedOf(p.id);
-  const own = saved ? COLUMNS.filter((setting) => shownOf(p.id, setting) !== "") : [];
-  const described = `${id}-about`;
+  const { council, described: settings } = rowSettings(draft, p.id);
+  const unlisted = saved ? overridesOf(p.id, values).filter((setting) => !COLUMNS.includes(setting)) : [];
+  const beside = [...unlisted.map((setting) => `${SETTING_LABEL[setting]}: ${shownOf(p.id, setting)}`), ...council].join(", ");
+  const described = `${p.id}-about`;
+  const Arrow = chosen ? ArrowIcon16 : ChevronRightIcon;
   return (
-    <button
-      type="button"
-      aria-current={chosen || undefined}
-      aria-label={`Edit ${p.name}`}
-      aria-describedby={`${described}-status ${described}-settings`}
-      data-opens={projectSpot(p.id)}
-      onClick={onPick}
-      className={`group flex w-full items-center gap-3 border-l-2 px-5 py-3.5 text-left ${chosen ? "border-l-(--set-accent-text) bg-(--set-accent-wash)" : "border-l-transparent hover:bg-(--set-raised)/50"}`}
-    >
-      <span className="min-w-0 flex-1">
-        <span className="flex min-w-0 items-center gap-2.5">
-          <ProjectFace project={p.name} className="size-5 text-[9px]" />
-          <span className="truncate font-semibold text-(--set-text)" title={p.repo}>
-            {p.name}
-          </span>
-        </span>
-        <StatusLine id={`${described}-status`} shown={shown} status={status} on={saved ? claimsWork(saved, now, p.id) : undefined} unread={unread} />
-        {saved && (
-          <span id={`${described}-settings`} className="sr-only">
-            {SETTINGS.map((setting) => `${SETTING_LABEL[setting]}: ${shownOf(p.id, setting) || "uses default"}`).join(", ")}
-          </span>
-        )}
-        {!compact && own.length > 0 && (
-          <span className="mt-2.5 flex flex-wrap gap-2 @4xl:hidden">
-            {own.map((setting) => (
-              <Mark key={setting} plain={!hasDefault(setting)} shown={`${SETTING_LABEL[setting]}: ${shownOf(p.id, setting)}`} />
-            ))}
-          </span>
-        )}
-      </span>
-      {!compact && saved && (
-        <>
-          {COLUMNS.map((setting) => (
-            <span key={setting} className={`${rail} -my-3.5 hidden w-36 shrink-0 place-items-center self-stretch py-3.5 @4xl:grid`}>
-              <Mark plain={!hasDefault(setting)} shown={shownOf(p.id, setting)} />
+    <div className={`relative border-t border-(--set-border) ${chosen ? "bg-(--set-accent-wash)" : ""}`}>
+      <button
+        type="button"
+        aria-current={chosen || undefined}
+        aria-label={`Edit ${p.name}`}
+        aria-describedby={`${described}-status ${described}-settings`}
+        data-opens={projectSpot(p.id)}
+        onClick={onPick}
+        className={`group h-16 w-full text-left ${compact ? "grid grid-cols-[minmax(0,1fr)_34px]" : listColumns} ${chosen ? "before:absolute before:-top-px before:bottom-0 before:left-0 before:w-[3px] before:bg-(--set-accent)" : "hover:bg-(--set-accent-wash)"} ${focusRing} -outline-offset-2`}
+      >
+        <span className={`min-w-0 pt-[11px] pl-5 ${config ? (compact ? "pr-[82px]" : "pr-[110px]") : "pr-3"}`}>
+          <span className="flex h-[19px] min-w-0 items-center gap-2">
+            <ProjectChip id={p.id} projects={projects} />
+            <span className="truncate text-[13px] leading-4 font-semibold text-(--set-text)" title={p.repo}>
+              {p.name}
             </span>
-          ))}
-        </>
-      )}
-      <span className={`flex w-4 shrink-0 items-center justify-end gap-1.5 @4xl:w-16 text-[13px] font-medium ${chosen ? "text-(--set-accent-text)" : "text-(--set-muted) group-hover:text-(--set-accent-text)"}`}>
-        {!compact && <span className="hidden @4xl:group-hover:inline">Edit</span>}
-        <ChevronIcon className={chosen ? "rotate-[-90deg]" : "-rotate-90"} />
-      </span>
-    </button>
+            {!compact && beside && (
+              <span aria-hidden title={beside} className="ml-1 flex max-w-max min-w-3.5 flex-1 items-center gap-1.5 overflow-hidden text-xs leading-4 font-medium text-(--set-accent-text)">
+                <BranchIcon size={14} />
+                <span className="truncate">{beside}</span>
+              </span>
+            )}
+          </span>
+          <ProjectStatusLine id={`${described}-status`} words={words} className="mt-1.5" />
+          {saved && (
+            <span id={`${described}-settings`} className="sr-only">
+              {settings}
+            </span>
+          )}
+        </span>
+        {!compact && COLUMNS.map((setting) => <Mark key={setting} plain={!hasDefault(setting)} shown={saved ? shownOf(p.id, setting) : undefined} />)}
+        <span className={`flex items-center justify-end gap-2 text-xs font-semibold ${compact ? "pr-[18px]" : "pr-3 @min-[62.5rem]:pr-7"} ${chosen ? "text-(--set-accent-text)" : "text-(--set-muted) group-hover:text-(--set-accent-text)"}`}>
+          {!compact && <span className="hidden min-w-6 @min-[62.5rem]:group-hover:inline">Edit</span>}
+          {!compact && <ArrowIcon16 className="relative -top-px hidden group-hover:block" />}
+          {(!compact || words?.tone !== "stopped") && <Arrow className={`relative -top-px ${compact ? "" : "group-hover:hidden"}`} />}
+        </span>
+      </button>
+      {config}
+    </div>
   );
 }
 
-function LoginHint({ logins, current, machines }: { logins: string[]; current: string; machines: MachineView[] }) {
-  if (logins.some((login) => login !== current)) return null;
-  const acting = machines.find((m) => m.acting === true);
+function Mark({ shown, plain }: { shown: string | undefined; plain: boolean }) {
+  if (shown === undefined) return <span />;
   return (
-    <p className="mt-1.5 text-xs text-(--set-dim)">
-      To offer another login here, open {acting ? <Machines ids={[acting.id]} machines={machines} /> : "the coordinator"} in Settings → Machines, click Add login, then Sign in with GitHub. Or run <code className="rounded bg-(--set-raised) px-1 py-px font-mono text-(--set-text) select-all">foundryd secret set github:&lt;login&gt;</code> on the coordinator.
-    </p>
+    <span data-rail="" className="relative before:pointer-events-none before:absolute before:-top-px before:bottom-0 before:left-[calc(var(--pick)/2-1px)] before:w-0.5 before:bg-(--set-rail)">
+      <span className="absolute inset-y-0 left-0 grid w-(--pick) grid-cols-[minmax(0,1fr)] place-items-center">
+        {shown === "" ? (
+          <span aria-hidden className="relative -top-px size-3 rounded-full border-2 border-(--set-rail) bg-(--set-card)" />
+        ) : (
+          <span className="relative -top-px max-w-full border-y-5 border-(--set-card) bg-(--set-card)">
+            <span className={`flex h-[30px] min-w-[74px] items-center gap-2 rounded-md px-2.5 text-[13px] font-semibold ${outlined} ${plain ? "text-(--set-text)" : "bg-(--set-accent-wash) text-(--set-accent-text) outline-(--set-accent-line)!"}`}>
+              {!plain && <BranchIcon size={14} />}
+              <span className="truncate pt-px" title={shown}>
+                {shown}
+              </span>
+            </span>
+          </span>
+        )}
+      </span>
+    </span>
   );
 }
 
-function DefaultControl({ draft, logins, ...picker }: { setting: Setting; label: string; draft: ProjectsDraft; logins: string[] }) {
-  const { changedLine, markOf } = draft;
-  const key = fleetKeyOf[picker.setting];
-  const mark = markOf(key);
+interface ProjectParts {
+  project: Project;
+  heading: Ref<HTMLElement>;
+  shown: Shown | undefined;
+  draft: ProjectsDraft;
+  state: PageProps["state"];
+  machines: MachineView[];
+  logins: string[];
+  menu: ReactNode;
+  removal: Removal;
+  renaming: Renaming;
+  file: ConfigRead;
+  source: CouncilSource;
+}
+
+const overrideCount = ({ savedOf, hasDefault, overridesOf, ownsCouncil, values }: ProjectsDraft, id: string) => {
+  const saved = !!savedOf(id);
+  const settings = saved ? overridesOf(id, values).length : 0;
+  const own = settings + (saved && ownsCouncil(id, values) ? 1 : 0);
+  return { own, words: `${counted(own, "override", "overrides")} · ${counted(SETTINGS.filter(hasDefault).length - settings, "inherited setting", "inherited settings")}` };
+};
+
+function OpenProject({ small, measured, ...opened }: Omit<ProjectParts, "file" | "source"> & { small: boolean; measured: boolean }) {
+  const { project: p } = opened;
+  const file = useFactoryConfig(p.id, onGithub(p.repo));
+  const parts = { ...opened, file, source: councilSource(file) };
+  const section = useRef<HTMLElement>(null);
+  useLanding(section, "build-workflow", (hash) => {
+    const at = measured ? readProjectPart(hash) : undefined;
+    return at?.mark === projectSpot(p.id, "build-workflow") ? at : undefined;
+  });
+  return (
+    <section ref={section} aria-label={small ? undefined : p.name} id={`project-${p.id}`} className={small ? "-mt-[9px] min-w-0" : "col-span-full row-span-2 row-start-1 grid min-w-0 grid-cols-subgrid grid-rows-subgrid"}>
+      {small ? <PhoneProject {...parts} /> : <ProjectCard {...parts} />}
+      <div className={small ? "" : "col-span-full min-w-0"}>
+        {!small && <ProjectLinks project={p} />}
+        <ProjectSections {...parts} className={small ? "mt-6" : "mt-8"} />
+      </div>
+    </section>
+  );
+}
+
+function ProjectCard(parts: ProjectParts) {
+  const { project: p, heading, draft, menu, file, source } = parts;
+  const { savedOf, resetLock, resetAll } = draft;
+  const saved = savedOf(p.id);
+  const count = overrideCount(draft, p.id);
+  return (
+    <div className={`min-w-0 overflow-hidden pb-0.5 @min-[60rem]:col-start-2 @min-[60rem]:rounded-l-none ${card}`}>
+      <header className="flex h-[103px] items-start gap-3 bg-(--set-raised) pl-6">
+        <div className="min-w-0 flex-1 pt-[23px]">
+          <h3 ref={heading as Ref<HTMLHeadingElement>} tabIndex={-1} className="flex min-w-0 items-center gap-3.5 text-xl leading-6 font-semibold text-(--set-text) outline-none">
+            <ProjectChip id={p.id} projects={parts.state.settings.projects} />
+            <span className="ml-[5px] truncate" title={p.name}>
+              {p.name}
+            </span>
+          </h3>
+          {saved && <p className="mt-[13px] truncate text-[13px] leading-4 font-medium text-(--set-muted)">{count.words}</p>}
+        </div>
+        <div className="mt-[34px] mr-3 flex shrink-0 items-center">
+          <button type="button" disabled={count.own === 0 || !!resetLock(p, source)} onClick={() => resetAll(p, source)} className={`${plainButton} w-[182px]`}>
+            <span className="pt-0.5">Reset all to defaults</span>
+            <ResetIcon14 className="text-(--set-muted)" />
+          </button>
+          {menu}
+        </div>
+      </header>
+      <Notices {...parts} className="border-t border-(--set-border) px-6 pb-4" />
+      {saved ? (
+        <table className="w-full table-fixed border-collapse text-left">
+          <colgroup>
+            <col />
+            <col className="w-[152px]" />
+            <col className="w-[158px]" />
+            <col className="w-[172px]" />
+          </colgroup>
+          <thead className="text-xs font-semibold text-(--set-muted)">
+            <tr className="h-[54px]">
+              <th scope="col" className="pt-0.5 pl-[23px] font-semibold">
+                Setting
+              </th>
+              <th scope="col" className="pt-0.5 font-semibold">All projects</th>
+              <th scope="col" title={p.name} className="truncate pt-0.5 font-semibold text-(--set-text)">
+                {p.name}
+              </th>
+              <td />
+            </tr>
+          </thead>
+          {SETTINGS.map((setting) => (
+            <SettingRow key={setting} {...parts} saved={saved} setting={setting} />
+          ))}
+          <CouncilRow key={p.id} project={p} draft={draft} file={file} source={source} />
+          <tbody>
+            <BuilderRow {...parts} />
+          </tbody>
+        </table>
+      ) : (
+        <p className="border-t border-(--set-border) px-6 py-4 text-xs text-(--set-dim)">The factory setting shows once the daemon&apos;s settings arrive.</p>
+      )}
+    </div>
+  );
+}
+
+function ProjectLinks({ project: p }: { project: Project }) {
   return (
     <>
-      <span {...mark.attributes} className={`relative block ${mark.className}`}>
-        <DefaultPicker {...picker} draft={draft} logins={logins} />
-      </span>
-      <ChangedNote line={changedLine(key)} />
+      <p className="mt-[21px] flex gap-[9px] text-[13px] leading-[18px] font-medium text-(--set-muted)">
+        <InfoIcon size={16} className="mt-px" />
+        <span className="min-w-0 break-words">{`Overrides apply only to ${p.name}. Choose Use default to follow future changes to All projects.`}</span>
+      </p>
+      <div className="mt-6 flex flex-wrap items-center gap-x-[35px] [&>a:not(:last-child)]:mt-1 gap-y-3">
+        <PageLink category="credentials">GitHub logins</PageLink>
+        <PageLink category="factory">Factory settings</PageLink>
+        <Link to="/settings/projects/$project/workflow" params={{ project: p.id }} className={`${linkButton} ml-auto w-48 gap-2! leading-[inherit]! text-(--set-text) ${focusRing}`}>
+          <span className="pt-0.5">
+            Workflow<span aria-hidden="true"> →</span>
+          </span>
+        </Link>
+      </div>
     </>
   );
 }
 
-function DefaultPicker({ setting, label, draft, logins }: { setting: Setting; label: string; draft: ProjectsDraft; logins: string[] }) {
-  const { seeded, defaults, lockOf, setDefault } = draft;
-  const locked = !!lockOf(setting, true);
-  if (setting === "model")
-    return (
-      <ModelPicker
-        model={defaults.model}
-        onModel={(model) => setDefault("model", model)}
-        disabled={locked}
-        trigger={() => (
-          <SettingPick aria-label={label} title={defaults.model} disabled={locked}>
-            {defaults.model}
-          </SettingPick>
-        )}
-      />
-    );
-  if (setting === "effort") return <SettingEffort aria-label={label} value={defaults.effort} disabled={locked} onChange={(next) => setDefault("effort", next)} />;
-  if (!seeded) return <SettingSelect aria-label={label} value="" disabled options={[{ value: "", label: NOT_SET }]} />;
-  const options = setting === "on" ? ON_OPTIONS : setting === "priority" ? PRIORITIES : loginChoices(logins, defaults.login);
-  return <SettingSelect aria-label={label} value={String(defaults[setting])} disabled={locked} onChange={(e) => setDefault(setting, e.target.value)} options={options} />;
-}
-
-function OverrideControl({ project: p, setting, draft, logins }: { project: Project; setting: Setting; draft: ProjectsDraft; logins: string[] }) {
-  const { seeded, values, set, defaults, valueOf, lockOf } = draft;
-  const key = settingKey[setting](p.id);
-  const v = valueOf(p.id, setting);
-  const label = `${SETTING_LABEL[setting]} for ${p.name}`;
-  if (setting === "model")
-    return (
-      <ModelPicker
-        model={v || defaults.model}
-        onModel={(next) => set(p.id, key, next)}
-        disabled={!!lockOf(setting, false)}
-        trigger={() => (
-          <SettingPick tone="override" aria-label={label} title={v || defaults.model} disabled={!!lockOf(setting, false)}>
-            {v || defaults.model}
-          </SettingPick>
-        )}
-      />
-    );
-  if (setting === "effort") return <SettingEffort tone="override" aria-label={label} value={v} disabled={!!lockOf(setting, false)} onChange={(next) => set(p.id, key, next)} />;
-  const options = setting === "on" ? ON_OPTIONS : setting === "priority" ? PRIORITIES : loginChoices(logins, v);
-  return <SettingSelect tone={seeded ? "override" : "plain"} aria-label={label} value={setting === "on" ? String(values[key] === true) : v} disabled={!!lockOf(setting, false)} onChange={(e) => set(p.id, key, setting === "on" ? e.target.value === "true" : e.target.value)} options={options} />;
-}
-
-function ProjectMenu({ project: p, removal, renaming }: { project: Project; removal: Removal; renaming: Renaming }) {
-  return (
-    <Popover.Root
-      modal={false}
-      onOpenChange={(opened) => {
-        if (!opened) return;
-        removal.setConfirming(null);
-        renaming.setRenaming(null);
-      }}
-    >
-      <Popover.Trigger aria-label={`More for ${p.name}`} className="grid size-9 place-items-center rounded-lg text-(--set-muted) hover:bg-(--set-raised) hover:text-(--set-text)">
-        <MoreIcon />
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Content aria-label={`More for ${p.name}`} side="left" align="start" sideOffset={4} collisionPadding={8} className="z-50 flex flex-col items-end gap-1.5 rounded-md border border-(--set-border) bg-(--set-card) p-1.5 whitespace-nowrap shadow-lg">
-          {renaming.renaming === p.id ? (
-            <RenameForm project={p} renaming={renaming} />
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  renaming.rename.reset();
-                  removal.setConfirming(null);
-                  renaming.setRenaming(p.id);
-                }}
-                disabled={renaming.rename.isPending}
-                aria-label={`Rename ${p.name}`}
-                className={button}
-              >
-                Rename
-              </button>
-              <div className="flex gap-1.5">
-                <RemoveButtons project={p} removal={removal} />
-              </div>
-            </>
-          )}
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
+function PhoneProject(parts: ProjectParts) {
+  const { project: p, heading, draft, state, machines, logins, shown, file, source } = parts;
+  const { savedOf, resetLock, resetAll, now } = draft;
+  const saved = savedOf(p.id);
+  const count = overrideCount(draft, p.id);
+  const group = (title: string, settings: readonly Setting[], more?: ReactNode) => (
+    <>
+      <PhoneHeading>{title}</PhoneHeading>
+      <div className={`mt-3.5 overflow-hidden ${card}`}>
+        {settings.map((setting) => (
+          <PhoneSetting key={setting} project={p} setting={setting} draft={draft} logins={logins} notes={saved && <SettingNotes {...parts} saved={saved} setting={setting} factoryOn={claimsWork(saved, now, p.id)} status={shown?.status ?? state.factory?.[p.id]} />} />
+        ))}
+        {more}
+      </div>
+    </>
   );
-}
-
-function ActsAsLine({ repo, status }: { repo: string; status: FactoryStatus | undefined }) {
-  const credential = status?.credential;
-  if (!status?.holds || !credential) return null;
-  const on = githubRepo(repo);
   return (
-    <p data-testid="acts-as" className="mt-1 text-xs break-words text-(--set-muted)">
-      {credential.kind === "app" ? `Factory acts as ${credential.slug}[bot]. Sessions use this login.` : `Factory acts as ${credential.login}.`}
-      {credential.kind === "login" && status.app_to_install && on && (
-        <>
-          {" "}
-          <a href={appInstallUrl(status.app_to_install)} target="_blank" rel="noreferrer" className="text-(--set-accent-text) hover:underline">
-            Install GitHub App ↗
-          </a>
-          {` Add ${on.owner}/${on.repo} on GitHub. An owner of the organisation may have to approve it.`}
-        </>
+    <>
+      {saved && (
+        <p ref={heading as Ref<HTMLParagraphElement>} tabIndex={-1} className="pl-0.5 text-sm text-(--set-muted) outline-none">
+          {count.words}
+        </p>
       )}
-    </p>
+      <Notices {...parts} className="mt-1" />
+      {saved ? (
+        <>
+          {group("GitHub login", ["login"])}
+          {group(
+            "Factory runs",
+            COLUMNS,
+            <>
+              <CouncilRow key={p.id} project={p} draft={draft} file={file} source={source} phone />
+              <PhoneBuilder project={p} draft={draft} state={state} machines={machines} />
+            </>,
+          )}
+          <button type="button" disabled={count.own === 0 || !!resetLock(p, source)} onClick={() => resetAll(p, source)} className={phoneButton}>
+            Reset all to defaults
+          </button>
+        </>
+      ) : (
+        <p className="mt-4 text-xs text-(--set-dim)">The factory setting shows once the daemon&apos;s settings arrive.</p>
+      )}
+      <PhoneHeading className="mt-6">Project settings</PhoneHeading>
+      <PhoneLinks workflow={p.id} links={[["credentials", "GitHub logins"], ["factory", "Factory defaults"]]} className="mt-3.5" />
+    </>
   );
 }
 
-interface DefaultRowProps {
-  label: string;
-  help: string;
-  byDefault: string;
-  inherited: boolean;
-  overridden: boolean;
-  mark: ReturnType<typeof changeMark>;
-  notes: ReactNode;
-  value: ReactNode;
-  action: ReactNode;
-  focusable?: Ref<HTMLTableRowElement>;
+function Notices({ project: p, shown, draft, machines, removal, renaming, className }: ProjectParts & { className: string }) {
+  const { refused, nameOf, savedOf, followLock } = draft;
+  const note = refused[p.id];
+  const problems = problemsOf(shown);
+  const locks = savedOf(p.id) ? [...new Set(SETTINGS.map((setting) => followLock(setting)))] : [];
+  return (
+    <div className={`${className} empty:hidden`}>
+      {problems.map((problem) => (
+        <div key={problem.key} className="mt-4">
+          <p className="text-[13px] text-(--set-err)">{problem.line}</p>
+          <TodoLine todo={problem.todo} name={nameOf} known={(machineId) => machines.some((m) => m.id === machineId && m.listed)} />
+        </div>
+      ))}
+      {locks.map((reason) => (
+        <LockedReason key={reason ?? ""} reason={reason} className="mt-3" />
+      ))}
+      <RemoveRefusal project={p} removal={removal} />
+      <RenameRefusal project={p} renaming={renaming} />
+      {note && note.key === undefined && !note.vimsLogin && (
+        <p role="alert" className="mt-2 text-xs text-(--set-err)">
+          {note.message}
+        </p>
+      )}
+    </div>
+  );
 }
 
-function DefaultRow({ label, help, byDefault, inherited, overridden, mark, notes, value, action, focusable }: DefaultRowProps) {
+function SettingNotes({ project: p, saved, factoryOn, status, setting, draft, state, machines, logins }: ProjectParts & { saved: ProjectFactory; factoryOn: boolean; status: FactoryStatus | undefined; setting: Setting }) {
+  const { inherited, keys } = settingOn(draft, p.id, setting);
   return (
-    <tr ref={focusable} tabIndex={focusable ? -1 : undefined} {...mark.attributes} className={`border-b border-(--set-border) last:border-b-0 @max-xl:grid @max-xl:grid-cols-[minmax(0,1fr)_auto] @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-2.5 @max-xl:px-4 @max-xl:py-4 ${focusable ? `-outline-offset-2 ${focusRing}` : ""} ${overridden ? "bg-(--set-accent-wash)" : ""} ${mark.className}`}>
-      <td className="px-6 py-4 align-middle @max-xl:col-span-2 @max-xl:p-0">
-        <p className="text-[15px] font-semibold text-(--set-text)">{label}</p>
-        <p className="mt-1 text-[13px] text-(--set-muted)">{help}</p>
-        {notes}
-      </td>
-      <td className="px-2 py-4 align-middle @max-xl:p-0">
-        <span className="flex items-center gap-3">
-          <span className="hidden text-[13px] whitespace-nowrap text-(--set-muted) @max-xl:inline">Default</span>
-          <span title={byDefault} className={`min-w-0 truncate text-[15px] ${inherited ? "text-(--set-text)" : "text-(--set-muted)"}`}>{byDefault}</span>
-          <span aria-hidden className="flex flex-1 items-center gap-1 text-(--set-dim) @max-xl:hidden">
-            {inherited ? <Mark shown="" /> : overridden && branchIcon}
-            <span className={`h-px flex-1 ${overridden ? "bg-(--set-accent-text)" : "bg-(--set-border)"}`} />›
+    <>
+      {setting === "login" && factoryOn && <ActsAsLine repo={p.repo} status={status} />}
+      {setting === "login" && saved.on && saved.logins.map((login) => <CoverageLine key={login} login={login} state={state} machines={machines} />)}
+      {setting === "login" && !inherited && <LoginHint logins={logins} current={draft.valueOf(p.id, setting)} machines={machines} />}
+      <ProjectNote projectId={p.id} keys={keys} draft={draft} />
+    </>
+  );
+}
+
+const overriddenWash = (overridden: boolean) => (overridden ? "bg-(--set-accent-wash)" : "");
+
+function DefaultRow({ ref, label, help, wide = false, byDefault, inherited, overridden, action, locked, onOverride, onDefault, mark, status, value, notes, children }: DefaultRowProps & { help: string; wide?: boolean; overridden: boolean; children?: ReactNode }) {
+  return (
+    <tbody ref={ref as Ref<HTMLTableSectionElement>} tabIndex={ref && -1} {...mark.attributes} className={`${focusRing} -outline-offset-2`}>
+      <tr className={`h-[93px] border-t border-t-(--set-border) ${overriddenWash(overridden)} ${mark.className}`}>
+        <td className="py-3.5 pr-4 pl-[22px] align-top">
+          {status}
+          <p className="text-base leading-5 font-semibold text-(--set-text)">{label}</p>
+          <p className="mt-2 max-w-[194px] text-[13px] leading-[18px] font-medium text-(--set-muted)">{help}</p>
+          {notes}
+        </td>
+        <td className="relative pr-[15px] pb-px">
+          <span title={byDefault} className={`block truncate font-medium ${wide ? "w-[88px] text-[13px]" : "w-[66px] text-sm"} ${inherited ? "text-(--set-text)" : "text-(--set-muted)"}`}>
+            {byDefault}
           </span>
-        </span>
-      </td>
-      <td className={`px-2 py-4 align-middle @max-xl:order-last @max-xl:col-span-2 @max-xl:p-0 ${inherited ? "@max-xl:hidden" : ""}`}>{inherited ? <span className="text-[15px] text-(--set-muted)">Inherited</span> : value}</td>
-      <td className="py-4 pr-6 pl-2 text-right align-middle @max-xl:p-0">{action}</td>
-    </tr>
+          <span aria-hidden className={`absolute top-1/2 -mt-[0.5px] h-px bg-(--set-border) ${wide ? `left-[91px] ${overridden ? "w-[13px]" : "w-11"}` : `left-[63px] ${overridden ? "w-[22px]" : "w-[74px]"}`}`} />
+          {overridden && <span aria-hidden className={`absolute top-1/2 -mt-[0.5px] h-px bg-(--set-accent-text) ${wide ? "left-[122px] w-[13px]" : "left-[115px] w-[22px]"}`} />}
+          {inherited ? (
+            <InheritIcon className={`absolute top-1/2 -mt-[0.5px] -translate-y-1/2 text-(--set-rail) ${wide ? "left-[102px]" : "left-[90px]"}`} />
+          ) : (
+            overridden && <BranchIcon className="absolute top-1/2 -mt-[0.5px] left-[90px] -translate-y-1/2 text-(--set-accent-text)" />
+          )}
+          <ChevronRightIcon size={15} className={`absolute top-[calc(50%-8px)] right-[5px] ${overridden ? "text-(--set-accent-text)" : "text-(--set-muted)"}`} />
+        </td>
+        <td className={inherited ? "pr-4 pb-[3px]" : "pr-4 pb-px"}>{inherited ? <span className="text-[13px] font-medium text-(--set-muted)">Inherited</span> : value}</td>
+        <td className="pr-6 pb-px">
+          {action === "override" && (
+            <button type="button" disabled={locked} aria-label={`Override ${label}`} onClick={onOverride} className={`${plainButton} w-full pt-[1.5px] pr-[5px]! [&>svg]:-mt-[1.5px]`}>
+              Override
+              <BranchIcon size={14} className="text-(--set-muted)" />
+            </button>
+          )}
+          {action === "default" && <UseDefault label={label} disabled={locked} onUse={onDefault} className={`${plainButton} w-full pt-[1.5px] pr-[5px]! [&>svg]:-mt-[1.5px]`} icon={<ResetIcon14 className="text-(--set-muted)" />} />}
+        </td>
+      </tr>
+      {children}
+    </tbody>
   );
 }
 
-function OverrideButton({ label, disabled, onOverride }: { label: string; disabled: boolean; onOverride: () => void }) {
-  return (
-    <button type="button" disabled={disabled} aria-label={`Override ${label}`} onClick={onOverride} className={rowButton}>
-      Override
-      {branchIcon}
-    </button>
-  );
-}
-
-function SettingRow({ project: p, saved, factoryOn, status, setting, draft, state, machines, logins }: { project: Project; saved: ProjectFactory; factoryOn: boolean; status: FactoryStatus | undefined; setting: Setting; draft: ProjectsDraft; state: PageProps["state"]; machines: MachineView[]; logins: string[] }) {
-  const { values, defaults, valueOf, hasDefault, lockOf, followLock, isChanged, isStale, followsIn, override, toDefault } = draft;
-  const keys = [settingKey[setting](p.id), ...(followed(setting) ? [keyFollows(p.id, setting)] : [])];
-  const inherited = followsIn(p.id, setting, values);
-  const label = SETTING_LABEL[setting];
+function SettingRow({ saved, setting, ...parts }: ProjectParts & { saved: ProjectFactory; setting: Setting }) {
+  const { project: p, draft, logins, state, shown } = parts;
+  const { now, lockOf, followLock, isChanged, isStale, override, toDefault } = draft;
+  const { keys, inherited, overridden, byDefault } = settingOn(draft, p.id, setting);
+  const mark = changeMark({ changed: keys.some(isChanged), stale: keys.some(isStale) });
   return (
     <DefaultRow
-      label={label}
+      label={SETTING_LABEL[setting]}
       help={SETTING_HELP[setting]}
-      byDefault={hasDefault(setting) ? settingText(setting, followValue(setting, defaults), defaults) : NOT_SET}
+      wide={setting === "login"}
+      byDefault={byDefault}
       inherited={inherited}
-      overridden={!inherited && hasDefault(setting)}
-      mark={changeMark({ changed: keys.some(isChanged), stale: keys.some(isStale) })}
-      notes={
-        <>
-          {setting === "login" && factoryOn && <ActsAsLine repo={p.repo} status={status} />}
-          {setting === "login" && saved.on && saved.logins.map((login) => <CoverageLine key={login} login={login} state={state} machines={machines} />)}
-          {setting === "login" && !inherited && <LoginHint logins={logins} current={valueOf(p.id, setting)} machines={machines} />}
-          <ProjectNote projectId={p.id} keys={keys} draft={draft} />
-        </>
-      }
+      overridden={overridden}
+      action={inherited ? "override" : "default"}
+      locked={inherited ? !!lockOf(setting, false) : !!followLock(setting)}
+      onOverride={() => override(p, setting)}
+      onDefault={() => toDefault(p, setting)}
+      mark={mark}
       value={<OverrideControl project={p} setting={setting} draft={draft} logins={logins} />}
-      action={
-        inherited ? (
-          <OverrideButton label={label} disabled={!!lockOf(setting, false)} onOverride={() => override(p, setting)} />
-        ) : (
-          <UseDefault label={label} disabled={!!followLock(setting)} onUse={() => toDefault(p, setting)} className={rowButton} icon={<ResetIcon />} />
-        )
-      }
-    />
+    >
+      <tr data-testid={`${setting}-notes`} className={`${overriddenWash(overridden)} has-[div:empty]:hidden ${mark.className}`}>
+        <td colSpan={4} className="p-0">
+          <div className="px-6 pb-3">
+            <SettingNotes {...parts} saved={saved} setting={setting} factoryOn={claimsWork(saved, now, p.id)} status={shown?.status ?? state.factory?.[p.id]} />
+          </div>
+        </td>
+      </tr>
+    </DefaultRow>
   );
 }
 
@@ -630,10 +712,10 @@ function UnreadConfig({ file, onRetry }: { file: ConfigRead; onRetry: () => void
   );
 }
 
-function CouncilRow({ project: p, draft, file, source }: { project: Project; draft: ProjectsDraft; file: ConfigRead; source: CouncilSource }) {
+function CouncilRow({ project: p, draft, file, source, phone = false }: Pick<ProjectParts, "project" | "draft" | "file" | "source"> & { phone?: boolean }) {
   const { values, set, councilLock, councilDefault, ownsCouncil, markOf } = draft;
   const unknown = source === "unread";
-  const row = useRef<HTMLTableRowElement>(null);
+  const row = useRef<HTMLElement>(null);
   const [retried, setRetried] = useState(false);
   const readAgain = retried && !unknown;
   useEffect(() => {
@@ -642,270 +724,264 @@ function CouncilRow({ project: p, draft, file, source }: { project: Project; dra
   const key = keyCouncil(p.id);
   const own = String(values[key]);
   const fromFile = source === "file" ? file.data?.review : undefined;
-  const overridden = !fromFile && ownsCouncil(p.id, values);
+  const saved = ownsCouncil(p.id, values);
+  const overridden = !fromFile && saved;
   const locked = !!councilLock || unknown;
   const options = COUNCIL_GATES.some((o) => o.value === own) ? COUNCIL_GATES : [...COUNCIL_GATES, { value: own, label: councilGateLabel(own) }];
   const start = COUNCIL_GATES.some((o) => o.value === councilDefault) ? councilDefault : "advises";
-  return (
-    <DefaultRow
-      focusable={row}
-      label={COUNCIL_LABEL}
-      help={COUNCIL_HELP}
-      byDefault={councilGateLabel(councilDefault)}
-      inherited={!fromFile && !overridden && !unknown}
-      overridden={overridden}
-      mark={markOf(key)}
-      notes={
-        <>
-          <p role="status" className="sr-only">
-            {readAgain && (source === "file" ? "Foundry read .dw/config.yml. It sets this." : "Foundry read .dw/config.yml. It does not set this.")}
-          </p>
-          {!fromFile && file.data?.review === "off" && <p className="mt-1 text-[13px] text-(--set-muted)">This project has no review.</p>}
-          {!fromFile && <LockedReason reason={councilLock} />}
-          <ProjectNote projectId={p.id} keys={[key]} draft={draft} />
-        </>
-      }
-      value={
-        <>
-          {fromFile && <p className="text-[15px] text-(--set-text)">{FILE_REVIEW[fromFile]}</p>}
-          {fromFile && <p className="mt-1 text-[13px] text-(--set-muted)">Set in .dw/config.yml</p>}
-          {overridden && <SettingSelect aria-label={`${COUNCIL_LABEL} for ${p.name}`} tone="override" value={own} disabled={locked} onChange={(e) => set(p.id, key, e.target.value)} options={options} />}
-          {unknown && <UnreadConfig file={file} onRetry={() => setRetried(true)} />}
-        </>
-      }
-      action={
-        fromFile ? null : overridden ? (
-          <UseDefault label={COUNCIL_LABEL} disabled={locked} onUse={() => set(p.id, key, "")} className={rowButton} icon={<ResetIcon />} />
-        ) : (
-          <OverrideButton label={COUNCIL_LABEL} disabled={locked} onOverride={() => set(p.id, key, start)} />
-        )
-      }
-    />
-  );
+  const unread = unknown && <UnreadConfig file={file} onRetry={() => setRetried(true)} />;
+  const shared: DefaultRowProps = {
+    ref: row,
+    label: COUNCIL_LABEL,
+    byDefault: councilGateLabel(councilDefault),
+    inherited: !fromFile && !overridden && !unknown,
+    action: saved ? "default" : fromFile ? "none" : "override",
+    locked,
+    onOverride: () => set(p.id, key, start),
+    onDefault: () => {
+      set(p.id, key, "");
+      if (fromFile) row.current?.focus({ preventScroll: true });
+    },
+    mark: markOf(key),
+    status: (
+      <p role="status" className="sr-only">
+        {readAgain && (source === "file" ? "Foundry read .dw/config.yml. It sets this." : "Foundry read .dw/config.yml. It does not set this.")}
+      </p>
+    ),
+    value: (
+      <>
+        {fromFile && <p className={phone ? "pt-[14px] text-right text-sm leading-4 text-(--set-text)" : "text-sm font-medium text-(--set-text)"}>{FILE_REVIEW[fromFile]}</p>}
+        {fromFile && <p className={`mt-1 text-[12.5px] leading-4 text-(--set-muted) ${phone ? "text-right" : ""}`}>Set in .dw/config.yml</p>}
+        {overridden && <SettingSelect member={phone ? "quiet" : "project"} aria-label={`${COUNCIL_LABEL} for ${p.name}`} tone="override" value={own} disabled={locked} onChange={(e) => set(p.id, key, e.target.value)} options={options} />}
+        {!phone && unread}
+      </>
+    ),
+    notes: (
+      <>
+        {phone && unread}
+        {!fromFile && file.data?.review === "off" && <p className="mt-1 text-[13px] text-(--set-muted)">This project has no review.</p>}
+        {fromFile && saved && <p className="mt-1 text-[13px] text-(--set-muted)">{`The ${councilGateLabel(own)} saved here is not used. Use default clears it.`}</p>}
+        {(!fromFile || saved) && <LockedReason reason={councilLock} />}
+        <ProjectNote projectId={p.id} keys={[key]} draft={draft} />
+      </>
+    ),
+  };
+  return phone ? <PhoneDefaultRow {...shared} /> : <DefaultRow {...shared} help={COUNCIL_HELP} overridden={overridden} />;
 }
 
-function BuilderRow({ project: p, draft, state, machines }: { project: Project; draft: ProjectsDraft; state: PageProps["state"]; machines: MachineView[] }) {
-  const { now, values, set, builderLock, markOf } = draft;
-  const row = useRef<HTMLTableRowElement>(null);
-  useLanding(row, "build-workflow", readProjectPart);
+type BuilderParts = Pick<ProjectParts, "project" | "draft" | "state" | "machines">;
+
+function BuilderRow(parts: BuilderParts) {
+  const { project: p, draft } = parts;
   const key = keyBuilder(p.id);
-  const builder = String(values[key]);
-  const allowed = splitIds(values[keyMachines(p.id)]);
-  const lacking = machinesWithoutBuilder(machines, allowed, state.held, builder);
-  const gateless = builder === "" ? [] : machinesWithoutBuilder(machines, allowed, state.held, "");
-  const mark = markOf(key);
-  const choices = builderChoices(machines, allowed, state.held, [String(now[key]), builder]);
+  const mark = draft.markOf(key);
   return (
-    <tr ref={row} {...mark.attributes} className={`border-b border-(--set-border) last:border-b-0 @max-xl:grid @max-xl:gap-y-2.5 @max-xl:px-4 @max-xl:py-4 ${builder === "" ? "" : "bg-(--set-accent-wash)"} ${mark.className}`}>
-      <td className="px-6 py-4 align-middle @max-xl:p-0">
-        <p className="text-[15px] font-semibold text-(--set-text)">{BUILDER_LABEL}</p>
-        <p className="mt-1 text-[13px] text-(--set-muted)">{BUILDER_HELP}</p>
-        <LockedReason reason={builderLock} />
+    <tr {...mark.attributes} className={`border-t border-t-(--set-border) ${draft.values[key] === "" ? "" : "bg-(--set-accent-wash)"} ${mark.className}`}>
+      <td className="py-3.5 pr-4 pl-[23px] align-top">
+        <p className="text-base leading-5 font-semibold text-(--set-text)">{BUILDER_LABEL}</p>
+        <p className="mt-2 text-[13px] leading-[18px] font-medium text-(--set-muted)">{BUILDER_HELP}</p>
+        <LockedReason reason={draft.builderLock} />
         <ProjectNote projectId={p.id} keys={[key]} draft={draft} />
       </td>
-      <td className="px-2 py-4 align-middle text-[15px] text-(--set-muted) @max-xl:hidden">Set per project</td>
-      <td colSpan={2} data-land={projectSpot(p.id, "build-workflow")} className="py-4 pr-6 pl-2 align-middle @max-xl:p-0">
-        <SettingSelect aria-label={`${BUILDER_LABEL} for ${p.name}`} tone={builder === "" ? "plain" : "override"} value={builder} disabled={!!builderLock} onChange={(e) => set(p.id, key, e.target.value)} options={choices} />
-        {lacking.length > 0 && (
-          <p data-testid="builder-lacking" className="mt-1.5 text-xs text-(--set-warn)">
-            Not on <Machines ids={lacking} machines={machines} />. A build goes only to a machine that has it.
-          </p>
-        )}
-        {gateless.length > 0 && (
-          <p data-testid="builder-gate" className="mt-1.5 text-xs text-(--set-warn)">
-            No factory-build on <Machines ids={gateless} machines={machines} />. A gate that runs its checks on a machine still needs it.
-          </p>
-        )}
+      <td className="pr-3 text-[13px] font-medium text-(--set-muted)">Set per project</td>
+      <td colSpan={2} data-land={projectSpot(p.id, "build-workflow")} className="py-3.5 pr-6">
+        <BuilderControl {...parts} />
       </td>
     </tr>
   );
 }
 
-function ProjectPage({ project: p, heading, shown, draft, state, machines, logins, removal, renaming }: { project: Project; heading: Ref<HTMLHeadingElement>; shown: Shown | undefined; draft: ProjectsDraft; state: PageProps["state"]; machines: MachineView[]; logins: string[]; removal: Removal; renaming: Renaming }) {
-  const id = useId();
-  const status = state.factory?.[p.id];
-  const { factoryAccess, factoryReason, refused, nameOf, hostOf, savedOf, now, values, set, hasDefault, followLock, isChanged, isStale, overridesOf, ownsCouncil, resetLock, resetAll } = draft;
-  const saved = savedOf(p.id);
-  const savedHost = hostOf(p.id);
-  const note = refused[p.id];
-  const noteFor = (...keys: string[]) => <ProjectNote projectId={p.id} keys={keys} draft={draft} />;
-  const settingsOwned = saved ? overridesOf(p.id, values).length : 0;
-  const file = useFactoryConfig(p.id, onGithub(p.repo));
-  const source = councilSource(file);
-  const own = settingsOwned + (saved && source !== "file" && ownsCouncil(p.id, values) ? 1 : 0);
-  const inherited = SETTINGS.filter(hasDefault).length - settingsOwned;
-  const problems = shown?.facts.problems.filter((problem) => needsActionOnProject(shown.entry, problem)) ?? [];
+function PhoneBuilder(parts: BuilderParts) {
+  const { project: p, draft } = parts;
+  const key = keyBuilder(p.id);
+  const mark = draft.markOf(key);
   return (
-    <section aria-label={p.name} id={`project-${p.id}`} className="@container min-w-0">
-      <header className="flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-(--set-border) bg-(--set-accent-wash) px-6 py-5 @max-xl:px-4">
-        <div className="min-w-0 flex-1 basis-60">
-          <h3 ref={heading} tabIndex={-1} className="flex items-center gap-3 text-[22px] font-semibold text-(--set-text)">
-            <ProjectFace project={p.name} className="size-5 text-[9px]" />
-            <span className="min-w-0 break-words">{p.name}</span>
-          </h3>
-          {saved && <p className="mt-1.5 text-[13px] text-(--set-muted)">{`${own} ${own === 1 ? "override" : "overrides"} · ${inherited} inherited ${inherited === 1 ? "setting" : "settings"}`}</p>}
-        </div>
-        <Link to="/settings/projects/$project/workflow" params={{ project: p.id }} className={`${largeButton} hover:bg-(--set-raised)`}>
-          Workflow
-        </Link>
-        <button type="button" disabled={own === 0 || !!resetLock(p, source)} onClick={() => resetAll(p, source)} className={largeButton}>
-          Reset all to defaults
-          <ResetIcon />
-        </button>
-        <ProjectMenu project={p} removal={removal} renaming={renaming} />
-      </header>
-      <div className="px-6 @max-xl:px-4">
-        {problems.length > 0 && (
-          <div className="space-y-2 py-4">
-            {problems.map((problem) => (
-              <div key={problem.key}>
-                <p className="text-[13px] text-(--set-err)">{problem.line}</p>
-                <TodoLine todo={problem.todo} name={nameOf} known={(machineId) => machines.some((m) => m.id === machineId && m.listed)} />
-              </div>
-            ))}
-          </div>
-        )}
-        {saved && [...new Set(SETTINGS.map((setting) => followLock(setting)))].map((reason) => <LockedReason key={reason ?? ""} reason={reason} className="mt-3" />)}
-        <RemoveRefusal project={p} removal={removal} />
-        <RenameRefusal project={p} renaming={renaming} />
-        {note && note.key === undefined && !note.vimsLogin && (
-          <p role="alert" className="mt-2 text-xs text-(--set-err)">
-            {note.message}
-          </p>
-        )}
+    <div {...mark.attributes} className={`relative pr-[15px] pl-[13px] py-3 before:left-[15px] ${phoneLined} ${mark.className}`}>
+      <p className="text-[15px] text-(--set-text)">{BUILDER_LABEL}</p>
+      <p className="mt-0.5 mb-2.5 text-[12.5px] text-(--set-muted)">{BUILDER_HELP}</p>
+      <div data-land={projectSpot(p.id, "build-workflow")}>
+        <BuilderControl {...parts} phone />
       </div>
-      {saved ? (
-        <table className="w-full table-fixed border-collapse text-left text-sm @max-xl:mt-3 @max-xl:block">
-          <colgroup>
-            <col className="w-[30%]" />
-            <col className="w-[22%]" />
-            <col />
-            <col className="w-44" />
-          </colgroup>
-          <thead className="text-[13px] text-(--set-muted) @max-xl:hidden">
-            <tr className="border-b border-(--set-border)">
-              <th scope="col" className="px-6 py-3 font-medium">
-                Setting
-              </th>
-              <th scope="col" className="px-2 py-3 font-medium">
-                All projects
-              </th>
-              <th scope="col" title={p.name} className="truncate px-2 py-3 font-semibold text-(--set-text)">
-                {p.name}
-              </th>
-              <td />
-            </tr>
-          </thead>
-          <tbody className="@max-xl:block">
-            {SETTINGS.map((setting) => (
-              <SettingRow key={setting} project={p} saved={saved} factoryOn={claimsWork(saved, now, p.id)} status={shown?.status ?? status} setting={setting} draft={draft} state={state} machines={machines} logins={logins} />
-            ))}
-            <CouncilRow key={p.id} project={p} draft={draft} file={file} source={source} />
-            <BuilderRow project={p} draft={draft} state={state} machines={machines} />
-          </tbody>
-        </table>
-      ) : (
-        <p className="px-6 py-4 text-xs text-(--set-dim)">The factory setting shows once the daemon&apos;s settings arrive.</p>
-      )}
-      <p className="flex items-center gap-2.5 border-t border-(--set-border) px-6 py-4 text-[13px] text-(--set-muted)">
-        <InfoIcon className="text-(--set-dim)" />
-        {`Overrides apply only to ${p.name}. Choose Use default to follow future changes to All projects.`}
-      </p>
-      <table aria-label={`Runs for ${p.name}`} className="w-full table-fixed border-collapse border-t border-(--set-border) text-left text-sm">
-        <colgroup className="@max-3xl:hidden">
-          <col className="w-6" />
-          <col />
-          <col className="w-28" />
-          <col className="w-24" />
-          <col className="w-20" />
-          <col className="w-36" />
-          <col className="w-28" />
-        </colgroup>
-        {hasRuns(status) && (
-          <thead className="text-[13px] text-(--set-muted) @max-3xl:hidden">
-            <tr className="border-b border-(--set-border)">
-              <td />
-              <th scope="col" className="py-3 pr-3 pl-4 font-medium">
-                Run
-              </th>
-              {["Where", "Step", "Time", "Pull request"].map((column) => (
-                <th key={column} scope="col" className="px-3 py-3 font-medium">
-                  {column}
-                </th>
-              ))}
-              <th scope="col" className="px-3 py-3 text-right font-medium">
-                Workspace
-              </th>
-            </tr>
-          </thead>
-        )}
-        <tbody className="@max-3xl:block [&>tr]:@max-3xl:w-full">
-          <ChildRows status={status} machines={machines} name={nameOf} />
-        </tbody>
-      </table>
-      <div className="text-sm">
-        {saved && (
-          <div className="px-5 pb-3">
-            <Row label="Director login" help={HELP.director} htmlFor={`${id}-${p.id}-director`} changed={isChanged(keyDirector(p.id))} stale={isStale(keyDirector(p.id))} note={noteFor(keyDirector(p.id))}>
-              <SettingInput
-                id={`${id}-${p.id}-director`}
-                aria-label={`Director login for ${p.name}`}
-                value={String(values[keyDirector(p.id)])}
-                disabled={!factoryAccess.editable}
-                onChange={(e) => set(p.id, keyDirector(p.id), e.target.value)}
-              />
-              {saved.on && <CoverageLine login={saved.director ?? ""} state={state} machines={machines} readByActing />}
-            </Row>
-          </div>
-        )}
-        {saved && (
-          <div className="px-3 pb-3">
-            <Row
-              label="Allowed machines"
-              help={HELP.machines}
-              changed={isChanged(keyMachines(p.id))}
-              stale={isStale(keyMachines(p.id))}
-              note={
-                <>
-                  {noteFor(keyMachines(p.id))}
-                  <LockedReason reason={factoryReason} />
-                </>
-              }
-            >
-              <AllowedMachines
-                label={`Allowed machines for ${p.name}`}
-                choices={allowedChoices(machines, [...splitIds(now[keyMachines(p.id)]), ...splitIds(values[keyMachines(p.id)])], nameOf)}
-                chosen={splitIds(values[keyMachines(p.id)])}
-                line={allowedLine(machines, values[keyMachines(p.id)], nameOf)}
-                disabled={!factoryAccess.editable}
-                onChange={(ids) => set(p.id, keyMachines(p.id), joinIds(ids))}
-              />
-            </Row>
-          </div>
-        )}
-        {saved && savedHost && <VimsBlock project={p} savedHost={savedHost} draft={draft} status={status} />}
-        {saved && (
-          <MergeQueueBlock
-            project={p}
-            stored={saved.merge_queue ?? "off"}
-            mode={String(values[keyMergeQueue(p.id)])}
-            releaseManager={values[keyReleaseManager(p.id)] === true}
-            locked={factoryReason}
-            marksOf={(key) => ({ changed: isChanged(key), stale: isStale(key) })}
-            noteFor={noteFor}
-            onChange={(key, value) => set(p.id, key, value)}
-          />
-        )}
-        {onGithub(p.repo) && (
-          <div className="px-3 pb-3">
-            <FactoryConfigBlock project={p} own={saved} fleet={state.settings.factory ?? FACTORY_DEFAULTS} />
-          </div>
-        )}
-      </div>
-    </section>
+      <LockedReason reason={draft.builderLock} />
+      <ProjectNote projectId={p.id} keys={[key]} draft={draft} />
+    </div>
   );
 }
 
+function BuilderControl({ project: p, draft, state, machines, phone = false }: BuilderParts & { phone?: boolean }) {
+  const { now, values, set, builderLock } = draft;
+  const key = keyBuilder(p.id);
+  const builder = String(values[key]);
+  const allowed = splitIds(values[keyMachines(p.id)]);
+  const lacking = machinesWithoutBuilder(machines, allowed, state.held, builder);
+  const gateless = builder === "" ? [] : machinesWithoutBuilder(machines, allowed, state.held, "");
+  const choices = builderChoices(machines, allowed, state.held, [String(now[key]), builder]);
+  return (
+    <>
+      <SettingSelect member={phone ? "phone" : "project"} aria-label={`${BUILDER_LABEL} for ${p.name}`} tone={builder === "" ? "plain" : "override"} value={builder} disabled={!!builderLock} onChange={(e) => set(p.id, key, e.target.value)} options={choices} />
+      {lacking.length > 0 && (
+        <p data-testid="builder-lacking" className="mt-1.5 text-xs text-(--set-warn)">
+          Not on <Machines ids={lacking} machines={machines} />. A build goes only to a machine that has it.
+        </p>
+      )}
+      {gateless.length > 0 && (
+        <p data-testid="builder-gate" className="mt-1.5 text-xs text-(--set-warn)">
+          No factory-build on <Machines ids={gateless} machines={machines} />. A gate that runs its checks on a machine still needs it.
+        </p>
+      )}
+    </>
+  );
+}
+
+function ProjectSections({ project: p, draft, state, machines, className }: ProjectParts & { className: string }) {
+  const id = useId();
+  const status = state.factory?.[p.id];
+  const { factoryAccess, factoryReason, nameOf, hostOf, savedOf, now, values, set, isChanged, isStale } = draft;
+  const saved = savedOf(p.id);
+  const savedHost = hostOf(p.id);
+  const noteFor = (...keys: string[]) => <ProjectNote projectId={p.id} keys={keys} draft={draft} />;
+  return (
+    <div data-testid="project-sections" className={`@container space-y-4 text-sm [&>*]:overflow-hidden [&>*]:rounded-xl [&>*]:bg-(--set-card) [&>*]:outline-1 [&>*]:outline-offset-[-0.5px] [&>*]:outline-(--set-border) [&>*]:outline-solid [&>*>*]:border-y-0! ${className}`}>
+      <div>
+        <table aria-label={`Runs for ${p.name}`} className="w-full table-fixed border-collapse text-left text-sm">
+          <colgroup className="@max-3xl:hidden">
+            <col className="w-6" />
+            <col />
+            <col className="w-28" />
+            <col className="w-24" />
+            <col className="w-20" />
+            <col className="w-36" />
+            <col className="w-28" />
+          </colgroup>
+          {hasRuns(status) && (
+            <thead className="text-[13px] text-(--set-muted) @max-3xl:hidden">
+              <tr className="border-b border-(--set-border)">
+                <td />
+                <th scope="col" className="py-3 pr-3 pl-4 font-medium">
+                  Run
+                </th>
+                {["Where", "Step", "Time", "Pull request"].map((column) => (
+                  <th key={column} scope="col" className="px-3 py-3 font-medium">
+                    {column}
+                  </th>
+                ))}
+                <th scope="col" className="px-3 py-3 text-right font-medium">
+                  Workspace
+                </th>
+              </tr>
+            </thead>
+          )}
+          <tbody className="@max-3xl:block [&>tr]:@max-3xl:w-full">
+            <ChildRows status={status} machines={machines} name={nameOf} />
+          </tbody>
+        </table>
+      </div>
+      {saved && (
+        <div className="px-3 pb-1">
+          <Row label="Director login" help={HELP.director} htmlFor={`${id}-${p.id}-director`} changed={isChanged(keyDirector(p.id))} stale={isStale(keyDirector(p.id))} note={noteFor(keyDirector(p.id))}>
+            <SettingInput
+              id={`${id}-${p.id}-director`}
+              aria-label={`Director login for ${p.name}`}
+              value={String(values[keyDirector(p.id)])}
+              disabled={!factoryAccess.editable}
+              onChange={(e) => set(p.id, keyDirector(p.id), e.target.value)}
+            />
+            {saved.on && <CoverageLine login={saved.director ?? ""} state={state} machines={machines} readByActing />}
+          </Row>
+        </div>
+      )}
+      {saved && (
+        <div className="px-3 pb-1">
+          <Row
+            label="Allowed machines"
+            help={HELP.machines}
+            changed={isChanged(keyMachines(p.id))}
+            stale={isStale(keyMachines(p.id))}
+            note={
+              <>
+                {noteFor(keyMachines(p.id))}
+                <LockedReason reason={factoryReason} />
+              </>
+            }
+          >
+            <AllowedMachines
+              label={`Allowed machines for ${p.name}`}
+              choices={allowedChoices(machines, [...splitIds(now[keyMachines(p.id)]), ...splitIds(values[keyMachines(p.id)])], nameOf)}
+              chosen={splitIds(values[keyMachines(p.id)])}
+              line={allowedLine(machines, values[keyMachines(p.id)], nameOf)}
+              disabled={!factoryAccess.editable}
+              onChange={(ids) => set(p.id, keyMachines(p.id), joinIds(ids))}
+            />
+          </Row>
+        </div>
+      )}
+      {saved && savedHost && <VimsBlock project={p} savedHost={savedHost} draft={draft} status={status} />}
+      {saved && (
+        <MergeQueueBlock
+          project={p}
+          stored={saved.merge_queue ?? "off"}
+          mode={String(values[keyMergeQueue(p.id)])}
+          releaseManager={values[keyReleaseManager(p.id)] === true}
+          locked={factoryReason}
+          marksOf={(key) => ({ changed: isChanged(key), stale: isStale(key) })}
+          noteFor={noteFor}
+          onChange={(key, value) => set(p.id, key, value)}
+        />
+      )}
+      {onGithub(p.repo) && (
+        <div className="px-3 pb-1">
+          <FactoryConfigBlock project={p} own={saved} fleet={state.settings.factory ?? FACTORY_DEFAULTS} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ProjectMenu({ project: p, removal, renaming, open, setOpen }: { project: Project; removal: Removal; renaming: Renaming; open: boolean; setOpen: (open: boolean) => void }) {
+  return (
+    <Popover.Root
+      modal={false}
+      open={open}
+      onOpenChange={(opened) => {
+        setOpen(opened);
+        if (!opened) return;
+        removal.setConfirming(null);
+        renaming.setRenaming(null);
+      }}
+    >
+      <Popover.Trigger aria-label={`More for ${p.name}`} className="grid size-[34px] shrink-0 place-items-center rounded-lg text-(--set-text) hover:bg-(--set-raised) hover:text-(--set-text)">
+        <MoreIcon18 />
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content aria-label={`More for ${p.name}`} side="left" align="start" sideOffset={4} collisionPadding={8} className="z-50 flex flex-col items-end gap-1.5 rounded-md border border-(--set-border) bg-(--set-card) p-1.5 whitespace-nowrap shadow-lg">
+          {renaming.renaming === p.id ? (
+            <RenameForm project={p} renaming={renaming} />
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  renaming.rename.reset();
+                  removal.setConfirming(null);
+                  renaming.setName(p.name);
+                  renaming.setRenaming(p.id);
+                }}
+                disabled={renaming.rename.isPending}
+                aria-label={`Rename ${p.name}`}
+                className={button}
+              >
+                Rename
+              </button>
+              <div className="flex gap-1.5">
+                <RemoveButtons project={p} removal={removal} />
+              </div>
+            </>
+          )}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
 
 function AllowedMachines({ label, choices, chosen, line, disabled, onChange }: { label: string; choices: AllowedChoice[]; chosen: string[]; line: string; disabled: boolean; onChange: (ids: string[]) => void }) {
   return (

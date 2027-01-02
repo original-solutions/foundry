@@ -1024,6 +1024,212 @@ mod newest_question {
     }
 }
 
+mod past_votes {
+    use foundry_proto::director_thread::{
+        CouncilAsked, CouncilVote, DirectorAct, DirectorAction, DirectorActionState, DirectorIssue,
+        DirectorMessageId,
+    };
+
+    use super::*;
+
+    const ASKED: &str = "2027-01-02T10:00:00Z";
+
+    fn vote(provider: Provider, model: &str, choice: Option<u32>) -> CouncilVote {
+        CouncilVote {
+            member: format!("Member on {model}"),
+            provider,
+            model: model.into(),
+            choice,
+            why: "It is smaller.".into(),
+        }
+    }
+
+    fn split() -> Vec<CouncilVote> {
+        vec![
+            vote(Provider::Claude, "opus", Some(1)),
+            vote(Provider::Grok, "grok-4.5", None),
+        ]
+    }
+
+    fn question(seq: u64, question: &str, votes: Vec<CouncilVote>) -> DirectorAction {
+        let machine = MachineId(uuid::Uuid::from_u128(1));
+        DirectorAction {
+            message: DirectorMessageId(uuid::Uuid::from_u128(u128::from(seq))),
+            reply: Stamp { seq, by: machine },
+            index: 0,
+            at: ASKED.into(),
+            act: DirectorAct::Council {
+                question: question.into(),
+                choices: vec!["Keep it".into(), "Drop it".into()],
+                leaning: 2,
+                why: "I think so.".into(),
+                issues: vec![DirectorIssue {
+                    repo: "acme/app".into(),
+                    issue: 7.into(),
+                }],
+                runs: Vec::new(),
+            },
+            before: None,
+            releases: Vec::new(),
+            result: None,
+            council: Some(CouncilAsked {
+                votes,
+                ..CouncilAsked::default()
+            }),
+            state: DirectorActionState::Refused {
+                reason: "The members did not agree.".into(),
+            },
+        }
+    }
+
+    fn write(served: &Served, mut action: DirectorAction) {
+        let mut store = served.store.lock().unwrap();
+        let me = store.settings().unwrap().machines[0].id;
+        action.reply.by = me;
+        store
+            .write_own_factory(me, FactoryBody::DirectorAction(action))
+            .unwrap();
+    }
+
+    async fn past(served: &Served) -> Value {
+        let (status, answer) = served.ask("GET /api/council/votes", String::new()).await;
+        assert_eq!(status, 200, "{answer}");
+        answer
+    }
+
+    async fn questions(served: &Served) -> Vec<String> {
+        let answer = past(served).await;
+        let held = answer["votes"].as_array().unwrap().iter();
+        held.map(|entry| entry["question"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn there_are_none_before_a_question_is_asked() {
+        let served = Served::new().await;
+        assert_eq!(past(&served).await, json!({ "votes": [] }));
+    }
+
+    #[tokio::test]
+    async fn an_entry_holds_when_the_question_and_each_members_choice_and_nothing_else() {
+        let served = Served::new().await;
+        write(&served, question(4, "Keep the field?", split()));
+        assert_eq!(
+            past(&served).await,
+            json!({ "votes": [{
+                "at": ASKED,
+                "question": "Keep the field?",
+                "votes": [
+                    { "provider": "claude", "model": "opus", "choice": "Keep it" },
+                    { "provider": "grok", "model": "grok-4.5" },
+                ],
+            }] })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_choice_outside_the_list_says_it_was_not_offered() {
+        let served = Served::new().await;
+        for (seq, choice) in [(4, 0), (5, 3)] {
+            let votes = vec![vote(Provider::Claude, "opus", Some(choice))];
+            write(&served, question(seq, "Keep the field?", votes));
+        }
+        let answer = past(&served).await;
+        for at in 0..2 {
+            let said = &answer["votes"][at]["votes"][0]["choice"];
+            assert_eq!(said, "a choice that was not offered");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_newest_is_first_by_its_place_in_the_thread_and_not_by_a_clock() {
+        let served = Served::new().await;
+        let mut second = question(9, "Second?", split());
+        second.at = "2027-01-01T10:00:00Z".into();
+        let mut third = question(9, "Third?", split());
+        third.index = 1;
+        write(&served, third);
+        write(&served, second);
+        write(&served, question(4, "First?", split()));
+        assert_eq!(questions(&served).await, ["Third?", "Second?", "First?"]);
+    }
+
+    #[tokio::test]
+    async fn only_a_question_with_a_vote_is_listed() {
+        let served = Served::new().await;
+        write(&served, question(4, "Nobody voted?", Vec::new()));
+        let mut waits = question(5, "Not asked yet?", Vec::new());
+        waits.council = None;
+        waits.state = DirectorActionState::Asked;
+        write(&served, waits);
+        let mut note = question(6, "", split());
+        note.act = DirectorAct::NotTaken {
+            name: "merge".into(),
+            reason: "Too many.".into(),
+        };
+        write(&served, note);
+        let one = vec![vote(Provider::Claude, "opus", Some(2))];
+        write(&served, question(7, "One of two voted?", one));
+        assert_eq!(questions(&served).await, ["One of two voted?"]);
+    }
+
+    #[tokio::test]
+    async fn the_time_is_when_the_question_was_asked_and_not_when_it_was_answered() {
+        let served = Served::new().await;
+        let mut action = question(4, "Keep the field?", Vec::new());
+        action.council = None;
+        action.state = DirectorActionState::Asked;
+        write(&served, action.clone());
+        action.council = Some(CouncilAsked {
+            turn_at: Some("2027-01-02T10:20:00Z".into()),
+            given_at: Some("2027-01-02T10:30:00Z".into()),
+            votes: split(),
+            ..CouncilAsked::default()
+        });
+        action.state = DirectorActionState::Done;
+        write(&served, action);
+        let answer = past(&served).await;
+        assert_eq!(answer["votes"].as_array().unwrap().len(), 1);
+        assert_eq!(answer["votes"][0]["at"], ASKED);
+    }
+
+    #[tokio::test]
+    async fn the_members_answer_counts_each_vote_though_the_newest_decision_stays() {
+        let served = Served::new().await;
+        let members = async || {
+            let (status, answer) = served.ask("GET /api/council/members", String::new()).await;
+            assert_eq!(status, 200, "{answer}");
+            answer
+        };
+        assert_eq!(members().await.get("voted"), None);
+        let mut decided = question(4, "Keep the field?", split());
+        decided.council.as_mut().unwrap().decided = Some(1);
+        decided.state = DirectorActionState::Done;
+        write(&served, decided);
+        let before = members().await;
+        assert_eq!(before["voted"], 2);
+        let one = vec![vote(Provider::Claude, "opus", None)];
+        write(&served, question(5, "Drop the page?", one));
+        let after = members().await;
+        assert_eq!(after["newest"], before["newest"]);
+        assert_eq!(after["newest"]["question"], "Keep the field?");
+        assert_eq!(after["voted"], 3);
+    }
+
+    #[tokio::test]
+    async fn an_entry_keeps_its_members_when_the_settings_change() {
+        let served = Served::new().await;
+        served.hold(whole_council());
+        write(&served, question(4, "Keep the field?", split()));
+        let before = past(&served).await;
+        let council = saved(&served, json!({ "members": [{ "model": "sonnet" }] })).await;
+        assert_eq!(council.members, [on_claude("sonnet")]);
+        assert_eq!(past(&served).await, before);
+        assert_eq!(before["votes"][0]["votes"][0]["model"], "opus");
+        assert_eq!(before["votes"][0]["votes"][1]["provider"], "grok");
+    }
+}
+
 mod what_the_review_seats_lack {
     use super::*;
 
