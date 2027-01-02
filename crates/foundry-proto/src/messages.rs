@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = CODEX_PLANS_SINCE;
+pub const PROTOCOL: u16 = DETAILED_SESSIONS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = LESSONS_SINCE;
 
@@ -145,6 +145,8 @@ pub const DIRECTOR_MESSAGE_SINCE: u16 = 97;
 pub const ANTIGRAVITY_ACCOUNTS_SINCE: u16 = 98;
 pub const SCHEDULED_CREATE_SINCE: u16 = 99;
 pub const CODEX_PLANS_SINCE: u16 = 100;
+
+pub const DETAILED_SESSIONS_SINCE: u16 = 101;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
