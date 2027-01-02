@@ -46,22 +46,6 @@ where
     seats.into_iter().map(Wanted::from).collect()
 }
 
-pub fn ready_on(
-    list: &[Wanted],
-    settings: &SharedSettings,
-    view: &dyn FleetView,
-) -> BTreeSet<MachineId> {
-    settings
-        .machines
-        .iter()
-        .map(|listed| listed.id)
-        .filter(|id| {
-            On::of(settings, view, *id)
-                .is_some_and(|on| list.iter().all(|entry| on.missing(entry).is_none()))
-        })
-        .collect()
-}
-
 pub fn missing_on(
     list: &[Wanted],
     settings: &SharedSettings,
