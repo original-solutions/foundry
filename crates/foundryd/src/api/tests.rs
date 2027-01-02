@@ -106,6 +106,7 @@ struct Daemon {
     secrets: Arc<Kept<Flaky>>,
     /// Makes the store fail its next changes.
     failing: Arc<std::sync::atomic::AtomicBool>,
+    unreadable: Arc<std::sync::atomic::AtomicBool>,
     reader: Arc<crate::gateway::Reader>,
     addr: SocketAddr,
     placements: Arc<crate::placement::Queue>,
@@ -118,6 +119,7 @@ struct Daemon {
 struct Flaky {
     inner: MemorySecrets,
     fail: Arc<std::sync::atomic::AtomicBool>,
+    unreadable: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Flaky {
@@ -163,6 +165,11 @@ impl Secrets for Flaky {
     fn entries(
         &self,
     ) -> Result<std::collections::BTreeMap<String, String>, crate::secrets::SecretsError> {
+        if self.unreadable.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(crate::secrets::SecretsError::Unreadable {
+                path: PathBuf::from("/secrets"),
+            });
+        }
         self.inner.entries()
     }
 }
@@ -261,6 +268,7 @@ impl Daemon {
         let key = format!("gw-key-{}", uuid::Uuid::new_v4());
         let flaky = Flaky::default();
         let failing = flaky.fail.clone();
+        let unreadable = flaky.unreadable.clone();
         let secrets = Arc::new(Kept::new(flaky));
         if !keyless {
             secrets.set(GATEWAY, &key).unwrap();
@@ -330,6 +338,7 @@ impl Daemon {
             dials,
             secrets,
             failing,
+            unreadable,
             reader: node.gateway,
             addr,
             placements: node.api.placements.clone(),
@@ -6929,6 +6938,8 @@ mod notify_webhook {
 mod machine_storage;
 
 mod grok;
+
+mod readable_steps;
 
 mod antigravity {
     use serde_json::json;

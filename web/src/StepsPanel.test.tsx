@@ -370,3 +370,85 @@ describe("StepsPanel on a trail whose owner is gone", () => {
     expect(reads).toBe(2);
   });
 });
+
+describe("what the agent said and which steps failed", () => {
+  const command = (text: string, more: Partial<Mark> = {}): Mark => ({ kind: "tool", tool: "Bash", text: `$ ${text}`, at: at + 1000, ...more });
+  const prompt: Mark = { kind: "prompt", text: "run the tests", at };
+  const done = (more: Partial<Mark> = {}): Mark => ({ kind: "done", text: "", at: at + 41_000, ...more });
+  const ready: StepsOf = { ...session, glyph: "ready", label: "Ready" };
+  const shown = async (...steps: Mark[]) => {
+    const { panel } = await opened(ready, json(200, { steps }));
+    return { panel, turn: await within(panel).findByRole("listitem", { name: "run the tests" }) };
+  };
+  const row = (turn: HTMLElement, text: string) => within(turn).getByText(text).closest("li")!;
+
+  function heights(scroll: number, client: number) {
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(scroll);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(client);
+  }
+  afterEach(() => vi.restoreAllMocks());
+
+  it("marks a failed step with its code and the end of its error, and counts it", async () => {
+    const { turn } = await shown(prompt, command("npm test", { outcome: "failed", code: 3, error: "2 tests failed\nsee above" }), command("ls"), done());
+    const failed = row(turn, "npm test");
+    expect(within(failed).getByText("Exit 3").className).toContain("text-red-400");
+    expect(within(failed).getByText("npm test").className).toContain("text-red-400");
+    const error = within(failed).getByRole("group", { name: "The end of its error" });
+    expect(error.textContent).toBe("2 tests failed\nsee above");
+    expect(error.className).toContain("overflow-y-auto");
+    expect(turn.textContent).toContain("2 commands · 1 failed");
+    expect(row(turn, "ls").textContent).toMatch(/^\$ls\d/);
+  });
+
+  it("says Failed when the step has no code", async () => {
+    const { turn } = await shown(prompt, { kind: "tool", tool: "Read", text: "Read a.md", at, outcome: "failed" }, done());
+    expect(within(row(turn, "Read a.md")).getByText("Failed")).toBeTruthy();
+    expect(within(turn).queryByRole("group")).toBeNull();
+  });
+
+  it("says Stopped in the ordinary colour and leaves it out of the count", async () => {
+    const { turn } = await shown(prompt, command("sleep 60", { outcome: "stopped" }), done());
+    expect(within(turn).getByText("Stopped").className).not.toContain("red");
+    expect(within(turn).getByText("sleep 60").className).not.toContain("red");
+    expect(turn.textContent).not.toContain("failed");
+  });
+
+  it("ends a turn with the agent's message as plain text, its lines kept", async () => {
+    const said = "All **done**.\n\n<b>Two</b> files changed.";
+    const { turn } = await shown(prompt, command("ls"), done({ said }));
+    const text = within(turn).getByText((_, el) => el?.tagName === "P" && el.textContent === said);
+    expect(text.className).toContain("whitespace-pre-wrap");
+    expect(text.compareDocumentPosition(within(turn).getByText(/^Finished in/)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(turn).queryByRole("button", { name: "Show all" })).toBeNull();
+  });
+
+  it("shows a long message whole after Show all", async () => {
+    heights(400, 240);
+    const { turn } = await shown(prompt, done({ said: "a long message" }));
+    expect(within(turn).getByText("a long message").className).toContain("max-h-60");
+    fireEvent.click(within(turn).getByRole("button", { name: "Show all" }));
+    expect(within(turn).getByText("a long message").className).not.toContain("max-h-60");
+    expect(within(turn).queryByRole("button", { name: "Show all" })).toBeNull();
+  });
+
+  it("says when the model request failed in place of how long the turn took", async () => {
+    const { turn } = await shown(prompt, done({ outcome: "failed" }));
+    expect(within(turn).getByText("The model request failed")).toBeTruthy();
+    expect(turn.textContent).not.toContain("Finished in");
+    expect(turn.textContent).not.toMatch(/\d failed/);
+  });
+
+  it.each([
+    [199, false],
+    [200, true],
+  ])("with %i steps says only the newest are kept: %s", async (count, told) => {
+    const { panel } = await shown(prompt, ...Array.from({ length: count - 1 }, () => command("ls")));
+    expect(within(panel).queryByText("Only the newest 200 steps are kept.") !== null).toBe(told);
+  });
+
+  it("shows the daemon's words when the secret store cannot be read", async () => {
+    const words = "the secret store could not be read, so the answer, which must have the known secrets hidden, is not shown";
+    const { panel } = await opened(ready, json(503, { error: words }));
+    expect(await within(panel).findByText(words)).toBeTruthy();
+  });
+});

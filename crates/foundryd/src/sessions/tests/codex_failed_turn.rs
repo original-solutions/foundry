@@ -166,6 +166,33 @@ async fn a_later_turn_whose_prompt_never_arrived_is_written_and_settles_its_acco
     assert_eq!(held(&f, &key).status, AccountStatus::Failed);
 }
 
+mod what_a_step_gains {
+    use super::*;
+    use crate::sessions::brief::Outcome;
+
+    #[tokio::test]
+    async fn a_failed_request_marks_the_end_of_its_turn_and_not_of_the_next() {
+        let (f, id, _) = on_a_key(Runs::Manual, AccountStatus::Ready).await;
+        post(&f, id, &payload(PROMPT)).await;
+        post(&f, id, &failed(BAD_KEY)).await;
+        post(&f, id, &payload(PROMPT)).await;
+        post(&f, id, &payload(STOP)).await;
+
+        let ends: Vec<_> = f
+            .sessions
+            .trail(id)
+            .unwrap()
+            .into_iter()
+            .filter(|step| step.kind == StepKind::Done)
+            .collect();
+        assert_eq!(ends.len(), 2, "{ends:?}");
+        assert_eq!(ends[0].outcome, Some(Outcome::Failed));
+        assert_eq!(ends[0].said, None);
+        assert_eq!(ends[1].outcome, None);
+        assert!(ends[1].said.is_some());
+    }
+}
+
 #[tokio::test]
 async fn a_later_end_of_a_failed_turn_leaves_the_brief_and_the_trail_alone() {
     for runs in [Runs::Seat, Runs::Build] {

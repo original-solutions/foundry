@@ -221,6 +221,7 @@ mod settings_files {
                 "UserPromptSubmit": one,
                 "PreToolUse": tool,
                 "PostToolUse": tool,
+                "PostToolUseFailure": tool,
                 "Notification": one,
                 "Stop": one,
                 "StopFailure": one,
@@ -380,6 +381,25 @@ mod append {
         assert_eq!(journal.lines().len(), FIXTURES.len());
         assert!(!journal.raw().contains("transcript_path"));
         assert!(!journal.raw().contains("hookcap"));
+    }
+
+    #[test]
+    fn a_failed_tool_is_one_line_and_one_a_person_interrupted_is_none() {
+        let journal = Journal::new();
+        let mut failure = json!({
+            "hook_event_name": "PostToolUseFailure",
+            "tool_name": "Bash",
+            "tool_use_id": "toolu_1",
+            "error": "Exit code 1\nno such file",
+            "is_interrupt": false,
+        });
+        let line = journal.append(&failure);
+        assert_eq!(line["hook_event_name"], "PostToolUseFailure", "{line}");
+        assert!(!journal.raw().contains("no such file"), "{}", journal.raw());
+
+        failure["is_interrupt"] = json!(true);
+        journal.append_bytes(failure.to_string().as_bytes());
+        assert_eq!(journal.lines().len(), 1, "{}", journal.raw());
     }
 
     #[test]

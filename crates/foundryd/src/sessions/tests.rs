@@ -1976,11 +1976,8 @@ impl Secrets for GatedStore {
     }
 }
 
-/// A hook is noted from what the daemon holds in memory: every live session's token and what it
-/// was given. It never waits on the secret store, which a hook would otherwise read on every
-/// call.
 #[tokio::test]
-async fn a_hook_is_noted_and_applied_while_the_secret_store_is_stalled() {
+async fn a_hook_waits_for_a_stalled_secret_store_off_the_runtime_and_is_then_noted_and_applied() {
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let gate = Arc::new(GatedStore {
         inner: Mutex::new(None),
@@ -1994,22 +1991,23 @@ async fn a_hook_is_noted_and_applied_while_the_secret_store_is_stalled() {
         Some(gate.clone()),
     )
     .await;
-    let id = f.start().await;
-    f.until_state(id, SessionState::Idle).await;
+    let id = readable_steps::hooked(&f).await;
+    let newest = || f.sessions.trail(id).unwrap().last().unwrap().text.clone();
 
     gate.closed.store(true, std::sync::atomic::Ordering::SeqCst);
     let body = r#"{"hook_event_name":"UserPromptSubmit","prompt":"keep me"}"#;
-    let answered = tokio::time::timeout(Duration::from_secs(10), loopback_hook(&f, id, body)).await;
-    let noted = f.sessions.briefs()[&id].title.clone();
-    // Let any read that did wait go, so nothing is left blocked.
+    let hook = loopback_hook(&f, id, body);
+    tokio::pin!(hook);
+    let waited = tokio::time::timeout(Duration::from_millis(500), &mut hook).await;
+    let before = newest();
     gate.closed
         .store(false, std::sync::atomic::Ordering::SeqCst);
     let _ = release_tx.send(());
-    assert_eq!(
-        answered.expect("the hook waited on the secret store"),
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(noted.as_deref(), Some("keep me"));
+
+    assert!(waited.is_err(), "the hook did not read the secret store");
+    assert_eq!(before, "$ cargo test");
+    assert_eq!(hook.await, StatusCode::NO_CONTENT);
+    assert_eq!(newest(), "keep me");
     f.until_state(id, SessionState::Working).await;
 }
 
@@ -2264,6 +2262,8 @@ mod limit;
 mod antigravity_sessions;
 
 mod grok_sessions;
+
+mod readable_steps;
 
 mod grok {
     use foundry_proto::factory::Provider;

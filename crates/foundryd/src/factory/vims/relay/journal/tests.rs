@@ -252,6 +252,18 @@ mod state_and_counts {
     }
 
     #[test]
+    fn a_failed_tool_counts_as_one_that_ran_unless_the_turn_ended() {
+        let failed = || line(json!({"hook_event_name": "PostToolUseFailure"}));
+        let asked = line(
+            json!({"hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission to use Bash"}),
+        );
+        let running = joined(&[session_start(), prompt(1), tool(), asked, failed()]);
+        assert_eq!(read(start(), &running).position.state, Working);
+        let ended = joined(&[session_start(), prompt(1), tool(), stop("done"), failed()]);
+        assert_eq!(read(start(), &ended).position.state, Idle);
+    }
+
+    #[test]
     fn a_question_makes_a_working_session_wait() {
         let journal = joined(&[
             session_start(),

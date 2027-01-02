@@ -80,7 +80,7 @@ const TURN: Duration = Duration::from_secs(180);
 /// How long a step that has no hook to wait for watches for hooks after its key press.
 const WATCH: Duration = Duration::from_secs(15);
 
-const ONLY_ON_A_FAILED_TURN: &[&str] = &["StopFailure"];
+const ONLY_ON_A_FAILURE: &[&str] = &["StopFailure", "PostToolUseFailure"];
 
 #[test]
 #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored, and FOUNDRY_CONTRACT_MODEL to pick a model other than sonnet"]
@@ -286,10 +286,9 @@ fn claude_code_posts_the_hooks_sessions_reads() {
     run.expect("exit", mark, &["SessionEnd"]);
     assert_eq!(code, Some(0), "Claude Code exits 0 after /exit");
 
-    // Each hook `sessions` registers, but `ONLY_ON_A_FAILED_TURN`, arrived and is read as one.
     let hooks = posted.all();
     for name in registered["hooks"].as_object().unwrap().keys() {
-        if ONLY_ON_A_FAILED_TURN.contains(&name.as_str()) {
+        if ONLY_ON_A_FAILURE.contains(&name.as_str()) {
             continue;
         }
         let payload = hooks
@@ -7942,5 +7941,161 @@ mod first_run_setup {
             "no SessionStart within {STARTUP:?}:\n{}",
             session.tail()
         );
+    }
+}
+
+mod readable_steps {
+    use super::*;
+
+    const PASSES: &str = "echo it-passes";
+    const FAILS: &str = "head -c 10000 /dev/zero | tr '\\0' x; echo; echo the-end; exit 3";
+    const WAITED_FOR: &str = "ping.txt";
+
+    fn said_of<'a>(hooks: &'a [Value], name: &str) -> Vec<&'a Value> {
+        hooks
+            .iter()
+            .filter(|hook| hook["hook_event_name"] == name)
+            .collect()
+    }
+
+    fn trail_of(h: &Harness, id: SessionId) -> Vec<Value> {
+        h.sessions
+            .trail(id)
+            .expect("the session has a trail")
+            .iter()
+            .map(|step| serde_json::to_value(step).unwrap())
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    async fn claude_code_says_which_of_two_commands_failed_and_what_esc_sends() {
+        if std::env::var("FOUNDRY_CONTRACT").as_deref() != Ok("1") {
+            eprintln!("claude_contract: skipped, FOUNDRY_CONTRACT is not 1");
+            return;
+        }
+        let h = Harness::start(&[], &[]).await;
+        let prompt = format!(
+            "In one message, make exactly two Bash tool calls in parallel, and change neither \
+             command. The first is `{PASSES}`. The second is `{FAILS}`. The second one fails on \
+             purpose: do not run it again. Then reply with the one word done."
+        );
+        let id = start_scheduled(&h, &prompt).await;
+        let terminal = terminal_of(&h.store, h.me, id);
+        let stopped = h.posted.arrived(0, "Stop", TURN).await;
+        let hooks = h.posted.all()[..=stopped].to_vec();
+
+        let failures = said_of(&hooks, "PostToolUseFailure");
+        assert_eq!(failures.len(), 1, "{hooks:#?}");
+        let failure = failures[0];
+        let error = failure["error"].as_str().unwrap_or_default();
+        eprintln!(
+            "PostToolUseFailure: fields {:?}, an error of {} characters that starts {:?}",
+            failure.as_object().unwrap().keys().collect::<Vec<_>>(),
+            error.chars().count(),
+            error.chars().take(40).collect::<String>()
+        );
+        assert!(error.starts_with("Exit code 3\n"), "{error}");
+        assert_eq!(failure["is_interrupt"], false);
+        let started = said_of(&hooks, "PreToolUse");
+        assert!(
+            started
+                .iter()
+                .any(|hook| hook["tool_use_id"] == failure["tool_use_id"]
+                    && hook["tool_input"]["command"] == FAILS),
+            "{started:#?}"
+        );
+        assert!(
+            said_of(&hooks, "PostToolUse")
+                .iter()
+                .any(|hook| hook["tool_input"]["command"] == PASSES),
+            "{hooks:#?}"
+        );
+
+        let trail = trail_of(&h, id);
+        let step = |command: &str| {
+            trail
+                .iter()
+                .find(|step| {
+                    step["text"]
+                        .as_str()
+                        .is_some_and(|text| text.starts_with(command))
+                })
+                .unwrap_or_else(|| panic!("no step for {command}: {trail:#?}"))
+        };
+        let failed = step("head -c 10000");
+        assert_eq!(failed["outcome"], "failed");
+        assert_eq!(failed["code"], 3);
+        let kept = failed["error"].as_str().unwrap();
+        assert_eq!(kept.chars().count(), 1_000);
+        assert!(kept.trim_end().ends_with("the-end"), "{kept}");
+        assert!(step(PASSES).get("outcome").is_none(), "{trail:#?}");
+        let end = trail.last().unwrap();
+        assert!(
+            end["said"].as_str().is_some_and(|said| !said.is_empty()),
+            "{end}"
+        );
+
+        let from = h.posted.len();
+        let long = format!(
+            "Use the Bash tool to run `ping -c 60 127.0.0.1 > {WAITED_FOR}` in the foreground, \
+             with no other command."
+        );
+        for typed in [long.as_str(), "\r"] {
+            h.terminals
+                .input(terminal, Bytes::copy_from_slice(typed.as_bytes()))
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let asked = h.posted.arrived(from, "PreToolUse", TURN).await;
+        let deadline = tokio::time::Instant::now() + STARTUP;
+        while !h.worktree.join(WAITED_FOR).exists() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the command did not start"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        h.terminals
+            .input(terminal, Bytes::from_static(b"\x1b"))
+            .await
+            .unwrap();
+        tokio::time::sleep(WATCH).await;
+        let after = h.posted.all()[asked + 1..].to_vec();
+        eprintln!(
+            "after Esc during a command: {:?}",
+            after
+                .iter()
+                .map(|hook| (
+                    &hook["hook_event_name"],
+                    &hook["is_interrupt"],
+                    &hook["error"]
+                ))
+                .collect::<Vec<_>>()
+        );
+        let trail = trail_of(&h, id);
+        let step = trail
+            .iter()
+            .rfind(|step| {
+                step["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("ping "))
+            })
+            .unwrap_or_else(|| panic!("no step for ping: {trail:#?}"));
+        eprintln!(
+            "its step: {step}, the session {:?}",
+            state_of(&h.store, h.me, id)
+        );
+        for failure in said_of(&after, "PostToolUseFailure") {
+            assert_eq!(failure["is_interrupt"], true, "{failure}");
+            assert_eq!(step["outcome"], "stopped");
+        }
+        assert!(
+            step.get("code").is_none() && step.get("error").is_none(),
+            "{step}"
+        );
+
+        h.terminals.close(terminal).await.unwrap();
     }
 }

@@ -46,7 +46,7 @@ fn a_prompt_is_typed_as_one_bracketed_paste_then_enter_with_no_escape_in_it() {
 }
 
 #[test]
-fn settings_register_the_eight_events_each_with_one_command() {
+fn settings_register_the_nine_events_each_with_one_command() {
     let settings = settings_json(Path::new(CURL));
     let hooks = settings["hooks"].as_object().unwrap();
     let mut names: Vec<&str> = hooks.keys().map(String::as_str).collect();
@@ -56,6 +56,7 @@ fn settings_register_the_eight_events_each_with_one_command() {
         [
             "Notification",
             "PostToolUse",
+            "PostToolUseFailure",
             "PreToolUse",
             "SessionEnd",
             "SessionStart",
@@ -71,7 +72,9 @@ fn settings_register_the_eight_events_each_with_one_command() {
         assert_eq!(commands.len(), 1, "{event}");
         assert_eq!(commands[0]["type"], "command");
         match event.as_str() {
-            "PreToolUse" | "PostToolUse" => assert_eq!(entries[0]["matcher"], "*"),
+            "PreToolUse" | "PostToolUse" | "PostToolUseFailure" => {
+                assert_eq!(entries[0]["matcher"], "*")
+            }
             _ => assert!(entries[0].get("matcher").is_none(), "{event}"),
         }
     }

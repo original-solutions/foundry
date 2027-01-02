@@ -1003,6 +1003,25 @@ fn the_send_guard_reads_a_session_as_idle_exactly_when_p1_s_state_rules_do() {
 }
 
 #[test]
+fn the_send_guard_reads_a_failed_tool_as_one_that_ran_unless_the_turn_ended() {
+    let start = || hook("SessionStart");
+    let prompt = || hook("UserPromptSubmit");
+    let failed = || hook("PostToolUseFailure");
+    let sent = |lines: &[serde_json::Value]| {
+        let rig = Rig::new();
+        let me = launched(&rig);
+        rig.journal(lines);
+        send(&rig, me, 1)
+    };
+    passed(&sent(&[start(), prompt(), hook("Stop"), failed()]));
+    refused(&sent(&[start(), prompt(), failed()]), EXIT_NOT_READY);
+    refused(
+        &sent(&[start(), prompt(), hook("Notification"), failed()]),
+        EXIT_NOT_READY,
+    );
+}
+
+#[test]
 fn a_send_reads_only_whole_lines() {
     let rig = Rig::new();
     let me = launched(&rig);

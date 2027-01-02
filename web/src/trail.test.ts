@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Mark } from "./api";
-import { ago, agoText, inState, kindOf, tally, took, turns } from "./trail";
+import { ago, agoText, inState, kindOf, outcomeOf, tally, took, turnLine, turns } from "./trail";
 
 const mark = (kind: Mark["kind"], text: string, at: number): Mark => ({ kind, text, at });
 const tool = (name: string, text: string): Mark => ({ kind: "tool", tool: name, text, at: 0 });
@@ -62,6 +62,41 @@ describe("tally", () => {
     const steps = [tool("Bash", "$ ls"), tool("Edit", "Edit a"), tool("Bash", "$ npm test"), tool("Read", "Read b"), mark("ask", "ok?", 0)];
     expect(tally(steps)).toBe("2 commands · 1 edit · 1 read · 1 question");
     expect(tally([])).toBe("no tools");
+  });
+});
+
+describe("what the agent said and which steps failed", () => {
+  const failed = (name: string, code?: number): Mark => ({ ...tool(name, name), outcome: "failed", code });
+  const stopped: Mark = { ...tool("Bash", "$ sleep 9"), outcome: "stopped" };
+
+  it("gives each turn its own last message, and says which turn's model request failed", () => {
+    const [first, second, third] = turns([
+      mark("prompt", "one", 1),
+      { ...mark("done", "", 2), said: "Done.\nAll of it." },
+      mark("prompt", "two", 3),
+      { ...mark("done", "", 4), outcome: "failed" },
+      mark("prompt", "three", 5),
+      mark("done", "", 6),
+    ]);
+    expect(first).toMatchObject({ said: "Done.\nAll of it." });
+    expect(first.failed).toBeUndefined();
+    expect(second.failed).toBe(true);
+    expect(second.said).toBeUndefined();
+    expect(third.failed).toBeUndefined();
+  });
+
+  it("counts failed steps at the end of a turn's line, and leaves a stopped one out of that count", () => {
+    expect(turnLine([tool("Bash", "$ ls"), failed("Bash", 1), failed("Edit"), stopped])).toBe("3 commands · 1 edit · 2 failed");
+    expect(turnLine([tool("Bash", "$ ls"), stopped])).toBe("2 commands");
+    expect(turnLine([])).toBe("no tools");
+  });
+
+  it("names a marked step's outcome and says nothing of one with no mark", () => {
+    expect(outcomeOf(failed("Bash", 3))).toBe("Exit 3");
+    expect(outcomeOf(failed("Bash", 0))).toBe("Exit 0");
+    expect(outcomeOf(failed("Read"))).toBe("Failed");
+    expect(outcomeOf(stopped)).toBe("Stopped");
+    expect(outcomeOf(tool("Bash", "$ ls"))).toBeUndefined();
   });
 });
 
