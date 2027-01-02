@@ -29,7 +29,7 @@ export interface Facet {
 
 export type Destination =
   | { kind: "terminal"; key: string; terminal: string; title: string; path: string; name: string; place: string; group: string; work?: Work; subtitle?: string; label: string; fullLabel: string; glyph: Glyph; standing: Standing; machine: string; words: string; facets: Facet[]; loose?: boolean }
-  | { kind: "settled"; key: string; terminal: string; ended: Ended; title: string; subtitle: string; ago: string; unreachable: boolean; machine: string; words: string; facets: Facet[] }
+  | { kind: "settled"; key: string; terminal: string; ended: Ended; gate?: true; title: string; subtitle: string; ago: string; unreachable: boolean; machine: string; words: string; facets: Facet[] }
   | { kind: "shell"; key: string; workspace: string; title: string; machine: string; words: string; facets: Facet[]; loose?: boolean }
   | { kind: "workspace"; key: string; name: string; title: string; machine: string; words: string; project?: Project; chosen?: Chosen }
   | { kind: "archive"; key: string; workspace: WorkspaceView; title: string; machine: string; words: string; facets: Facet[]; loose?: boolean }
@@ -174,12 +174,13 @@ function settledOf(machine: MachineView, now: number): Destination[] {
       key: `settled:${s.id}`,
       terminal: s.terminal,
       ended: { id: s.id, name: s.name, workspace: s.workspace, workspaceId: s.workspaceId, model: s.model, ...(s.archived ? { archived: s.archived } : {}), ...(s.run ? { run: s.run } : {}), ...(s.stuck ? { stuck: s.stuck } : {}), until },
-      title: s.name,
-      subtitle: [s.name === s.workspace ? undefined : s.workspace, s.model, s.archived ? "workspace archived" : undefined].filter(Boolean).join(" · "),
+      ...(s.gate ? { gate: true as const } : {}),
+      title: s.gate ?? s.name,
+      subtitle: [...new Set(s.gate ? [s.name, s.workspace] : s.name === s.workspace ? [] : [s.workspace]), s.model, s.archived ? "workspace archived" : undefined].filter(Boolean).join(" · "),
       ago: agoText(s.since, now),
       unreachable,
       machine: machine.name,
-      words: `${s.name} ${s.workspace} ${s.model} ${machine.name}${unreachable ? " unreachable" : ""} ${s.ranModel ?? ""}`,
+      words: `${s.gate ?? ""} ${s.name} ${s.workspace} ${s.model} ${machine.name}${unreachable ? " unreachable" : ""} ${s.ranModel ?? ""}`,
       facets: [{ name: "machine", value: machine.name }],
     });
   }
@@ -282,7 +283,7 @@ function sunk(rest: Destination[], words: string[]): Destination[] {
 
 export function search(all: Destination[], query: string, { found = [], project, state }: Narrow = {}): Destination[] {
   const words = typed(query);
-  if (words.length === 0) return all.filter((d) => d.kind !== "card" && d.kind !== "setting" && d.kind !== "archive");
+  if (words.length === 0) return all.filter((d) => d.kind !== "card" && d.kind !== "setting" && d.kind !== "archive" && !(d.kind === "settled" && d.gate));
   const local = all.filter((d) => kept(d, project, state) && words.every((word) => matches(d, word)));
   const { cards, github } = workedOn(found, all, local, project, state);
   const of = (kind: Destination["kind"]) => local.filter((d) => d.kind === kind);
