@@ -55,6 +55,9 @@ pub fn read(from: Position, journal: &str) -> JournalRead {
 fn apply(position: &mut Position, payload: &Value) -> Option<MessageResult> {
     let line = JournalLine::deserialize(payload).ok()?;
     let hook = Hook::from_payload(payload)?;
+    if hook == Hook::PostToolUseFailure && position.state == SessionState::Idle {
+        return None;
+    }
     position.state = next_state(position.state, Event::Hook(hook));
     match hook {
         Hook::UserPromptSubmit => {

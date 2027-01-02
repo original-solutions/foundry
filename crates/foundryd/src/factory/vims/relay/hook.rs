@@ -260,6 +260,8 @@ def journal_line(event, folder, repo):
     name = event.get("hook_event_name")
     if not isinstance(name, str):
         return None
+    if name == "PostToolUseFailure" and event.get("is_interrupt") is True:
+        return None
     line = {"hook_event_name": shown(name, repo)}
 
     def keep(key):

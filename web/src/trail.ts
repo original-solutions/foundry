@@ -5,6 +5,8 @@ export interface Turn {
   steps: Mark[];
   start: number;
   end?: number;
+  said?: string;
+  failed?: boolean;
 }
 
 export function turns(trail: Mark[]): Turn[] {
@@ -16,8 +18,11 @@ export function turns(trail: Mark[]): Turn[] {
       all.push(open);
     }
     if (mark.kind === "prompt" && open.steps.length === 0 && open.prompt === undefined) open.prompt = mark.text;
-    else if (mark.kind === "done") open.end = mark.at;
-    else open.steps.push(mark);
+    else if (mark.kind === "done") {
+      open.end = mark.at;
+      if (mark.said) open.said = mark.said;
+      if (mark.outcome === "failed") open.failed = true;
+    } else open.steps.push(mark);
   }
   return all;
 }
@@ -64,6 +69,19 @@ export function tally(steps: Mark[]): string {
     .map(([kind, n]) => `${n} ${words[kind][n === 1 ? 0 : 1]}`)
     .join(" · ");
 }
+
+export function turnLine(steps: Mark[]): string {
+  const failed = steps.filter((step) => step.outcome === "failed").length;
+  return failed === 0 ? tally(steps) : `${tally(steps)} · ${failed} failed`;
+}
+
+export function outcomeOf(step: Mark): string | undefined {
+  if (step.outcome === "stopped") return "Stopped";
+  if (step.outcome !== "failed") return undefined;
+  return step.code == null ? "Failed" : `Exit ${step.code}`;
+}
+
+export const STEPS_KEPT = 200;
 
 export function ago(at: number, now: number): string {
   const s = Math.floor((now - at) / 1000);

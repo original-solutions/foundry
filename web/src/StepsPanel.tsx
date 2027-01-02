@@ -10,7 +10,7 @@ import { StateGlyph } from "./StateGlyph";
 import { StepsFiles, type Lens } from "./StepsFiles";
 import { readStored, store } from "./storage";
 import { pathOf } from "./touched";
-import { agoText, kindOf, tally, took, turns, type StepKind, type Turn } from "./trail";
+import { agoText, kindOf, outcomeOf, STEPS_KEPT, took, turnLine, turns, type StepKind, type Turn } from "./trail";
 import { STEPS_EVERY, trailQuery } from "./trailRead";
 import { createListeners } from "./listeners";
 
@@ -106,11 +106,10 @@ function Trail({ session, lens, onFile }: { session: Extract<StepsOf, { kind: "s
   const now = useNow();
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
-  const count = data?.length ?? 0;
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [count, session.id]);
+  }, [data, session.id]);
 
   if (error) {
     const status = error instanceof ApiError ? error.status : undefined;
@@ -119,24 +118,35 @@ function Trail({ session, lens, onFile }: { session: Extract<StepsOf, { kind: "s
     return <Note>{error.message}</Note>;
   }
   if (isPending) return <Note>Reading steps…</Note>;
-  if (lens === "files" && data.length > 0) return <StepsFiles trail={data} workspace={session.workspace} glyph={session.glyph} onFile={onFile} />;
+  const full = data.length >= STEPS_KEPT && <p className="shrink-0 border-b border-neutral-800 px-3 py-1.5 text-xs text-neutral-500">Only the newest {STEPS_KEPT} steps are kept.</p>;
+  if (lens === "files" && data.length > 0) {
+    return (
+      <>
+        {full}
+        <StepsFiles trail={data} workspace={session.workspace} glyph={session.glyph} onFile={onFile} />
+      </>
+    );
+  }
   const all = turns(data);
   if (all.length === 0) return <Note>No steps yet. Each prompt you send, tool it runs and question it asks shows here as it happens.</Note>;
   return (
-    <div
-      ref={scroller}
-      onScroll={(e) => {
-        const el = e.currentTarget;
-        pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-      }}
-      className="min-h-0 flex-1 overflow-y-auto p-3"
-    >
-      <ol className="space-y-2">
-        {all.map((turn, i) => (
-          <TurnCard key={`${turn.start}-${i}`} turn={turn} newest={i === all.length - 1} session={session} now={now} onFile={onFile} />
-        ))}
-      </ol>
-    </div>
+    <>
+      {full}
+      <div
+        ref={scroller}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        }}
+        className="min-h-0 flex-1 overflow-y-auto p-3"
+      >
+        <ol className="space-y-2">
+          {all.map((turn, i) => (
+            <TurnCard key={`${turn.start}-${i}`} turn={turn} newest={i === all.length - 1} session={session} now={now} onFile={onFile} />
+          ))}
+        </ol>
+      </div>
+    </>
   );
 }
 
@@ -159,7 +169,7 @@ function TurnCard({ turn, newest, session, now, onFile }: { turn: Turn; newest: 
         <span className="min-w-0 flex-1">
           <span className={`line-clamp-2 ${turn.prompt ? "text-neutral-100" : "text-neutral-400 italic"}`}>{turn.prompt ? `“${turn.prompt}”` : heading}</span>
           <span className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-neutral-500">
-            <span>{tally(turn.steps)}</span>
+            <span>{turnLine(turn.steps)}</span>
             {span && <span className="font-mono">{span}</span>}
             <span className="ml-auto">{agoText(turn.start, now)}</span>
           </span>
@@ -170,7 +180,7 @@ function TurnCard({ turn, newest, session, now, onFile }: { turn: Turn; newest: 
           {turn.steps.length > 0 && (
             <ol aria-label="Steps of this turn" className="ml-1.5 border-l border-neutral-800 pl-3">
               {turn.steps.map((step, i) => (
-                <StepRow key={i} step={step} now={now} onFile={onFile} />
+                <StepRow key={i} step={step} now={now} onFile={onFile} withError />
               ))}
             </ol>
           )}
@@ -181,14 +191,16 @@ function TurnCard({ turn, newest, session, now, onFile }: { turn: Turn; newest: 
   );
 }
 
-export function StepRow({ step, now, onFile }: { step: Mark; now: number; onFile?: (path: string) => void }) {
+export function StepRow({ step, now, onFile, withError = false }: { step: Mark; now: number; onFile?: (path: string) => void; withError?: boolean }) {
   const kind = kindOf(step);
   const look = chip[kind];
   const text = kind === "command" ? step.text.slice(2) : step.text;
   const path = kind === "edit" && onFile ? pathOf(step) : undefined;
-  return (
-    <li className="relative flex items-start gap-2 py-0.5">
-      <span aria-hidden="true" className={`mt-px grid size-4 shrink-0 place-items-center rounded font-mono text-[10px] leading-none font-semibold ${look.tone}`}>
+  const outcome = outcomeOf(step);
+  const failed = step.outcome === "failed";
+  const row = (
+    <>
+      <span aria-hidden="true" className={`mt-px grid size-4 shrink-0 place-items-center rounded font-mono text-[10px] leading-none font-semibold ${failed ? "bg-red-400/15 text-red-400" : look.tone}`}>
         {look.mark}
       </span>
       {path !== undefined ? (
@@ -196,25 +208,71 @@ export function StepRow({ step, now, onFile }: { step: Mark; now: number; onFile
           type="button"
           aria-label={`${text}: open its diff`}
           onClick={() => onFile!(path)}
-          className="min-w-0 flex-1 rounded-sm text-left font-mono text-[11px] leading-5 break-words text-neutral-300 underline decoration-neutral-700 underline-offset-2 hover:text-neutral-100 hover:decoration-amber-300"
+          className={`min-w-0 flex-1 rounded-sm text-left font-mono text-[11px] leading-5 break-words underline decoration-neutral-700 underline-offset-2 hover:decoration-amber-300 ${failed ? "text-red-400" : "text-neutral-300 hover:text-neutral-100"}`}
         >
           {text}
         </button>
       ) : (
-        <span className={`min-w-0 flex-1 text-xs leading-5 break-words ${kind === "ask" ? "text-amber-300" : "font-mono text-[11px] text-neutral-300"}`}>{text}</span>
+        <span className={`min-w-0 flex-1 text-xs leading-5 break-words ${kind === "ask" ? "text-amber-300" : `font-mono text-[11px] ${failed ? "text-red-400" : "text-neutral-300"}`}`}>{text}</span>
       )}
+      {outcome && <span className={`shrink-0 text-[11px] leading-5 ${failed ? "text-red-400" : "text-neutral-300"}`}>{outcome}</span>}
       <span className="shrink-0 text-[11px] leading-5 text-neutral-600">{agoText(step.at, now)}</span>
+    </>
+  );
+  return (
+    <li className="py-0.5">
+      <div className="relative flex items-start gap-2">{row}</div>
+      {withError && failed && step.error && (
+        <pre role="group" aria-label="The end of its error" tabIndex={0} className="mt-0.5 mb-1 ml-6 max-h-24 overflow-y-auto font-mono text-[11px] leading-4 break-words whitespace-pre-wrap text-red-400">
+          {step.error}
+        </pre>
+      )}
     </li>
+  );
+}
+
+function Said({ text }: { text: string }) {
+  const [all, setAll] = useState(false);
+  const [longer, setLonger] = useState(false);
+  const shown = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    const el = shown.current;
+    if (!el || all) return;
+    const measure = () => setLonger(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [text, all]);
+  return (
+    <div className="mt-2">
+      <p ref={shown} className={`text-xs leading-5 break-words whitespace-pre-wrap text-neutral-200 ${all ? "" : "max-h-60 overflow-hidden"}`}>
+        {text}
+      </p>
+      {longer && !all && (
+        <button type="button" onClick={() => setAll(true)} className="mt-1 rounded-sm text-xs text-neutral-400 underline underline-offset-2 hover:text-neutral-100">
+          Show all
+        </button>
+      )}
+    </div>
   );
 }
 
 function End({ turn, running, newest, session }: { turn: Turn; running: boolean; newest: boolean; session: Extract<StepsOf, { kind: "session" }> }) {
   if (turn.end !== undefined) {
     return (
-      <p className="mt-1.5 flex items-center gap-1.5 text-xs text-emerald-300">
-        <StateGlyph glyph="done" still />
-        Finished in {took(turn.end - turn.start)}
-      </p>
+      <>
+        {turn.said && <Said text={turn.said} />}
+        {turn.failed ? (
+          <p className="mt-1.5 text-xs text-red-400">The model request failed</p>
+        ) : (
+          <p className="mt-1.5 flex items-center gap-1.5 text-xs text-emerald-300">
+            <StateGlyph glyph="done" still />
+            Finished in {took(turn.end - turn.start)}
+          </p>
+        )}
+      </>
     );
   }
   if (running) {

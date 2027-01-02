@@ -303,6 +303,9 @@ for line in whole_lines(data[launched:]):
             state = "idle"
     elif hook in ("UserPromptSubmit", "PreToolUse", "PostToolUse"):
         state = "working"
+    elif hook == "PostToolUseFailure":
+        if state != "idle":
+            state = "working"
     elif hook == "Notification":
         notice = (
             line.get("notification_type") == "idle_prompt"

@@ -510,6 +510,16 @@ impl Hider {
         }
         redact(&hide_with_patterns(text, &self.whole, &self.split, &mut 0))
     }
+
+    pub fn hide_with(&self, text: &str, also: &Hider, mark: &str) -> String {
+        let mut spans = Vec::new();
+        for hider in [self, also] {
+            if text.len() >= hider.min_bytes {
+                spans.extend(held_spans(text, &hider.whole, &hider.split, &mut 0));
+            }
+        }
+        redact(&masked(text, spans, mark))
+    }
 }
 
 #[derive(Clone)]
@@ -561,6 +571,15 @@ const GAP_MAX: usize = 32;
 /// characters that are no gap, with gaps between them ([`Split`]). Spans that overlap are hidden
 /// as one. `work` counts the characters read and the matchers' steps, so a test can bound them.
 fn hide_with_patterns(text: &str, whole: &Patterns, split: &Patterns, work: &mut usize) -> String {
+    masked(text, held_spans(text, whole, split, work), "***")
+}
+
+fn held_spans(
+    text: &str,
+    whole: &Patterns,
+    split: &Patterns,
+    work: &mut usize,
+) -> Vec<(usize, usize)> {
     let mut matched = vec![0; whole.all.len()];
     let mut matching: Vec<usize> = Vec::new();
     let mut splits: Vec<Option<Split<'_>>> = split.all.iter().map(|_| None).collect();
@@ -610,6 +629,10 @@ fn hide_with_patterns(text: &str, whole: &Patterns, split: &Patterns, work: &mut
             })
         });
     }
+    spans
+}
+
+fn masked(text: &str, mut spans: Vec<(usize, usize)>, mark: &str) -> String {
     spans.sort_unstable();
     let mut hidden = String::with_capacity(text.len());
     // How much of `text` is in `hidden`, shown or hidden.
@@ -617,7 +640,7 @@ fn hide_with_patterns(text: &str, whole: &Patterns, split: &Patterns, work: &mut
     for (start, end) in spans {
         if start >= done {
             hidden.push_str(&text[done..start]);
-            hidden.push_str("***");
+            hidden.push_str(mark);
         }
         done = done.max(end);
     }

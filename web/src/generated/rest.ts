@@ -132,7 +132,7 @@ export type MachineList = { me: MachineId, machines: Array<MachineChoice>, };
 
 export type Made = { id: string, error?: string, warning?: string, };
 
-export type Mark = { kind: StepKind, text: string, tool?: string, at: number, };
+export type Mark = { kind: StepKind, text: string, tool?: string, at: number, outcome?: Outcome, code?: number, error?: string, said?: string, };
 
 export type Measured = { at: number, size: number, free: number, worktrees: number, build_files: number, clones: number, foundry: number, other: number | null, unread: number, };
 
@@ -147,6 +147,8 @@ export type OpenChoice = { kind: AnswerKind, text: string, needs_text: boolean, 
 export type OpenDecision = { issue: IssueKey, issue_url?: string, pr: number, pr_url: string, questions: Array<OpenQuestion>, decided: Array<RunRulingFinding>, report?: string, given?: GivenDecision, cannot_post?: string, };
 
 export type OpenQuestion = { id: string, question: string, site?: string, title?: string, reasoning?: string, objection?: string, choices: Array<OpenChoice>, lines: Array<string>, };
+
+export type Outcome = "failed" | "stopped";
 
 export type PersonaView = { id: string, name: string, on: boolean, default_prompt: string, prompt: string, edited: boolean, };
 

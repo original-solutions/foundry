@@ -21,9 +21,12 @@ use tokio::time::Instant;
 use super::account_choice::TurnEnd;
 use super::antigravity;
 use super::antigravity_events::{Followed, Reader};
-use super::brief::{Brief, acts_on};
+#[cfg(test)]
+use super::brief::Brief;
+use super::brief::{Arrival, Counts, HIDDEN, Hides, acts_on};
 use super::claude;
 use super::grok;
+use super::grok_events::Taken;
 use super::state::{Event, Hook, at_rest_after};
 use super::told::Heeded;
 use super::whole_suite;
@@ -61,10 +64,17 @@ pub(super) async fn hook(
         if asks_the_seat_check(&headers) {
             return seat_checked(&inner, &live, payload, started).await;
         }
-        let translated = lock(&live.grok).translate(payload);
-        return match translated {
-            Some((hook, payload)) => answered(inner, live, hook, payload, started).await,
-            None => StatusCode::NO_CONTENT.into_response(),
+        let taken = lock(&live.grok).take(payload);
+        return match taken {
+            Taken {
+                event: Some((hook, payload)),
+                trail,
+            } => arrived(inner, live, hook, payload, trail, started).await,
+            Taken {
+                event: None,
+                trail: Some(failure),
+            } => only_marked(inner, live, failure).await,
+            _ => StatusCode::NO_CONTENT.into_response(),
         };
     }
     if live.provider == Provider::Antigravity {
@@ -189,16 +199,17 @@ impl Following {
         }))
     }
 
-    fn read(&self, live: &Live, secrets: &[String]) -> Unrecorded {
+    fn read(&self, live: &Live, known: impl FnOnce() -> Known) -> Unrecorded {
         let mut journal = lock(&self.0);
         match journal.reader.read() {
             Ok(followed) => {
                 journal.take(live.id, &followed);
-                let secrets: Vec<&str> = secrets.iter().map(String::as_str).collect();
-                let at = crate::wall::system_ms();
-                let mut brief = lock(&live.brief);
-                for event in &followed.events {
-                    note_for(&mut brief, live.provider, event, &secrets, at);
+                if !followed.events.is_empty() {
+                    let (known, at) = (known(), crate::wall::system_ms());
+                    for event in &followed.events {
+                        let arrival = arrival_of(live.provider, event, &known);
+                        lock(&live.brief).take(arrival, at);
+                    }
                 }
             }
             Err(error) => journal.failed(live.id, &error),
@@ -279,12 +290,8 @@ impl Inner {
         if !self.is_live(live) {
             return Ok(());
         }
-        let (of, secrets) = (live.clone(), self.live_secrets());
-        let read = move || {
-            of.journal
-                .as_ref()
-                .map(|journal| journal.read(&of, &secrets))
-        };
+        let (of, known) = (live.clone(), self.known());
+        let read = move || of.journal.as_ref().map(|journal| journal.read(&of, known));
         let Some(unrecorded) = super::blocking(read).await? else {
             return Ok(());
         };
@@ -456,6 +463,34 @@ pub(super) async fn answered(
     payload: serde_json::Value,
     started: std::time::Instant,
 ) -> Response {
+    arrived(inner, live, hook, payload, None, started).await
+}
+
+async fn only_marked(inner: Arc<Inner>, live: Arc<Live>, failure: serde_json::Value) -> Response {
+    let (marked_now, marked_before) = tokio::sync::oneshot::channel::<()>();
+    let before = lock(&live.hook_applied).replace(marked_before);
+    let at = crate::wall::system_ms();
+    let marked = tokio::spawn(async move {
+        if let Some(before) = before {
+            let _ = before.await;
+        }
+        note(&inner, &live, failure, at).await;
+        drop(marked_now);
+    });
+    if let Err(error) = marked.await {
+        tracing::error!(%error, "a failed tool call was not marked");
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn arrived(
+    inner: Arc<Inner>,
+    live: Arc<Live>,
+    hook: Hook,
+    payload: serde_json::Value,
+    trail: Option<serde_json::Value>,
+    started: std::time::Instant,
+) -> Response {
     let session = live.id;
     let on_codex_for_the_factory =
         live.provider == Provider::Codex && lock(&inner.factory).marks.contains_key(&live.id);
@@ -466,11 +501,9 @@ pub(super) async fn answered(
     let payload = failed.unwrap_or(payload);
     let (applied_now, applied_before) = tokio::sync::oneshot::channel::<()>();
     let before = lock(&live.hook_applied).replace(applied_before);
+    let at = crate::wall::system_ms();
     let answer_by = started + SEAT_ANSWER_WITHIN;
     let decided = decided(&inner, &live, hook, &payload, answer_by).await;
-    if !on_codex_for_the_factory {
-        note(&inner, &live, &payload);
-    }
     let (applied_inner, applied_live) = (inner.clone(), live.clone());
     let applied = tokio::spawn(async move {
         let (inner, live) = (applied_inner, applied_live);
@@ -499,9 +532,17 @@ pub(super) async fn answered(
         } else {
             hook
         };
-        if on_codex_for_the_factory && !late {
-            note(&inner, &live, &payload);
+        if !late {
+            let shown = trail.unwrap_or_else(|| payload.clone());
+            let counts = note(&inner, &live, shown, at).await;
+            if hook == Hook::PostToolUseFailure && !counts {
+                return StatusCode::NO_CONTENT;
+            }
         }
+        let hook = match hook {
+            Hook::PostToolUseFailure => Hook::PostToolUse,
+            hook => hook,
+        };
         let ending = Ending::of(hook, &payload);
         let ended = ending
             .as_ref()
@@ -2060,36 +2101,90 @@ fn asked(payload: &serde_json::Value) -> String {
     lines.join("\n")
 }
 
-/// Takes `payload` into the session's brief, with every live session's token and what it was
-/// given (its gateway key and, on a factory session, `GH_TOKEN`) hidden in what it keeps. Those
-/// are held in memory, so a hook never reads the secret store.
-fn note(inner: &Inner, live: &Live, payload: &serde_json::Value) {
-    let memory = inner.live_secrets();
-    let secrets: Vec<&str> = memory.iter().map(String::as_str).collect();
-    note_for(
-        &mut lock(&live.brief),
-        live.provider,
-        payload,
-        &secrets,
-        crate::wall::system_ms(),
-    );
+struct Known {
+    live: crate::secrets::Hider,
+    store: Option<Arc<crate::secrets::Hider>>,
 }
 
+impl Hides for Known {
+    fn hidden(&self, text: &str) -> Option<String> {
+        let store = self.store.as_ref()?;
+        Some(store.hide_with(text, &self.live, HIDDEN))
+    }
+}
+
+impl Inner {
+    fn known(&self) -> impl FnOnce() -> Known + Send + 'static {
+        let mut live = self.live_secrets();
+        live.extend(
+            lock(&self.live)
+                .values()
+                .flat_map(|live| live.also_hide.clone()),
+        );
+        let store = self.secrets.get().cloned();
+        move || Known {
+            live: crate::secrets::Hider::from_values(&live),
+            store: store.and_then(|store| match store.hider() {
+                Ok(hider) => Some(hider),
+                Err(error) => {
+                    tracing::warn!(%error, "a step is kept without its text");
+                    None
+                }
+            }),
+        }
+    }
+}
+
+async fn note(inner: &Inner, live: &Live, payload: serde_json::Value, at: u64) -> bool {
+    let (known, provider) = (inner.known(), live.provider);
+    let read = super::blocking(move || arrival_of(provider, &payload, &known())).await;
+    let arrival = match read {
+        Ok(arrival) => arrival,
+        Err(error) => {
+            tracing::warn!(session = %live.id, %error, "a step was not kept");
+            return true;
+        }
+    };
+    let counts = lock(&live.brief).take(arrival, at);
+    match counts {
+        Counts::Yes => true,
+        Counts::No => false,
+        Counts::UnlessIdle => live.body.lock().await.state != SessionState::Idle,
+    }
+}
+
+fn arrival_of(provider: Provider, payload: &serde_json::Value, hides: &impl Hides) -> Arrival {
+    let arrival = Arrival::read(payload, hides);
+    match (provider, arrival) {
+        (Provider::Codex | Provider::Antigravity, Arrival::Failed(_)) => Arrival::Nothing,
+        (
+            Provider::Codex,
+            Arrival::Ended {
+                said,
+                whole,
+                failed,
+                ..
+            },
+        ) => Arrival::Ended {
+            said,
+            whole,
+            failed,
+            silent: Hook::from_codex_payload(payload) == Some(Hook::Stop)
+                && payload["last_assistant_message"].is_null(),
+        },
+        (_, arrival) => arrival,
+    }
+}
+
+#[cfg(test)]
 fn note_for(
     brief: &mut Brief,
     provider: Provider,
     payload: &serde_json::Value,
-    secrets: &[&str],
+    hides: &impl Hides,
     at: u64,
 ) {
-    let silent_stop = provider == Provider::Codex
-        && Hook::from_codex_payload(payload) == Some(Hook::Stop)
-        && payload["last_assistant_message"].is_null();
-    let kept = silent_stop.then(|| brief.said.take());
-    brief.note(payload, secrets, at);
-    if let Some(said) = kept {
-        brief.said = said;
-    }
+    brief.take(arrival_of(provider, payload, hides), at);
 }
 
 /// Applies `hook` until the store takes it, for [`KEEP_TRYING_FOR`]. A factory session's hook is
@@ -2467,6 +2562,74 @@ mod tests {
             asked(json!({"hook_event_name": "PermissionRequest"})),
             "Tool: unknown"
         );
+    }
+
+    mod what_a_step_gains {
+        use super::*;
+        use crate::sessions::brief::{Mark, Outcome};
+
+        const EVERY: [Provider; 4] = [
+            Provider::Claude,
+            Provider::Codex,
+            Provider::Grok,
+            Provider::Antigravity,
+        ];
+
+        fn trail(provider: Provider, payloads: &[serde_json::Value]) -> Vec<Mark> {
+            let mut brief = Brief::default();
+            for payload in payloads {
+                note_for(&mut brief, provider, payload, &["sk-gateway"], 0);
+            }
+            brief.trail.into()
+        }
+
+        #[test]
+        fn every_turn_of_every_agent_ends_with_what_it_said_and_a_failed_request_says_so() {
+            for provider in EVERY {
+                let steps = trail(
+                    provider,
+                    &[
+                        json!({"hook_event_name": "Stop", "last_assistant_message": "One.\n\nTwo."}),
+                        json!({"hook_event_name": "StopFailure"}),
+                        json!({"hook_event_name": "Stop", "last_assistant_message": "Three."}),
+                    ],
+                );
+                let ends: Vec<_> = steps
+                    .iter()
+                    .map(|step| (step.said.as_deref(), step.outcome))
+                    .collect();
+                assert_eq!(
+                    ends,
+                    [
+                        (Some("One.\n\nTwo."), None),
+                        (None, Some(Outcome::Failed)),
+                        (Some("Three."), None),
+                    ],
+                    "{provider:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_failed_tool_is_marked_for_claude_and_grok_only() {
+            for provider in EVERY {
+                let steps = trail(
+                    provider,
+                    &[
+                        json!({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                            "tool_use_id": "a", "tool_input": {"command": "ls"}}),
+                        json!({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+                            "tool_use_id": "a", "error": "Exit code 1"}),
+                    ],
+                );
+                let marked = matches!(provider, Provider::Claude | Provider::Grok);
+                assert_eq!(
+                    steps[0].outcome,
+                    marked.then_some(Outcome::Failed),
+                    "{provider:?}"
+                );
+            }
+        }
     }
 
     mod stop_failure {

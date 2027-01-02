@@ -40,13 +40,43 @@ pub struct GrokEvents {
     waits: HashSet<Asker>,
 }
 
+#[derive(Debug, Default, PartialEq)]
+pub struct Taken {
+    pub event: Option<(Hook, Value)>,
+    pub trail: Option<Value>,
+}
+
 impl GrokEvents {
+    pub fn take(&mut self, payload: Value) -> Taken {
+        let of_a_subagent = is_of_a_subagent(&payload);
+        let named = text(&payload, "hook_event_name").map(Hook::from_name);
+        if named == Some(Hook::PostToolUseFailure) {
+            let trail = (!of_a_subagent).then(|| failure(&payload));
+            let only_marks = payload["is_interrupt"] == Value::Bool(true)
+                || self.turn == Turn::Ended
+                || self.is_of_an_older_prompt(&payload);
+            let event = match only_marks {
+                true => None,
+                false => self.translate(payload),
+            };
+            return Taken { event, trail };
+        }
+        let call = payload.get("tool_use_id").cloned();
+        let event = self.translate(payload);
+        let trail = match (&event, call) {
+            (Some((Hook::PreToolUse, given)), Some(call)) => {
+                let mut given = given.clone();
+                given["tool_use_id"] = call;
+                Some(given)
+            }
+            _ => None,
+        };
+        Taken { event, trail }
+    }
+
     pub fn translate(&mut self, payload: Value) -> Option<(Hook, Value)> {
         let event = event_of(&payload)?;
-        if payload
-            .get("subagentType")
-            .is_some_and(|kind| !kind.is_null())
-        {
+        if is_of_a_subagent(&payload) {
             return self.of_a_subagent(event, &payload);
         }
         match event {
@@ -158,16 +188,19 @@ impl GrokEvents {
         let replaced = text(payload, "session_id")
             .zip(self.conversation.as_deref())
             .is_some_and(|(reported, newest)| reported != newest);
-        let late = text(payload, "promptId").is_some_and(|reported| {
-            self.prompts.iter().any(|prompt| prompt == reported)
-                && self.prompts.last().is_some_and(|newest| newest != reported)
-        });
-        if replaced || late {
+        if replaced || self.is_of_an_older_prompt(payload) {
             return None;
         }
         self.turn = Turn::Ended;
         self.waits.clear();
         Some(())
+    }
+
+    fn is_of_an_older_prompt(&self, payload: &Value) -> bool {
+        text(payload, "promptId").is_some_and(|reported| {
+            self.prompts.iter().any(|prompt| prompt == reported)
+                && self.prompts.last().is_some_and(|newest| newest != reported)
+        })
     }
 
     fn of_a_subagent(&mut self, event: Hook, payload: &Value) -> Option<(Hook, Value)> {
@@ -211,6 +244,22 @@ impl GrokEvents {
             self.waits.insert(asker);
         }
     }
+}
+
+fn is_of_a_subagent(payload: &Value) -> bool {
+    payload
+        .get("subagentType")
+        .is_some_and(|kind| !kind.is_null())
+}
+
+fn failure(payload: &Value) -> Value {
+    let mut given = named(Hook::PostToolUseFailure);
+    for field in ["tool_name", "tool_use_id", "error", "is_interrupt"] {
+        if let Some(value) = payload.get(field) {
+            given.insert(field.to_owned(), value.clone());
+        }
+    }
+    given.into()
 }
 
 fn event_of(payload: &Value) -> Option<Hook> {
@@ -1449,5 +1498,91 @@ mod tests {
                 "session_crons": [],
             })
         );
+    }
+
+    mod failed_tools {
+        use super::*;
+
+        const RAN: &str = "run_terminal_command";
+
+        fn failed(fields: Value) -> Value {
+            with(
+                event(
+                    "PostToolUseFailure",
+                    "post_tool_use_failure",
+                    tool_fields(RAN),
+                ),
+                with(
+                    json!({"error": "Exit code 3\nno such file", "promptId": "p1"}),
+                    fields,
+                ),
+            )
+        }
+
+        fn marks(taken: &Taken) -> bool {
+            taken.trail.as_ref().is_some_and(|trail| {
+                trail["hook_event_name"] == "PostToolUseFailure"
+                    && trail["tool_use_id"] == "call-1"
+                    && trail["error"] == "Exit code 3\nno such file"
+            })
+        }
+
+        #[test]
+        fn a_start_of_a_tool_gives_the_trail_its_id() {
+            let taken = Session::working().events.take(run_command());
+            assert_eq!(taken.event.unwrap().0, Hook::PreToolUse);
+            assert_eq!(taken.trail.unwrap()["tool_use_id"], "call-1");
+        }
+
+        #[test]
+        fn a_failure_while_the_turn_runs_marks_its_step_and_counts_as_a_tool_that_ran() {
+            let mut session = Session::working();
+            session.take(run_command());
+            session.take(approval());
+            assert_eq!(session.state, WaitingForYou);
+            let taken = session.events.take(failed(json!({})));
+            assert!(marks(&taken), "{taken:?}");
+            let (hook, _) = taken.event.expect("it counts");
+            assert_eq!(next_state(WaitingForYou, Event::Hook(hook)), Working);
+        }
+
+        #[test]
+        fn a_failure_after_the_turn_ended_only_marks_its_step() {
+            let mut session = Session::working();
+            session.take(run_command());
+            assert_eq!(session.take(stop("p1")), Idle);
+            let taken = session.events.take(failed(json!({})));
+            assert!(marks(&taken), "{taken:?}");
+            assert_eq!(taken.event, None);
+        }
+
+        #[test]
+        fn a_failure_of_an_older_prompt_only_marks_its_step() {
+            let mut session = Session::working();
+            session.take(run_command());
+            session.take(stop("p1"));
+            session.take(prompt("p2"));
+            let taken = session.events.take(failed(json!({})));
+            assert!(marks(&taken), "{taken:?}");
+            assert_eq!(taken.event, None);
+        }
+
+        #[test]
+        fn an_interrupted_tool_only_marks_its_step() {
+            let mut session = Session::working();
+            session.take(run_command());
+            let taken = session.events.take(failed(json!({"is_interrupt": true})));
+            assert!(marks(&taken), "{taken:?}");
+            assert_eq!(taken.trail.unwrap()["is_interrupt"], true);
+            assert_eq!(taken.event, None);
+        }
+
+        #[test]
+        fn a_failure_of_a_subagents_tool_marks_nothing() {
+            let mut session = Session::working();
+            session.take(run_command());
+            let taken = session.events.take(of_subagent(A, failed(json!({}))));
+            assert_eq!(taken.trail, None);
+        }
     }
 }
