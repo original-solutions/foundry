@@ -1,0 +1,877 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { compare, loadSide, render, requiredChecks, stats, workflowGraph } from "./ci-timing.mjs";
+
+const ROOT = fileURLToPath(new URL("../", import.meta.url));
+const SCRIPT = path.join(ROOT, "perf/ci-timing.mjs");
+const CONFIG = readFileSync(path.join(ROOT, ".dw/config.yml"), "utf8");
+const WORKFLOW = readFileSync(path.join(ROOT, ".github/workflows/check.yml"), "utf8");
+const REQUIRED = requiredChecks(CONFIG);
+const NO_OP = "nothing this job checks changed";
+const CREATED = Date.parse("2027-01-02T00:00:00Z");
+const ALL = { rust: true, web: true, e2e: true, release_cfg: true, macos: true };
+
+const at = (seconds) => new Date(CREATED + seconds * 1000).toISOString().replace(".000Z", "Z");
+
+const SUITES = {
+  linux: [
+    ["foundryd factory::one", "foundryd factory::two"],
+    ["foundryd factory::three"],
+    ["foundryd::fleet joins", "foundryd::bin/foundryd parses"],
+    ["foundry-holder protocol::ends"],
+  ],
+  ignored: 3,
+  release: ["foundryd daemon::binds", "foundryd secrets::hides"],
+  macos: ["foundryd sessions::start", "foundry-holder protocol::ends"],
+  main: ["[desktop] › e2e/home.spec.ts:10:1 › opens", "[desktop] › e2e/home.spec.ts:20:3 › home › closes (twice)"],
+  fresh: ["[first-run] › e2e/first-run.spec.ts:5:1 › pairs"],
+  vitest: 40,
+  doctest: 2,
+};
+
+const FLAG = {
+  lint: "rust",
+  "test-build": "rust",
+  test: "rust",
+  "release-cfg": "release_cfg",
+  e2e: "e2e",
+  web: "web",
+  "macos-check": "macos",
+};
+
+const STEPS = {
+  changes: ["set a flag for each suite the changed paths can break"],
+  lint: ["cargo fmt --all --check", "cargo clippy --workspace --all-targets --locked -- -D warnings"],
+  "test-build": ["cargo nextest archive --workspace --locked --archive-file nextest.tar.zst"],
+  test: ["cargo nextest run --archive-file nextest.tar.zst"],
+  "release-cfg": ["cargo nextest run --cargo-profile release-cfg on debug_assertions modules"],
+  e2e: ["npm --prefix web run e2e", "cargo test --workspace --doc --locked"],
+  web: ["npm --prefix web ci", "npm --prefix web run check"],
+  "macos-check": ["cargo clippy on the macOS targets", "cargo nextest run on the macOS-sensitive tests"],
+};
+
+function group(command, env = {}) {
+  return [
+    `##[group]Run ${command}`,
+    `\u001b[36;1m${command}\u001b[0m`,
+    "shell: /usr/bin/bash -e {0}",
+    "env:",
+    ...Object.entries({ CARGO_INCREMENTAL: "0", ...env }).map(([name, value]) => `  ${name}: ${value}`),
+    "##[endgroup]",
+  ];
+}
+
+function nextest(command, tests, skipped, env) {
+  const of = tests.length;
+  return [
+    ...group(command, env),
+    " Nextest run ID 02e73c12 with nextest profile: default",
+    `\u001b[32;1m    Starting\u001b[0m ${of} test${of === 1 ? "" : "s"} across 4 binaries (${skipped} tests skipped)`,
+    "        SLOW [> 60.000s] (─────────) foundryd factory::slow",
+    ...tests.map((name, i) => `\u001b[32;1m        PASS\u001b[0m [   0.020s] (${String(i + 1).padStart(4)}/${of}) ${name}`),
+    "────────────",
+    `     Summary [   3.021s] ${of} test${of === 1 ? "" : "s"} run: ${of} passed (1 slow), ${skipped} skipped`,
+  ];
+}
+
+function playwright(tests) {
+  return [
+    `Running ${tests.length} tests using 1 worker`,
+    ...tests.map((name, i) => `  ✓  ${String(i + 1).padStart(3)} ${name} (1.2s)`),
+    `  ${tests.length} passed (22.2m)`,
+  ];
+}
+
+function logLines(name, suites, flags) {
+  const base = name.split(" (")[0];
+  const number = Number(name.match(/\((\d+)\)/)?.[1] ?? 0);
+  if (base === "changes") {
+    return [...group("set flags"), ...Object.entries(flags).map(([flag, on]) => `${flag}=${on}`)];
+  }
+  if (flags[FLAG[base]] === false) return [...group('echo "nothing to do"'), "nothing to do"];
+  const total = suites.linux.flat().length + suites.ignored;
+  switch (base) {
+    case "lint":
+      return STEPS.lint.flatMap((command) => group(command));
+    case "test-build":
+      return group(STEPS["test-build"][0]);
+    case "test": {
+      const tests = suites.linux[number - 1];
+      const command = `cargo nextest run --archive-file nextest.tar.zst --workspace-remap . --extract-to . --extract-overwrite --partition hash:${number}/4`;
+      return nextest(command, tests, total - tests.length);
+    }
+    case "release-cfg":
+      return nextest(
+        "cargo nextest run --cargo-profile release-cfg -p foundryd --lib --locked -E 'test(/^(daemon|secrets)::/)'",
+        suites.release,
+        20,
+      );
+    case "macos-check":
+      return [
+        ...group("cargo clippy -p foundryd --lib --locked -- -D warnings", { RUSTFLAGS: "--cfg macos_check" }),
+        ...nextest('cargo nextest run -p foundryd --locked --lib -E "test(/^($MACOS_MODULES)::/)"', suites.macos, 9, {
+          RUSTFLAGS: "--cfg macos_check",
+          MACOS_MODULES: "sessions|daemon",
+        }),
+      ];
+    case "e2e":
+      return [
+        ...group("npm --prefix web run e2e"),
+        "> foundry-web@0.1.0 e2e",
+        "> sh -c 'playwright test && playwright test -c playwright.fresh.config.ts'",
+        ...playwright(suites.main),
+        ...playwright(suites.fresh),
+        ...group("cargo test --workspace --doc --locked"),
+        "   Doc-tests foundryd",
+        `running ${suites.doctest} tests`,
+        `test result: ok. ${suites.doctest} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s`,
+      ];
+    default:
+      return [
+        ...group("npm --prefix web ci"),
+        ...group("npm --prefix web run check"),
+        "> foundry-web@0.1.0 check",
+        "> tsc --noEmit && eslint . && vitest run",
+        ` Test Files  4 passed (4)`,
+        `      Tests  ${suites.vitest} passed (${suites.vitest})`,
+      ];
+  }
+}
+
+const stamp = (lines) => `\ufeff${lines.map((line) => `2027-01-02T00:57:51.0339780Z ${line}`).join("\n")}\n`;
+
+function schedule(name, wait, total) {
+  const base = name.split(" (")[0];
+  const number = Number(name.match(/\((\d+)\)/)?.[1] ?? 0);
+  if (base === "changes") return [0, wait, wait + 4];
+  if (base === "test-build") return [wait + 4, wait + 10, wait + 60];
+  if (base === "test") return [wait + 60, wait + 60 + number, wait + 150 + number];
+  return [wait + 4, wait + 6, base === "macos-check" ? total : wait + 40];
+}
+
+function evidence(id, options = {}) {
+  const { total = 299, wait = 10, event = "pull_request", branch = "fac/1-1", flags = ALL, suites = SUITES } = options;
+  const sha = id.padStart(40, "a");
+  const run = {
+    id: Number(id),
+    run_attempt: 1,
+    head_sha: sha,
+    event,
+    head_branch: branch,
+    status: "completed",
+    conclusion: "success",
+    created_at: at(0),
+    path: ".github/workflows/check.yml",
+  };
+  const logs = {};
+  const jobs = REQUIRED.map((name, index) => {
+    const base = name.split(" (")[0];
+    const full = base === "changes" || flags[FLAG[base]];
+    const [created, started, completed] = schedule(name, wait, total);
+    const names = [
+      ["Set up job", "success"],
+      ...(base === "changes" ? [] : [[NO_OP, full ? "skipped" : "success"]]),
+      ["Run actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09", full ? "success" : "skipped"],
+      ...STEPS[base].map((step) => [step, full ? "success" : "skipped"]),
+      ["Complete job", "success"],
+    ];
+    const jobId = Number(id) * 100 + index;
+    logs[jobId] = stamp(logLines(name, suites, flags));
+    return {
+      id: jobId,
+      run_id: Number(id),
+      run_attempt: 1,
+      head_sha: sha,
+      name,
+      status: "completed",
+      conclusion: "success",
+      created_at: at(created),
+      started_at: at(started),
+      completed_at: at(completed),
+      labels: [base === "macos-check" && full ? "macos-15" : "ubuntu-latest"],
+      steps: names.map(([step, conclusion], i) => ({ name: step, status: "completed", conclusion, number: i + 1 })),
+    };
+  });
+  return {
+    dir: id,
+    run,
+    workflow: WORKFLOW,
+    attempts: { 1: { run: structuredClone(run), jobs: { total_count: jobs.length, jobs } } },
+    logs,
+    results: null,
+  };
+}
+
+const jobsOf = (item, attempt = 1) => item.attempts[attempt].jobs.jobs;
+const job = (item, name) => jobsOf(item).find((entry) => entry.name === name);
+const step = (item, name, title) => job(item, name).steps.find((entry) => entry.name === title);
+const editLog = (item, name, from, to) => {
+  const id = job(item, name).id;
+  assert.ok(item.logs[id].includes(from), `${name} log has ${from}`);
+  item.logs[id] = item.logs[id].replace(from, to);
+};
+const removeJob = (item, name) => {
+  const jobs = item.attempts[1].jobs;
+  jobs.jobs = jobs.jobs.filter((entry) => entry.name !== name);
+  jobs.total_count = jobs.jobs.length;
+};
+const judge = (candidate, base = [evidence("100")]) =>
+  compare({ base, candidate: [candidate].flat(), required: REQUIRED, workflow: WORKFLOW });
+const only = (report) => report.candidate.runs[0];
+const suiteOf = (run, key) => run.suites.find((suite) => suite.key === key);
+
+function unverified(candidate, reason, base) {
+  const report = judge(candidate, base);
+  assert.equal(only(report).status, "first-attempt green");
+  assert.equal(only(report).verdict, "unverified");
+  assert.match(only(report).reasons.join("\n"), reason);
+  assert.equal(report.goal.met, false);
+}
+
+describe("what the repository requires", () => {
+  test("the required names come from .dw/config.yml", () => {
+    assert.equal(REQUIRED.length, 11);
+    assert.deepEqual(REQUIRED.slice(0, 4), ["changes", "lint", "test-build", "test (1)"]);
+    assert.ok(REQUIRED.includes("release-cfg (1)"));
+  });
+
+  test("a block list reads the same as a flow list", () => {
+    assert.deepEqual(requiredChecks('factory:\n  required_checks:\n    - lint # one\n    - "test (1)"\n  gate: []\n'), [
+      "lint",
+      "test (1)",
+    ]);
+  });
+
+  test("an absent, empty or repeated list is refused", () => {
+    assert.throws(() => requiredChecks("factory:\n  gate: []\n"), /required_checks/);
+    assert.throws(() => requiredChecks("factory:\n  required_checks: []\n"), /empty/);
+    assert.throws(() => requiredChecks("factory:\n  required_checks: [lint, lint]\n"), /lint.*twice/);
+  });
+
+  test("the live workflow gives every required job its needs and its flag", () => {
+    const graph = workflowGraph(WORKFLOW);
+    for (const name of REQUIRED) assert.ok(graph[name.split(" (")[0]], name);
+    assert.deepEqual(graph.changes, { needs: [], flag: null });
+    assert.deepEqual(graph.test, { needs: ["changes", "test-build"], flag: "rust" });
+    for (const [name, flag] of Object.entries(FLAG)) assert.equal(graph[name].flag, flag, name);
+  });
+
+  test("needs written as a block list are read", () => {
+    const graph = workflowGraph("jobs:\n  a:\n    steps: []\n  b:\n    needs:\n      - a\n    steps: []\n");
+    assert.deepEqual(graph.b.needs, ["a"]);
+  });
+});
+
+describe("the five minute goal", () => {
+  test("a genuine matching run at 299 seconds passes", () => {
+    const report = judge(evidence("200", { total: 299 }));
+    const run = only(report);
+    assert.deepEqual(run.reasons, []);
+    assert.equal(run.timing.wall, 299);
+    assert.equal(run.work, "full");
+    assert.equal(run.verdict, "met");
+    assert.equal(report.goal.met, true);
+  });
+
+  test("220 seconds of work after 80 seconds of waiting misses", () => {
+    const report = judge(evidence("200", { wait: 80, total: 300 }));
+    const run = only(report);
+    assert.equal(run.timing.initialWait, 80);
+    assert.equal(run.timing.wall - run.timing.initialWait, 220);
+    assert.equal(run.timing.wall, 300);
+    assert.equal(run.verdict, "missed");
+    assert.equal(report.goal.met, false);
+  });
+
+  test("one miss among passing runs keeps the goal from being met", () => {
+    const report = judge([evidence("200"), evidence("201", { total: 400 })]);
+    assert.deepEqual(report.candidate.runs.map((run) => run.verdict), ["met", "missed"]);
+    assert.equal(report.goal.met, false);
+  });
+
+  test("waits, durations, runner-seconds and the test-build path are separate", () => {
+    const timing = only(judge(evidence("200"))).timing;
+    const tests = timing.jobs.find((entry) => entry.name === "test (2)");
+    assert.equal(tests.wait, 2);
+    assert.equal(tests.duration, 90);
+    assert.equal(timing.jobs.find((entry) => entry.name === "lint").wait, 2);
+    assert.equal(timing.runnerSeconds, 4 + 34 + 50 + 90 * 4 + 34 * 3 + 283);
+    assert.deepEqual(timing.path, {
+      segments: [
+        { name: "changes", wait: 10, duration: 4 },
+        { name: "test-build", wait: 6, duration: 50 },
+        { name: "test (4)", wait: 4, duration: 90 },
+      ],
+      end: 164,
+      lastRequired: "macos-check",
+      after: 135,
+    });
+  });
+
+  test("the median, the nearest-rank p90 and the strict fraction", () => {
+    assert.deepEqual(stats([300, 100, 299, 200]), { n: 4, median: 249.5, p90: 300, under: 0.75 });
+    assert.deepEqual(stats([10, 9, 8, 7, 6, 5, 4, 3, 2, 1]), { n: 10, median: 5.5, p90: 9, under: 1 });
+    assert.deepEqual(stats([]), { n: 0, median: null, p90: null, under: null });
+  });
+
+  test("pull request, queue and main runs are never pooled", () => {
+    const report = judge([
+      evidence("200"),
+      evidence("201", { event: "push", branch: "main", total: 290 }),
+      evidence("202", { event: "push", branch: "foundry-queue/main", total: 280 }),
+      evidence("203", { event: "schedule", branch: "main", total: 270 }),
+    ]);
+    assert.deepEqual(
+      report.candidate.groups.map((entry) => [entry.lane, entry.work, entry.n, entry.median]),
+      [
+        ["pull request", "full", 1, 299],
+        ["queue", "full", 1, 280],
+        ["main", "full", 1, 290],
+        ["other", "full", 1, 270],
+      ],
+    );
+  });
+
+  test("a job that finished before it started is missing data", () => {
+    const item = evidence("200");
+    job(item, "lint").completed_at = at(1);
+    assert.equal(only(judge(item)).status, "missing data");
+  });
+});
+
+describe("what is not first-attempt green", () => {
+  const excluded = (item, status, reason) => {
+    const report = judge(item);
+    const run = only(report);
+    assert.equal(run.status, status);
+    assert.match(run.reasons.join("\n"), reason);
+    assert.equal(run.timing, null);
+    assert.equal(run.verdict, "excluded");
+    assert.deepEqual(report.candidate.groups, []);
+    assert.equal(report.goal.met, false);
+  };
+
+  test("a missing check", () => {
+    const item = evidence("200");
+    removeJob(item, "web");
+    excluded(item, "missing data", /web: missing/);
+  });
+
+  test("a missing partition", () => {
+    const item = evidence("200");
+    removeJob(item, "test (3)");
+    excluded(item, "missing data", /test \(3\): missing/);
+  });
+
+  test("a duplicate check", () => {
+    const item = evidence("200");
+    jobsOf(item).push({ ...job(item, "web"), id: 99 });
+    item.attempts[1].jobs.total_count += 1;
+    excluded(item, "missing data", /web: 2 jobs/);
+  });
+
+  test("a job listing that was cut short", () => {
+    const item = evidence("200");
+    item.attempts[1].jobs.total_count = 40;
+    excluded(item, "missing data", /11 of 40 jobs/);
+  });
+
+  for (const [field, value] of [["run_id", 7], ["run_attempt", 2], ["head_sha", "b"]]) {
+    test(`a check with another run's ${field}`, () => {
+      const item = evidence("200");
+      job(item, "web")[field] = value;
+      excluded(item, "missing data", new RegExp(`web: ${field}`));
+    });
+  }
+
+  test("a failed check", () => {
+    const item = evidence("200");
+    job(item, "web").conclusion = "failure";
+    item.run.conclusion = "failure";
+    excluded(item, "failed", /web: failure/);
+  });
+
+  test("a skipped check", () => {
+    const item = evidence("200");
+    job(item, "web").conclusion = "skipped";
+    excluded(item, "failed", /web: skipped/);
+  });
+
+  test("a failed step inside a green job", () => {
+    const item = evidence("200");
+    step(item, "lint", "cargo fmt --all --check").conclusion = "failure";
+    excluded(item, "failed", /lint: step cargo fmt --all --check is failure/);
+  });
+
+  test("a failure only the log of a green job shows", () => {
+    for (const line of [
+      "##[error]Process completed with exit code 101.",
+      "##[end-action id=__run;outcome=failure;conclusion=success;duration_ms=5]",
+    ]) {
+      const item = evidence("200");
+      editLog(item, "lint", "##[endgroup]", `##[endgroup]\n2027-01-02T00:57:51.0339780Z ${line}`);
+      excluded(item, "failed", /lint: its log shows a failed step/);
+    }
+  });
+
+  test("a short cancelled run", () => {
+    const item = evidence("200", { total: 60 });
+    item.run.conclusion = "cancelled";
+    job(item, "macos-check").conclusion = "cancelled";
+    removeJob(item, "test (4)");
+    excluded(item, "cancelled", /macos-check: cancelled/);
+  });
+
+  test("a pending run", () => {
+    const item = evidence("200");
+    item.run.status = "in_progress";
+    item.run.conclusion = null;
+    Object.assign(job(item, "macos-check"), { status: "in_progress", conclusion: null, completed_at: null });
+    excluded(item, "pending", /macos-check: in_progress/);
+  });
+
+  test("a rerun that goes green after failure", () => {
+    const item = evidence("200");
+    item.attempts[2] = structuredClone(item.attempts[1]);
+    item.attempts[2].run.run_attempt = 2;
+    for (const entry of jobsOf(item, 2)) entry.run_attempt = 2;
+    item.run.run_attempt = 2;
+    job(item, "test (1)").conclusion = "failure";
+    item.attempts[1].run.conclusion = "failure";
+    excluded(item, "rerun", /2 attempts/);
+    assert.deepEqual(
+      only(judge(item)).attempts.map((entry) => [entry.attempt, entry.inspected, entry.outcome]),
+      [
+        [1, true, "failed"],
+        [2, true, "green"],
+      ],
+    );
+  });
+
+  test("a rerun whose first attempt was not saved says so", () => {
+    const item = evidence("200");
+    item.run.run_attempt = 3;
+    delete item.attempts[1];
+    excluded(item, "rerun", /attempts 1, 2, 3 unavailable/);
+    assert.match(render(judge(item)), /attempt 1: unavailable/);
+  });
+
+  test("an excluded run is listed and not counted", () => {
+    const item = evidence("201", { total: 30 });
+    item.run.conclusion = "cancelled";
+    const report = judge([evidence("200"), item]);
+    assert.equal(report.candidate.groups[0].n, 1);
+    assert.deepEqual(report.candidate.excluded, { cancelled: ["201"] });
+    assert.match(render(report), /1 excluded/);
+  });
+});
+
+describe("work that did not happen", () => {
+  const noOp = (item, name) => {
+    for (const entry of job(item, name).steps) {
+      if (entry.name === NO_OP) entry.conclusion = "success";
+      else if (!/^(Set up|Complete)/.test(entry.name)) entry.conclusion = "skipped";
+    }
+  };
+
+  test("a green no-op in place of real work", () => {
+    const item = evidence("200");
+    noOp(item, "web");
+    unverified(item, /web: no-op, but the changes job set web=true/);
+    assert.equal(judge(item).candidate.groups[0].work, "unconfirmed");
+  });
+
+  test("a legitimate path-selected no-op is its own class and not a full run", () => {
+    const flags = { rust: false, web: true, e2e: true, release_cfg: false, macos: false };
+    const report = judge(evidence("200", { flags, total: 60 }));
+    assert.equal(only(report).work, "path-selected");
+    assert.equal(only(report).verdict, "not a full run");
+    assert.equal(report.candidate.groups[0].work, "path-selected");
+    assert.equal(report.goal.met, false);
+    assert.match(report.goal.why, /no full/);
+  });
+
+  test("a run where no suite was selected is a no-op run", () => {
+    const flags = { rust: false, web: false, e2e: false, release_cfg: false, macos: false };
+    const report = judge(evidence("200", { flags, total: 30 }));
+    assert.equal(only(report).work, "no-op");
+    assert.equal(only(report).verdict, "not a full run");
+  });
+
+  test("main never selects by path", () => {
+    const flags = { ...ALL, macos: false };
+    unverified(evidence("200", { flags, event: "push", branch: "main" }), /main runs every suite/);
+  });
+
+  test("flags that contradict each other are unconfirmed", () => {
+    unverified(evidence("200", { flags: { ...ALL, e2e: false } }), /rust=true needs e2e=true/);
+  });
+
+  test("a selection with no changes log is unconfirmed", () => {
+    const item = evidence("200", { flags: { ...ALL, macos: false } });
+    delete item.logs[job(item, "changes").id];
+    unverified(item, /changes: no flags/);
+  });
+
+  test("an empty job", () => {
+    const item = evidence("200");
+    job(item, "web").steps = [];
+    unverified(item, /web: no step records/);
+  });
+
+  test("a job whose work steps were all skipped", () => {
+    const item = evidence("200");
+    for (const title of STEPS.web) step(item, "web", title).conclusion = "skipped";
+    unverified(item, /web: no work step ran/);
+  });
+
+  test("a base work step the candidate did not run", () => {
+    const item = evidence("200");
+    job(item, "lint").steps = job(item, "lint").steps.filter((entry) => entry.name !== STEPS.lint[0]);
+    unverified(item, /lint: step cargo fmt --all --check did not run/);
+  });
+
+  test("a changed command with only an exit status behind it", () => {
+    const item = evidence("200");
+    const id = job(item, "lint").id;
+    item.logs[id] = item.logs[id].replaceAll("cargo fmt --all --check", "cargo fmt --all --check || true");
+    unverified(item, /lint: command cargo fmt --all --check is not in the log/);
+  });
+
+  test("a changed npm script behind the same command", () => {
+    const item = evidence("200");
+    editLog(item, "web", "tsc --noEmit && eslint . && vitest run", "vitest run");
+    unverified(item, /web: command tsc --noEmit && eslint \. && vitest run is not in the log/);
+  });
+});
+
+describe("the tests that ran", () => {
+  const changed = (edit) => {
+    const suites = structuredClone(SUITES);
+    edit(suites);
+    return evidence("200", { suites });
+  };
+
+  test("every suite is named by platform and profile", () => {
+    const run = only(judge(evidence("200")));
+    assert.deepEqual(run.suites.map((suite) => [suite.key, suite.state]), [
+      ["nextest linux dev/default", "verified"],
+      ["nextest linux release-cfg/default", "verified"],
+      ["playwright main", "verified"],
+      ["playwright fresh", "verified"],
+      ["doctest", "counts only"],
+      ["vitest", "counts only"],
+      ["nextest macos dev/default", "verified"],
+    ]);
+    assert.equal(suiteOf(run, "nextest linux dev/default").executed, 6);
+    assert.equal(suiteOf(run, "nextest linux dev/default").ignored, 3);
+  });
+
+  const swaps = {
+    "nextest linux dev/default": (suites) => (suites.linux[1] = ["foundryd factory::other"]),
+    "nextest linux release-cfg/default": (suites) => (suites.release[0] = "foundryd daemon::other"),
+    "nextest macos dev/default": (suites) => (suites.macos[0] = "foundryd sessions::other"),
+    "playwright main": (suites) => (suites.main[0] = "[desktop] › e2e/home.spec.ts:10:1 › other"),
+    "playwright fresh": (suites) => (suites.fresh[0] = "[first-run] › e2e/first-run.spec.ts:5:1 › other"),
+  };
+  for (const [key, edit] of Object.entries(swaps)) {
+    test(`a swapped test with identical counts in ${key}`, () => {
+      const item = changed(edit);
+      unverified(item, new RegExp(`${key}: 1 base test did not run`));
+      assert.equal(suiteOf(only(judge(item)), key).state, "unverified");
+    });
+  }
+
+  test("the same test name in another binary is another test", () => {
+    unverified(changed((suites) => (suites.linux[1] = ["foundryd::fleet factory::three"])), /did not run/);
+  });
+
+  test("a new test is accepted", () => {
+    const item = changed((suites) => {
+      suites.linux[2].push("foundryd factory::new");
+      suites.main.push("[desktop] › e2e/new.spec.ts:1:1 › new");
+      suites.vitest += 1;
+    });
+    const run = only(judge(item));
+    assert.equal(run.verdict, "met");
+    assert.equal(suiteOf(run, "nextest linux dev/default").added, 1);
+  });
+
+  test("a test that moved partition or line is the same test", () => {
+    const item = changed((suites) => {
+      suites.linux[2].push(suites.linux[0].pop());
+      suites.main[0] = suites.main[0].replace(":10:1", ":14:1");
+    });
+    assert.equal(only(judge(item)).verdict, "met");
+  });
+
+  test("a test that ran in two partitions is a duplicate", () => {
+    const item = changed((suites) => {
+      suites.linux[1].push(suites.linux[0][0]);
+      suites.ignored -= 1;
+    });
+    unverified(item, /foundryd factory::one ran twice/);
+  });
+
+  test("a partition that ran another partition's share", () => {
+    const item = evidence("200");
+    editLog(item, "test (3)", "##[group]Run", "##[group]Ran");
+    const id = job(item, "test (3)").id;
+    item.logs[id] = item.logs[id].replaceAll("hash:3/4", "hash:2/4").replace("##[group]Ran", "##[group]Run");
+    unverified(item, /test \(3\) ran partition 2 of 4/);
+  });
+
+  test("a partition count that is not the number of required partitions", () => {
+    const item = evidence("200");
+    for (const name of REQUIRED.filter((entry) => entry.startsWith("test ("))) {
+      const id = job(item, name).id;
+      item.logs[id] = item.logs[id].replaceAll("/4\n", "/5\n").replaceAll("/4\u001b", "/5\u001b");
+    }
+    unverified(item, /test \(1\) ran partition 1 of 5/);
+  });
+
+  test("partitions that disagree on how many tests there are", () => {
+    const item = evidence("200");
+    const id = job(item, "test (2)").id;
+    item.logs[id] = item.logs[id].replaceAll("8 tests skipped", "7 tests skipped").replaceAll("8 skipped", "7 skipped");
+    unverified(item, /partitions disagree/);
+  });
+
+  test("a partition log that was not saved", () => {
+    const item = evidence("200");
+    delete item.logs[job(item, "test (2)").id];
+    unverified(item, /test \(2\): no log/);
+  });
+
+  test("a log that lost a line", () => {
+    const item = evidence("200");
+    editLog(item, "test (1)", "PASS", "PA");
+    unverified(item, /test \(1\): 1 of 2 tests are in the log/);
+  });
+
+  test("a log cut before its summary", () => {
+    const item = evidence("200");
+    const id = job(item, "test (1)").id;
+    item.logs[id] = item.logs[id].slice(0, item.logs[id].indexOf("     Summary"));
+    unverified(item, /test \(1\): no nextest summary/);
+  });
+
+  test("a failed test inside a green job", () => {
+    const item = evidence("200");
+    editLog(item, "test (1)", "PASS", "FAIL");
+    unverified(item, /test \(1\): foundryd factory::one is FAIL/);
+  });
+
+  test("a changed selection with the same tests", () => {
+    for (const [from, to] of [
+      ["RUSTFLAGS: --cfg macos_check\n2027-01-02T00:57:51.0339780Z   MACOS", "RUSTFLAGS: -C debuginfo=0\n2027-01-02T00:57:51.0339780Z   MACOS"],
+      ["MACOS_MODULES: sessions|daemon", "MACOS_MODULES: sessions"],
+    ]) {
+      const item = evidence("200");
+      editLog(item, "macos-check", from, to);
+      unverified(item, /nextest macos dev\/default: the selection changed/);
+    }
+  });
+
+  test("an option that only changes speed is the same selection", () => {
+    const item = evidence("200");
+    const id = job(item, "macos-check").id;
+    item.logs[id] = item.logs[id].replaceAll("cargo nextest run -p", "cargo nextest run --test-threads 8 -p");
+    assert.equal(only(judge(item)).verdict, "met");
+  });
+
+  test("fewer ignored contracts is flagged and more is not", () => {
+    unverified(changed((suites) => (suites.ignored = 2)), /ignored tests went from 3 to 2/);
+    assert.equal(only(judge(changed((suites) => (suites.ignored = 4)))).verdict, "met");
+  });
+
+  test("a build that hid its cargo profile", () => {
+    const item = evidence("200");
+    delete item.logs[job(item, "test-build").id];
+    unverified(item, /test-build: no log/);
+  });
+
+  test("the archive built with another cargo profile is another suite", () => {
+    const item = evidence("200");
+    const id = job(item, "test-build").id;
+    item.logs[id] = item.logs[id].replaceAll("--workspace --locked", "--workspace --cargo-profile ci --locked");
+    unverified(item, /nextest linux dev\/default: no evidence/);
+  });
+
+  test("an e2e job without the fresh config", () => {
+    const item = evidence("200");
+    const id = job(item, "e2e").id;
+    const at = item.logs[id].lastIndexOf("2027-01-02T00:57:51.0339780Z Running 1 tests");
+    item.logs[id] = item.logs[id].slice(0, at);
+    unverified(item, /playwright fresh: no evidence/);
+  });
+
+  test("a browser test that failed, flaked or did not run", () => {
+    for (const line of ["1 flaky", "1 failed", "1 did not run", "1 interrupted"]) {
+      const item = evidence("200");
+      editLog(item, "e2e", "  2 passed", `  ${line}\n2027-01-02T00:57:51.0339780Z   1 passed`);
+      unverified(item, new RegExp(`playwright main: ${line}`));
+    }
+  });
+
+  test("a browser test that is now skipped did not run", () => {
+    const item = evidence("200");
+    editLog(item, "e2e", "  ✓    1 [desktop]", "  -    1 [desktop]");
+    editLog(item, "e2e", "  2 passed", "  1 skipped\n2027-01-02T00:57:51.0339780Z   1 passed");
+    unverified(item, /playwright main: 1 base test did not run/);
+  });
+
+  test("a browser test that is now expected to fail", () => {
+    const item = evidence("200");
+    editLog(item, "e2e", "  ✓    1 [desktop]", "  ✘    1 [desktop]");
+    unverified(item, /playwright main: .*opens now fails as expected/);
+  });
+
+  test("vitest and doctests never claim parity", () => {
+    const report = judge(evidence("200"));
+    assert.match(render(report), /vitest: counts only, no parity claim/);
+    assert.match(render(report), /lint: step outcome only/);
+    unverified(changed((suites) => (suites.vitest = 39)), /vitest: 39 tests ran, 40 in the base/);
+    unverified(changed((suites) => (suites.doctest = 1)), /doctest: 1 test ran, 2 in the base/);
+  });
+
+  test("a wrapper that hid the vitest summary", () => {
+    const item = evidence("200");
+    editLog(item, "web", "      Tests  40 passed (40)", "");
+    unverified(item, /vitest: no evidence/);
+  });
+
+  test("no base evidence means no comparison", () => {
+    unverified(evidence("200"), /nextest linux dev\/default: no base run to compare/, [
+      evidence("100", { flags: { rust: false, web: true, e2e: true, release_cfg: false, macos: false } }),
+    ]);
+  });
+});
+
+describe("results supplied beside the logs", () => {
+  const supply = (item, suites, over = {}) => {
+    item.results = { run_id: item.run.id, run_attempt: 1, head_sha: item.run.head_sha, suites, ...over };
+    return item;
+  };
+  const vitest = (...executed) => ({ vitest: { complete: true, selection: "all", executed, ignored: [] } });
+
+  test("supplied identities are compared", () => {
+    const base = [supply(evidence("100"), vitest("a", "b"))];
+    assert.equal(suiteOf(only(judge(supply(evidence("200"), vitest("b", "a", "c")), base)), "vitest").state, "verified");
+    unverified(supply(evidence("200"), vitest("a", "c")), /vitest: 1 base test did not run/, base);
+  });
+
+  test("a supplied ignored contract stays distinct from one that ran", () => {
+    const of = (executed, ignored) => ({ vitest: { complete: true, selection: "all", executed, ignored } });
+    const base = [supply(evidence("100"), of(["a"], ["contract"]))];
+    unverified(supply(evidence("200"), of(["a", "contract"], [])), /vitest: ignored test contract ran/, base);
+  });
+
+  test("results of another run, attempt or revision are refused", () => {
+    for (const over of [{ run_id: 1 }, { run_attempt: 2 }, { head_sha: "b" }]) {
+      unverified(supply(evidence("200"), vitest("a"), over), /results.json: /);
+    }
+  });
+
+  test("incomplete, repeated or contradicting results are unverified", () => {
+    const incomplete = vitest("a");
+    incomplete.vitest.complete = false;
+    unverified(supply(evidence("200"), incomplete), /vitest: the supplied results are not complete/);
+    unverified(supply(evidence("200"), vitest("a", "a")), /vitest: a ran twice/);
+    const fresh = { "playwright fresh": { complete: true, selection: "", executed: ["nope"], ignored: [] } };
+    unverified(supply(evidence("200"), fresh), /playwright fresh: the supplied results and the log differ/);
+  });
+});
+
+describe("the command", () => {
+  const save = (side, item) => {
+    const dir = path.join(side, item.dir);
+    mkdirSync(path.join(dir, "logs"), { recursive: true });
+    const json = (name, value) => writeFileSync(path.join(dir, name), JSON.stringify(value));
+    json("run.json", item.run);
+    writeFileSync(path.join(dir, "check.yml"), item.workflow);
+    for (const [n, attempt] of Object.entries(item.attempts)) {
+      json(`attempt-${n}.json`, attempt.run);
+      json(`attempt-${n}-jobs.json`, attempt.jobs);
+    }
+    for (const [id, text] of Object.entries(item.logs)) writeFileSync(path.join(dir, "logs", `${id}.log`), text);
+  };
+  const withSides = (base, candidate, body) => {
+    const root = mkdtempSync(path.join(tmpdir(), "ci-timing-"));
+    try {
+      const sides = { base: path.join(root, "base"), candidate: path.join(root, "candidate") };
+      for (const item of base) save(sides.base, item);
+      for (const item of candidate) save(sides.candidate, item);
+      const run = (...extra) =>
+        spawnSync(process.execPath, [SCRIPT, "--base", sides.base, "--candidate", sides.candidate, ...extra], {
+          encoding: "utf8",
+        });
+      body(run, sides);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+
+  test("exits 0 when the goal is met and 1 when it is missed", () => {
+    withSides([evidence("100")], [evidence("200")], (run) => {
+      const result = run();
+      assert.equal(result.stderr, "");
+      assert.equal(result.status, 0);
+      assert.match(result.stdout, /goal: met/);
+      assert.equal(JSON.parse(run("--json").stdout).goal.met, true);
+    });
+    withSides([evidence("100")], [evidence("200", { total: 300 })], (run) => assert.equal(run().status, 1));
+  });
+
+  test("exits 2 on evidence it cannot use", () => {
+    const other = evidence("200");
+    other.run.path = ".github/workflows/release.yml";
+    withSides([evidence("100")], [other], (run) => {
+      assert.equal(run().status, 2);
+      assert.match(run().stderr, /only reads check\.yml/);
+    });
+    withSides([evidence("100")], [evidence("100")], (run) => assert.match(run().stderr, /both sides/));
+    const renamed = { ...evidence("200"), dir: "201" };
+    withSides([evidence("100")], [renamed], (run) => assert.match(run().stderr, /201.*holds run 200/));
+    withSides([evidence("100")], [evidence("200")], (run, sides) => {
+      writeFileSync(path.join(sides.candidate, "200", "run.json"), "{ghp_secret");
+      assert.equal(run().status, 2);
+      assert.match(run().stderr, /run\.json/);
+      assert.doesNotMatch(run().stderr, /ghp_secret/);
+      assert.equal(run("--nope").status, 2);
+    });
+  });
+
+  test("an absent workflow falls back to the checkout's and says so", () => {
+    withSides([evidence("100")], [evidence("200")], (run, sides) => {
+      rmSync(path.join(sides.candidate, "200", "check.yml"));
+      const result = run();
+      assert.equal(result.status, 0);
+      assert.match(result.stdout, /check\.yml was not saved/);
+    });
+  });
+
+  test("names from the evidence cannot move the terminal's cursor", () => {
+    const suites = structuredClone(SUITES);
+    suites.main[0] = "[desktop] › e2e/home.spec.ts:10:1 › \u0007\u009b2Jopens";
+    const report = compare({
+      base: [evidence("100", { suites })],
+      candidate: [evidence("200")],
+      required: REQUIRED,
+      workflow: WORKFLOW,
+    });
+    assert.doesNotMatch(render(report), /[\u0007\u001b\u009b]/);
+  });
+
+  test("the saved files load back as the same evidence", () => {
+    withSides([evidence("100")], [evidence("200")], (_, sides) => {
+      assert.deepEqual(loadSide(sides.candidate), [evidence("200")]);
+    });
+  });
+});
