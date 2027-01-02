@@ -1,4 +1,4 @@
-import { type MutationFilters, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type MutationFilters, useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearch } from "@tanstack/react-router";
 import { type ComponentType, type MouseEvent, useRef, useState } from "react";
 import { ApiError, type Project, runFindings, settleFindings } from "../api";
@@ -243,6 +243,7 @@ function Glance({ card, projects, changes }: { card: Placed; projects: Project[]
 
 interface Editing {
   text: string;
+  opened: boolean;
   change: (text: string) => void;
   cancel: () => void;
   sent: () => void;
@@ -272,7 +273,7 @@ function NeedPart({ card, edit }: { card: Placed; edit: Editing | null }) {
       <DirectorPeek card={card} edit={edit} />
       <DecisionPart card={card} />
       {card.run?.held === "stuck" && <CouncilFindings run={card.run.item.run} retry={card.items.some(retryable)} />}
-      <NeedActions card={card} now={now} drafts={false} />
+      <NeedActions card={card} now={now} drafts={false} inPeek />
     </div>
   );
 }
@@ -283,8 +284,11 @@ function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
   const { picked = [], reason = "" } = usePeekDraft(run);
   const [listed, setListed] = useState(false);
   const queryKey = ["run-findings", run];
+  const mutationKey = ["run-settle", run];
+  const sending = useIsMutating({ mutationKey, exact: true }) > 0;
   const read = useQuery({ queryKey, queryFn: () => runFindings(run), retry: false });
   const settling = useMutation({
+    mutationKey,
     mutationFn: (asked: { ids: string[]; reason: string }) => settleFindings(run, asked.ids, asked.reason),
     onSuccess: (answer) => {
       client.setQueryData(queryKey, answer);
@@ -329,7 +333,7 @@ function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
                     <input
                       type="checkbox"
                       checked={picked.includes(f.id)}
-                      disabled={settling.isPending}
+                      disabled={sending}
                       onChange={(event) => keepPeekDraft(run, { picked: event.target.checked ? [...picked, f.id] : picked.filter((id) => id !== f.id) })}
                       className="mt-0.5 size-3.5 shrink-0 cursor-pointer accent-(--flow-accent)"
                     />
@@ -353,7 +357,7 @@ function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
                 aria-label="Reason"
                 rows={2}
                 value={reason}
-                disabled={settling.isPending}
+                disabled={sending}
                 placeholder="Why these findings need no fix."
                 onChange={(event) => keepPeekDraft(run, { reason: event.target.value })}
                 className="w-full resize-y rounded-md border border-(--flow-border) bg-(--flow-bg) px-2.5 py-2 text-xs leading-[17px] text-(--flow-text) outline-none placeholder:text-(--flow-dim) focus:border-(--flow-muted)"
@@ -366,8 +370,8 @@ function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
               <div className="flex flex-wrap gap-1.5 max-md:gap-2">
                 <button
                   type="button"
-                  disabled={settling.isPending || ids.length === 0 || typed === ""}
-                  aria-busy={settling.isPending || undefined}
+                  disabled={sending || ids.length === 0 || typed === ""}
+                  aria-busy={sending || undefined}
                   onClick={() => settling.mutate({ ids, reason: typed })}
                   className={`${look(true)} disabled:opacity-60`}
                   data-primary
@@ -407,7 +411,7 @@ function EditField({ card, edit, draft }: { card: Placed; edit: Editing; draft: 
     <div data-edit className="flex flex-col gap-2">
       <textarea
         aria-label="Edited answer"
-        autoFocus
+        autoFocus={edit.opened}
         rows={6}
         value={edit.text}
         onChange={(event) => edit.change(event.target.value)}
@@ -439,7 +443,12 @@ const learningKey = (card: Placed) => (card.issue === undefined ? card.key : `${
 function LearningBlock({ project, draft, onSkip }: { project: string; draft: string; onSkip: () => void }) {
   const client = useQueryClient();
   const text = usePeekDraft(draft).learning ?? "";
+  const mutationKey = ["director-learning", draft];
+  const last = useMutationState({ filters: { mutationKey, exact: true }, select: (m) => ({ status: m.state.status, data: m.state.data as number | undefined, error: m.state.error }) }).at(-1);
+  const sending = last?.status === "pending";
+  const [joined] = useState(sending);
   const adding = useMutation({
+    mutationKey,
     mutationFn: (typed: string) => {
       const before = peekDraft(draft).attempt;
       const attempt = before?.text === typed ? before : { text: typed, id: newId() };
@@ -452,15 +461,15 @@ function LearningBlock({ project, draft, onSkip }: { project: string; draft: str
       await client.invalidateQueries({ queryKey: directorCountsKey });
     },
   });
-  const added = adding.isSuccess;
+  const { status, data, error } = joined && last && adding.isIdle ? last : adding;
   return (
     <section aria-labelledby="flow-learning-head" data-learning className="flex flex-col gap-1.5 rounded-md border border-(--flow-border) bg-(--flow-raised) px-3 py-2.5">
       <h3 id="flow-learning-head" className="text-xs font-semibold text-(--flow-text)">
         Add a learning from this correction?
       </h3>
-      {added ? (
+      {status === "success" ? (
         <p role="status" className="text-xs text-(--flow-muted)">
-          {adding.data === undefined ? "Learning added" : `Learning ${adding.data} added`}
+          {data === undefined ? "Learning added" : `Learning ${data} added`}
         </p>
       ) : (
         <>
@@ -468,22 +477,22 @@ function LearningBlock({ project, draft, onSkip }: { project: string; draft: str
             aria-label="Learning"
             rows={2}
             value={text}
-            disabled={adding.isPending}
+            disabled={sending}
             placeholder="Type what the Director should know next time, or skip."
             onChange={(event) => keepPeekDraft(draft, { learning: event.target.value })}
             className="w-full resize-y rounded-md border border-(--flow-border) bg-(--flow-bg) px-2.5 py-2 text-xs leading-[17px] text-(--flow-text) outline-none placeholder:text-(--flow-dim) focus:border-(--flow-muted)"
           />
           <p className="font-flow-mono text-[10px] leading-[normal] text-(--flow-dim)">only you write learnings</p>
-          {adding.error && (
+          {error && (
             <p role="alert" className={`text-xs ${TONE.err}`}>
-              {adding.error.message}
+              {error.message}
             </p>
           )}
           <div className="flex flex-wrap gap-1.5 max-md:gap-2">
             <button
               type="button"
-              disabled={adding.isPending}
-              aria-busy={adding.isPending || undefined}
+              disabled={sending}
+              aria-busy={sending || undefined}
               onClick={() => {
                 const typed = text.trim();
                 if (typed !== "") adding.mutate(typed);
@@ -493,7 +502,7 @@ function LearningBlock({ project, draft, onSkip }: { project: string; draft: str
             >
               Add learning
             </button>
-            <button type="button" disabled={adding.isPending} onClick={onSkip} className={`${look(false)} disabled:opacity-60`}>
+            <button type="button" disabled={sending} onClick={onSkip} className={`${look(false)} disabled:opacity-60`}>
               Skip
             </button>
           </div>
@@ -612,6 +621,7 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
   const edit: Editing | null = editing
     ? {
         text,
+        opened: edited !== null,
         change: (answer) => keepPeekDraft(card.key, { answer }),
         cancel: endEdit,
         sent: () => {

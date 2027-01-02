@@ -7,6 +7,8 @@ export interface PeekDraft {
   reason?: string;
   learning?: string;
   attempt?: { text: string; id: string };
+  resuming?: boolean;
+  resumeMessage?: string;
 }
 
 const NONE: PeekDraft = {};

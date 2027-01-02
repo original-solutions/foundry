@@ -317,7 +317,7 @@ function SessionResumeButton({ act, name, now, primary, before, refocusRef }: { 
   );
 }
 
-export function NeedActions({ card, now, drafts = true, second = false, quiet = false }: { card: Placed; now: number; drafts?: boolean; second?: boolean; quiet?: boolean }) {
+export function NeedActions({ card, now, drafts = true, second = false, quiet = false, inPeek = false }: { card: Placed; now: number; drafts?: boolean; second?: boolean; quiet?: boolean; inPeek?: boolean }) {
   const at = useTerminalActions();
   const { openChanges } = useShell();
   const client = useQueryClient();
@@ -356,7 +356,7 @@ export function NeedActions({ card, now, drafts = true, second = false, quiet = 
     pressed.current = null;
     if (button.isConnected && lostFocus()) button.focus();
   }, [busy, last]);
-  const resume = useRunResume(card.run?.held ? card.run.item : undefined, card.resumable === true);
+  const resume = useRunResume(card.run?.held ? card.run.item : undefined, card.resumable === true, inPeek);
   const reasons = card.reasons ?? [];
   if (acts.length === 0 && reasons.length === 0 && !resume.offered && !sent && draft.said === null && (drafts || failed === null)) return null;
   const resumeAt = acts.findIndex(({ act }) => act.does === "retry" || act.does === "send") + 1;
