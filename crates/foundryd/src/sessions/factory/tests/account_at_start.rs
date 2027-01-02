@@ -542,13 +542,16 @@ mod picked_for_a_council_seat {
     }
 
     #[tokio::test]
-    async fn a_seat_starts_on_the_first_usable_account_in_the_order() {
+    async fn a_seat_starts_on_the_first_account_in_the_order_that_is_not_disabled() {
         let mut f = Fx::new(SCRIPT).await;
         held(&mut f).await;
         let usable = account(&f, "a@example.com", AccountStatus::Ready);
         let next = account(&f, "b@example.com", AccountStatus::Ready);
-        let first = account(&f, "c@example.com", AccountStatus::SignedOut);
+        let first = account(&f, "c@example.com", AccountStatus::Ready);
         ordered(&f, &[&first, &next, &usable]);
+        changed(&f, |accounts| {
+            accounts.disabled.insert(first.identity.clone());
+        });
 
         let id = seat(&f).await.unwrap();
 
@@ -557,6 +560,25 @@ mod picked_for_a_council_seat {
             seen.contains(&format!("CLAUDE_CONFIG_DIR={}", next.directory)),
             "{seen}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_seat_whose_first_account_is_signed_out_is_refused_and_not_moved_to_the_next() {
+        let mut f = Fx::new(SCRIPT).await;
+        let asked = held(&mut f).await;
+        let next = account(&f, "b@example.com", AccountStatus::Ready);
+        let first = account(&f, "c@example.com", AccountStatus::SignedOut);
+        std::fs::remove_file(Path::new(&first.directory).join("status.json")).unwrap();
+        ordered(&f, &[&first, &next]);
+
+        let error = seat(&f).await.unwrap_err();
+
+        let SessionError::Account { reason, .. } = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(reason, "account_signed_out");
+        let checked = std::fs::read_to_string(&asked).unwrap_or_default();
+        assert!(!checked.contains(&next.directory), "{checked}");
     }
 
     #[tokio::test]
