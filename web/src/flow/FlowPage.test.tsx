@@ -1803,8 +1803,10 @@ describe("a click on empty board space while Click away to close is on", () => {
     return shown;
   }
 
+  const asking: AttentionItem = { id: "ask:o__r__5__1", kind: "run_needs_info", project: "p1", machine: ME, machine_name: "studio", what: "Run needs info: o/r#5", todo: "answer it", terminal: null, issue_url: "https://github.com/o/r/issues/5", pr_url: null, retryable: false };
+
   async function showHeld(draft = true) {
-    await showFlow(fleet({ factory: { p1: status("p1", { held_up: [draft ? held : { ...held, kind: "stuck", draft: undefined }] }) } }), undefined, {}, findings);
+    await showFlow(fleet({ factory: { p1: status("p1", { held_up: [draft ? held : { ...held, kind: "stuck", draft: undefined }] }) } }), undefined, {}, { ...findings, "/api/attention": () => json(200, { items: draft ? [asking] : [] }) });
     fireEvent.click(await screen.findByRole("article", { name: "five" }));
     return screen.findByRole("complementary", { name: "Peek at five" });
   }
@@ -1974,8 +1976,7 @@ describe("a click on empty board space while Click away to close is on", () => {
 
   it("leaves the peek open while it holds an edit of the Director's draft, and not an edit that changed nothing", async () => {
     const panel = await showHeld();
-    const edit = () => fireEvent.click(within(panel).getByRole("button", { name: "Edit" }));
-    edit();
+    fireEvent.click(await within(panel).findByRole("button", { name: "Edit" }));
     const field = await within(panel).findByRole("textbox", { name: "Edited answer" });
     fireEvent.change(field, { target: { value: `${ANSWER} And the tab.` } });
     click(column());
