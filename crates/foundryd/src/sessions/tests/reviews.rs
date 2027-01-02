@@ -729,13 +729,95 @@ mod the_conversations_a_pass_read {
         let f = Fixture::new("[]").await;
         let pulls = Pulls::new(&f);
         let [made, _] = pulls.review(1, FINISHED);
-        let sharer = Session {
-            conversation: f.record(made.id).unwrap().body.conversation,
-            ..pulls.session(workspace(&f, pulls.project, f.me), None)
-        };
-        put(&f, f.me, false, sharer.clone());
+        let sharer = sharer(&pulls, &made);
         let mut held = f.sessions.conversations().await.unwrap();
         put(&f, f.me, true, sharer);
+
+        let deleted = f.sessions.delete_review_session(made.id, &mut held).await;
+
+        assert!(deleted.unwrap());
+        assert!(!made.transcript.exists());
+    }
+
+    fn sharer(pulls: &Pulls<'_>, made: &Made) -> Session {
+        let f = pulls.f;
+        let sharer = Session {
+            conversation: f.record(made.id).unwrap().body.conversation,
+            ..pulls.session(workspace(f, pulls.project, f.me), None)
+        };
+        put(f, f.me, false, sharer.clone());
+        sharer
+    }
+
+    fn from_a_newer_build(f: &Fixture, id: SessionId) {
+        let db = rusqlite::Connection::open(f.data.path().join("foundry.db")).unwrap();
+        let changed = db
+            .execute(
+                "UPDATE records SET record = json_set(record, '$.body.state', 'a-newer-builds') \
+                 WHERE kind = 'session' AND id = ?1",
+                [id.to_string()],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        assert!(f.record(id).is_none());
+    }
+
+    #[tokio::test]
+    async fn leave_a_transcript_that_a_record_they_cannot_read_names() {
+        let f = Fixture::new("[]").await;
+        let pulls = Pulls::new(&f);
+        let [before, since] = pulls.review(1, FINISHED);
+        let [alone, forgotten] = pulls.review(2, FINISHED);
+        from_a_newer_build(&f, sharer(&pulls, &before).id);
+        from_a_newer_build(&f, sharer(&pulls, &forgotten).id);
+        let mut held = f.sessions.conversations().await.unwrap();
+        from_a_newer_build(&f, sharer(&pulls, &since).id);
+
+        for made in [&before, &since, &alone] {
+            let deleted = f.sessions.delete_review_session(made.id, &mut held).await;
+            assert!(deleted.unwrap());
+        }
+        let forgot = f.sessions.forget_settled(forgotten.id).await;
+
+        assert_eq!(forgot.unwrap(), Forgot::Done);
+        assert!(before.transcript.exists());
+        assert!(since.transcript.exists());
+        assert!(forgotten.transcript.exists());
+        assert!(!alone.transcript.exists());
+    }
+
+    #[tokio::test]
+    async fn leave_it_in_a_whole_pass_too() {
+        let f = Fixture::new("[]").await;
+        let pulls = Pulls::new(&f);
+        let [shared, alone] = pulls.review(1, FINISHED);
+        pulls.review(2, FINISHED);
+        from_a_newer_build(&f, sharer(&pulls, &shared).id);
+
+        f.sessions.expire_reviews().await;
+
+        assert!(f.record(shared.id).is_none_or(|record| record.deleted));
+        assert!(shared.transcript.exists());
+        assert!(!kept(&f, &alone));
+    }
+
+    #[tokio::test]
+    async fn go_by_the_last_record_of_a_session_they_could_not_read_before() {
+        let f = Fixture::new("[]").await;
+        let pulls = Pulls::new(&f);
+        let [made, _] = pulls.review(1, FINISHED);
+        let sharer = sharer(&pulls, &made);
+        from_a_newer_build(&f, sharer.id);
+        let mut held = f.sessions.conversations().await.unwrap();
+        put(
+            &f,
+            f.me,
+            false,
+            Session {
+                conversation: None,
+                ..sharer
+            },
+        );
 
         let deleted = f.sessions.delete_review_session(made.id, &mut held).await;
 

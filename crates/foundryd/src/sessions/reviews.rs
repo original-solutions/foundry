@@ -10,7 +10,7 @@ use super::expiry::{ended_for, past_window};
 use super::transcripts::{self, Left, Removed};
 use super::unsettle::{Turn, terminal_there};
 use super::{Backoff, Inner, SessionError, Sessions, blocking, is_busy, lock, told};
-use crate::store::{Store, StoreError};
+use crate::store::{SessionRows, Store, StoreError, UnreadableSession};
 
 pub(super) const DELETED_A_PASS: usize = 50;
 pub(super) const FAILED_A_PASS: usize = 100;
@@ -42,26 +42,42 @@ impl Reviews {
 pub(super) struct Conversations {
     version: u64,
     of: HashMap<SessionId, String>,
+    unreadable: HashMap<String, String>,
 }
 
 impl Conversations {
     fn read(store: &Store, me: MachineId) -> Result<Self, StoreError> {
-        Ok(Self::of(store.sessions_of(me)?))
+        Ok(Self::of(store.session_rows_of(me)?))
     }
 
-    fn of(records: Vec<Record<Session>>) -> Self {
+    fn of(rows: SessionRows) -> Self {
         let mut held = Self {
             version: 0,
             of: HashMap::new(),
+            unreadable: HashMap::new(),
         };
-        for record in records {
-            held.take(record);
-        }
+        held.take_all(rows);
         held
+    }
+
+    fn take_all(&mut self, rows: SessionRows) {
+        for record in rows.records {
+            self.take(record);
+        }
+        for row in rows.unreadable {
+            self.take_unreadable(row);
+        }
+    }
+
+    fn take_unreadable(&mut self, row: UnreadableSession) {
+        self.version = self.version.max(row.version);
+        self.of.retain(|id, _| id.to_string() != row.id);
+        self.unreadable.insert(row.id, row.text);
     }
 
     fn take(&mut self, record: Record<Session>) {
         self.version = self.version.max(record.version);
+        self.unreadable.remove(&record.body.id.to_string());
         match record.body.conversation {
             Some(conversation) if !record.deleted => self.of.insert(record.body.id, conversation),
             _ => self.of.remove(&record.body.id),
@@ -72,6 +88,10 @@ impl Conversations {
         self.of
             .iter()
             .any(|(other, held)| *other != id && held == conversation)
+            || self
+                .unreadable
+                .values()
+                .any(|text| text.contains(conversation))
     }
 }
 
@@ -186,13 +206,14 @@ fn all_due(
     me: MachineId,
     now: u64,
 ) -> Result<(Vec<SessionId>, Conversations), StoreError> {
-    let records = store.sessions_of(me)?;
-    let mine: Vec<Session> = records
+    let rows = store.session_rows_of(me)?;
+    let mine: Vec<Session> = rows
+        .records
         .iter()
-        .filter(|record| record.body.review.is_some())
+        .filter(|record| !record.deleted && record.body.review.is_some())
         .map(|record| record.body.clone())
         .collect();
-    let conversations = Conversations::of(records);
+    let conversations = Conversations::of(rows);
     if mine.is_empty() {
         return Ok((Vec::new(), conversations));
     }
@@ -427,11 +448,9 @@ impl Sessions {
             .inner
             .on_store(move |store| store.sessions_since(me, held))
             .await?;
-        for record in newer {
-            conversations.take(record);
-        }
+        conversations.take_all(newer);
         if conversations.another_has(&conversation, id) {
-            tracing::warn!(session = %id, "a review session's transcript was left: another session has it");
+            tracing::warn!(session = %id, "a review session's transcript was left: another session has it, or a session record this build cannot read names it");
             return Ok(());
         }
         let config = match &body.account {
