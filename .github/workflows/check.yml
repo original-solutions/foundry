@@ -16,14 +16,13 @@
 #            its tests read, too, and a deleted or moved file sets web and e2e whatever its path,
 #            because web/guide.test.ts checks that the paths README.md and docs/specs/README.md
 #            name exist. Every flag is true on a push to main, when the base cannot be read, when a
-#            file that every suite depends on changed, and when a check did not pass on the commit
-#            the change is built on, or none ran there: a suite with nothing to do would succeed on
-#            top of a failure it never saw, and the merge queue would merge it. For the same reason
-#            every flag is true while that commit is main's tip and a check in CHECKS has not passed
-#            on it: the queue does not rebuild a change on the tip when the tip fails later. It does
-#            rebuild one that is built on a candidate that fails, so that one is narrowed. A check
-#            that has not started counts as not passed: until this job ends, GitHub lists no other
-#            check of a commit.
+#            file that every suite depends on changed, and when walking up to 20 first-parent
+#            commits from the commit the change is built on (the first included) finds a check
+#            concluded as something other than success or cancelled, cannot read checks, hits a
+#            commit with no parent, or uses up all 20 commits without finding one where every name
+#            in CHECKS succeeded and nothing is pending. When a commit has pending, cancelled,
+#            missing, or no checks, changes walks on to its first parent and diffs from the newest
+#            fully passing commit to head, so untested commits' paths are included too.
 #            Tests in crates/foundryd/src/factory/config.rs run its script. They fail when its
 #            module lists differ from the ones macos-check and release-cfg test, when CHECKS differs
 #            from factory.required_checks, and when no flag is set for: a file outside crates/ that
@@ -103,9 +102,10 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels its older run. Each push has a group of its ref and commit,
-# so every commit on main and every queue candidate is checked to the end, and main and a candidate
-# at the same commit do not cancel each other.
+# A new push to a pull request cancels its older run in the same PR. Non-release pushes to main
+# share one group with cancel-in-progress false, so a started run is never cancelled and only the
+# newest waiting commit keeps its place. Commits whose message starts with `chore(release): ` and
+# foundry-queue/** pushes each keep a group of their ref and commit.
 concurrency:
   group: "check-${{ github.event.pull_request.number || (github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'chore(release): ') && github.ref) || format('{0}-{1}', github.ref, github.sha) }}"
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
