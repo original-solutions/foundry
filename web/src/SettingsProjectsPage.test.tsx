@@ -311,7 +311,8 @@ describe("the drawn page", () => {
   it("groups the projects on a phone by whether they have an override", async () => {
     phone();
     await show({ factory: mixed, fleet: seeded });
-    expect(screen.getByText("1 follows every default")).toBeDefined();
+    const summary = within(screen.getByRole("group", { name: "Projects summary" }));
+    expect(summary.getByText("1 follows every default")).toBeDefined();
     expect(screen.getByText("1 project has overrides.")).toBeDefined();
     expect(headings()).toEqual(["All projects", "Project overrides", "Using defaults"]);
     const order = screen.getAllByRole("button", { name: /^Edit / }).map((b) => b.getAttribute("aria-label"));
@@ -341,6 +342,7 @@ describe("the drawn page", () => {
     phone();
     await renderApp(<SettingsProjects {...pageProps({ state: { ...emptyState, synced: true, settings: settings({ projects }) }, machines: [machine] })} />, "/settings/projects");
     expect(headings()).toEqual(["All projects", "Projects"]);
+    expect(screen.getByRole("group", { name: "Projects summary" }).textContent).toBe(`${projects.length} projects`);
   });
 });
 
@@ -455,10 +457,11 @@ describe("the phone pages", () => {
       await show({ ...foundry, factory: own });
       expect(await within(council()).findByText("Decides")).toBeDefined();
       expect(within(council()).getByText("Set in .dw/config.yml")).toBeDefined();
-      expect(within(council()).queryByRole("button")).toBeNull();
-      expect(within(council()).getByText("The Advises saved here is not used. Reset all to defaults clears it.")).toBeDefined();
+      expect(within(council()).getByText("The Advises saved here is not used. Use default clears it.")).toBeDefined();
       expect(screen.getByText("1 override · 5 inherited settings")).toBeDefined();
-      fireEvent.click(resetAll());
+      expect(resetAll().disabled).toBe(false);
+      fireEvent.click(within(council()).getByRole("button", { name: "Use default for Council review" }));
+      expect(within(council()).queryByRole("button")).toBeNull();
       expect(within(council()).queryByText(/saved here/)).toBeNull();
       expect(screen.getByText("0 overrides · 5 inherited settings")).toBeDefined();
       expect(resetAll().disabled).toBe(true);
@@ -476,9 +479,9 @@ describe("the phone pages", () => {
       expect(screen.getByText("1 follows every default")).toBeDefined();
       expect(screen.getByText("1 project has overrides.")).toBeDefined();
       const heading = screen.getByRole("heading", { name: "Project overrides" });
-      const row = within(heading.nextElementSibling as HTMLElement).getByRole("button", { name: "Edit foundry" });
+      const row = within(heading.parentElement!.nextElementSibling as HTMLElement).getByRole("button", { name: "Edit foundry" });
       expect(within(row).getByText("Council review: Advises").className).toContain("text-(--set-accent-text)");
-      expect(within(heading.nextElementSibling as HTMLElement).queryByRole("button", { name: "Edit demo" })).toBeNull();
+      expect(within(heading.parentElement!.nextElementSibling as HTMLElement).queryByRole("button", { name: "Edit demo" })).toBeNull();
     });
   });
 

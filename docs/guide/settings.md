@@ -239,7 +239,7 @@ Click a project to open it. The address names the project, so you can link to it
 - **Use default** goes back to the default, and follows it from then on.
 - **Reset all to defaults** does the same for all six. It never changes the repo's file. A **Council review** value saved here is counted and cleared even while that file sets another one.
 
-A project whose `.dw/config.yml` has a `review` key takes its reviewer from that file. Its **Council review** row shows the file's value with `Set in .dw/config.yml`, and has no button. A value you saved here before still counts as an override: the row reads, for example, `The Off saved here is not used. Reset all to defaults clears it.`
+A project whose `.dw/config.yml` has a `review` key takes its reviewer from that file. Its **Council review** row shows the file's value with `Set in .dw/config.yml`, and has no button. A value you saved here before still counts as an override: the row reads, for example, `The Off saved here is not used. Use default clears it.` Press **Use default** on the row to clear only that value.
 
 Foundry reads that file before it lets you change **Council review**, and the row says `Checking .dw/config.yml…` while it does. When it cannot tell what the file says, the row cannot be changed, gives the reason and offers **Try again**:
 

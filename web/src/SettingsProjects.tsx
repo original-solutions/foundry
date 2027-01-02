@@ -14,8 +14,9 @@ import { FACTORY_DEFAULTS } from "./generated/limits";
 import type { ReviewMode } from "./generated/rest";
 import { onGithub } from "./integrations";
 import { projectSpot, readProject, readProjectPart, useLanding } from "./landing";
+import { phoneButton, PhoneHeading } from "./MachinePhone";
 import { useMeasuredWidth } from "./media";
-import { button, compactButton, linkButton, Modal, tallButton } from "./Modal";
+import { button, compactButton, linkButton, Modal } from "./Modal";
 import { useRemoval, useRenaming, type Removal, type Renaming } from "./projectApi";
 import { ProjectChip } from "./ProjectChip";
 import { ActsAsLine, CoverageLine, DefaultControl, LoginHint, Machines, OverrideControl } from "./ProjectControls";
@@ -28,7 +29,7 @@ import { ProjectNote } from "./ProjectNote";
 import { ChildRows, hasRuns } from "./ProjectRuns";
 import { claimsWork, counted, lacksConfig, problemsOf, projectStatus, rowSettings, settingOn, type StatusWords } from "./projectStatus";
 import { ProjectStatusLine } from "./ProjectStatusLine";
-import { type DefaultRowProps, PhoneDefaultRow, PhoneLinks, phoneLined, PhoneProjects, PhoneSetting, phoneTitle } from "./ProjectsPhone";
+import { type DefaultRowProps, PhoneDefaultRow, PhoneLinks, phoneLined, PhoneProjects, PhoneSetting } from "./ProjectsPhone";
 import { VimsBlock } from "./ProjectVims";
 import { ReviewBar } from "./ReviewBar";
 import { LockedReason, UseDefault } from "./SettingsFactory";
@@ -519,7 +520,7 @@ function PhoneProject(parts: ProjectParts) {
   const count = overrideCount(draft, p.id);
   const group = (title: string, settings: readonly Setting[], more?: ReactNode) => (
     <>
-      <h3 className={`mt-[26px] ${phoneTitle}`}>{title}</h3>
+      <PhoneHeading>{title}</PhoneHeading>
       <div className={`mt-3.5 overflow-hidden ${card}`}>
         {settings.map((setting) => (
           <PhoneSetting key={setting} project={p} setting={setting} draft={draft} logins={logins} notes={saved && <SettingNotes {...parts} saved={saved} setting={setting} factoryOn={claimsWork(saved, now, p.id)} status={shown?.status ?? state.factory?.[p.id]} />} />
@@ -547,14 +548,14 @@ function PhoneProject(parts: ProjectParts) {
               <PhoneBuilder project={p} draft={draft} state={state} machines={machines} />
             </>,
           )}
-          <button type="button" disabled={count.own === 0 || !!resetLock(p, source)} onClick={() => resetAll(p, source)} className={`mt-3 rounded-[9px]! ${tallButton} ${focusRing}`}>
+          <button type="button" disabled={count.own === 0 || !!resetLock(p, source)} onClick={() => resetAll(p, source)} className={phoneButton}>
             Reset all to defaults
           </button>
         </>
       ) : (
         <p className="mt-4 text-xs text-(--set-dim)">The factory setting shows once the daemon&apos;s settings arrive.</p>
       )}
-      <h3 className={`mt-6 ${phoneTitle}`}>Project settings</h3>
+      <PhoneHeading className="mt-6">Project settings</PhoneHeading>
       <PhoneLinks workflow={p.id} links={[["credentials", "GitHub logins"], ["factory", "Factory defaults"]]} className="mt-3.5" />
     </>
   );
@@ -734,10 +735,13 @@ function CouncilRow({ project: p, draft, file, source, phone = false }: Pick<Pro
     label: COUNCIL_LABEL,
     byDefault: councilGateLabel(councilDefault),
     inherited: !fromFile && !overridden && !unknown,
-    action: fromFile ? "none" : overridden ? "default" : "override",
+    action: saved ? "default" : fromFile ? "none" : "override",
     locked,
     onOverride: () => set(p.id, key, start),
-    onDefault: () => set(p.id, key, ""),
+    onDefault: () => {
+      set(p.id, key, "");
+      if (fromFile) row.current?.focus({ preventScroll: true });
+    },
     mark: markOf(key),
     status: (
       <p role="status" className="sr-only">
@@ -756,7 +760,7 @@ function CouncilRow({ project: p, draft, file, source, phone = false }: Pick<Pro
       <>
         {phone && unread}
         {!fromFile && file.data?.review === "off" && <p className="mt-1 text-[13px] text-(--set-muted)">This project has no review.</p>}
-        {fromFile && saved && <p className="mt-1 text-[13px] text-(--set-muted)">{`The ${councilGateLabel(own)} saved here is not used. Reset all to defaults clears it.`}</p>}
+        {fromFile && saved && <p className="mt-1 text-[13px] text-(--set-muted)">{`The ${councilGateLabel(own)} saved here is not used. Use default clears it.`}</p>}
         {(!fromFile || saved) && <LockedReason reason={councilLock} />}
         <ProjectNote projectId={p.id} keys={[key]} draft={draft} />
       </>

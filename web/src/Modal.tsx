@@ -10,7 +10,6 @@ const compactCard = "h-[34px] gap-2 px-3 text-[12.5px] font-medium whitespace-no
 export const largeButton = `${cardButton} ${plainCard} h-10 gap-2.5 px-4 text-sm`;
 export const compactButton = `${cardButton} ${plainCard} ${compactCard}`;
 export const compactDangerButton = `${cardButton} ${compactCard} border-(--set-err)/40 text-(--set-err) enabled:hover:bg-(--set-err)/5`;
-export const tallButton = `${cardButton} ${plainCard} h-[46px] w-full justify-center! text-sm font-semibold`;
 const linkShape = "inline-flex h-[34px] shrink-0 items-center justify-center gap-[7px] rounded-md border px-3.5 text-[13px] leading-[normal] font-semibold whitespace-nowrap";
 export const linkButton = `${linkShape} border-(--set-border) bg-(--set-card) hover:bg-(--set-raised)`;
 export const filledLinkButton = `${linkShape} border-(--set-accent) bg-(--set-accent) text-(--set-on-accent) hover:brightness-110`;

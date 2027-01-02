@@ -2688,6 +2688,7 @@ describe("SettingsProjects setting access", () => {
     const counts = () => within(block("foundry")).getByText(/inherited settings?$/).textContent;
     const checking = "Checking .dw/config.yml…";
     const override = () => within(row()).getByRole<HTMLButtonElement>("button", { name: "Override Council review" });
+    const useDefault = () => within(row()).getByRole<HTMLButtonElement>("button", { name: "Use default for Council review" });
     const reset = () => within(block("foundry")).getByRole<HTMLButtonElement>("button", { name: "Reset all to defaults" });
     const settle = () => act(() => new Promise((settled) => setTimeout(settled, 0)));
     const fileRead = () => waitFor(() => expect(within(row()).queryByText(checking)).toBeNull());
@@ -2790,9 +2791,11 @@ describe("SettingsProjects setting access", () => {
     it("says why a saved value the file replaces cannot be cleared while the acting coordinator is too old for it", async () => {
       await behind(COUNCIL_GATE_SINCE - 1, "foundry", undefined, ownGate("off"), inFile({ review: "council", review_set: true }));
       await within(row()).findByText("Set in .dw/config.yml");
-      expect(within(row()).getByText("The Off saved here is not used. Reset all to defaults clears it.")).toBeDefined();
+      expect(within(row()).getByText("The Off saved here is not used. Use default clears it.")).toBeDefined();
       expect(within(row()).getByText(/council's gate/)).toBeDefined();
+      expect(useDefault().disabled).toBe(true);
       expect(reset().disabled).toBe(true);
+      fireEvent.click(useDefault());
       fireEvent.click(reset());
       expect(bar()).toBeNull();
     });
@@ -2820,7 +2823,7 @@ describe("SettingsProjects setting access", () => {
       ["off", "No review"],
     ])("shows a file's %s as %s, with no button", async (review, label) => {
       fakeDaemon(inFile({ review, review_set: true }));
-      await show({ factory: ownGate("off"), council: "advises" }, "foundry");
+      await show({ factory: both, council: "advises" }, "foundry");
       const source = await within(row()).findByText("Set in .dw/config.yml");
       expect(source.previousElementSibling!.textContent).toBe(label);
       expect(within(row()).queryByRole("button")).toBeNull();
@@ -2872,7 +2875,7 @@ describe("SettingsProjects setting access", () => {
       const { calls } = fakeDaemon(inFile({ review: "council", review_set: true }), json(200, { factory: both.p2 }));
       await show({ factory: ownGate("off"), council: "advises" }, "foundry");
       await within(row()).findByText("Set in .dw/config.yml");
-      const replaced = "The Off saved here is not used. Reset all to defaults clears it.";
+      const replaced = "The Off saved here is not used. Use default clears it.";
       expect(within(row()).getByText("Decides")).toBeDefined();
       expect(within(row()).getByText(replaced)).toBeDefined();
       const before = Number.parseInt(counts()!);
@@ -2883,6 +2886,26 @@ describe("SettingsProjects setting access", () => {
       expect(within(row()).getByText("Decides")).toBeDefined();
       fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ }));
       await waitFor(() => expect(posts(calls).at(-1)?.body).toMatchObject({ council_gate: "" }));
+    });
+
+    it("clears only the saved value the file replaces with Use default, and keeps the other overrides", async () => {
+      const own = { ...ownGate("off").p2, priority: "high" as const };
+      const { calls } = fakeDaemon(inFile({ review: "council", review_set: true }), json(200, { factory: { ...both.p2, priority: "high" } }));
+      await show({ factory: { ...both, p2: own }, council: "advises" }, "foundry");
+      await within(row()).findByText("Set in .dw/config.yml");
+      const before = Number.parseInt(counts()!);
+      const priority = control("foundry", "Priority")!.value;
+      useDefault().focus();
+      fireEvent.click(useDefault());
+      expect(Number.parseInt(counts()!)).toBe(before - 1);
+      expect(control("foundry", "Priority")!.value).toBe(priority);
+      expect(within(row()).queryByText(/saved here is not used/)).toBeNull();
+      expect(within(row()).getByText("Decides")).toBeDefined();
+      expect(within(row()).queryByRole("button")).toBeNull();
+      expect(row().contains(document.activeElement)).toBe(true);
+      save();
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0].body).toEqual({ on: true, paused: false, logins: ["ops"], council_gate: "" });
     });
 
     it("says nothing is saved here when only the file sets the value", async () => {

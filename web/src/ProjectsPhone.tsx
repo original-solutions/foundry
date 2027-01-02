@@ -4,6 +4,7 @@ import type { Project } from "./api";
 import { focusRing, outlined } from "./AccountDialog";
 import { faceOf } from "./face";
 import { projectSpot } from "./landing";
+import { PhoneHeading, PhoneSummary } from "./MachinePhone";
 import { DefaultControl, OverrideControl } from "./ProjectControls";
 import { COLUMNS, type Setting, SETTING_LABEL, SETTINGS } from "./projectFields";
 import { counted, phoneStatusLine, rowSettings, settingOn, statusLine, type StatusWords } from "./projectStatus";
@@ -12,9 +13,7 @@ import { changeMark } from "./SettingsRow";
 import type { ProjectsDraft } from "./useProjectsDraft";
 import { ChevronRightIcon } from "./workflowIcons";
 
-const plainCard = `overflow-hidden bg-(--set-card) ${outlined}`;
-const card = `rounded-xl ${plainCard}`;
-export const phoneTitle = "pl-0.5 text-[17px] leading-5 text-(--set-text)";
+const card = `overflow-hidden rounded-xl bg-(--set-card) ${outlined}`;
 export const phoneLined = "before:absolute before:top-0 before:right-0 before:h-px before:bg-(--set-border) first:before:hidden";
 
 interface ListProps {
@@ -36,7 +35,7 @@ export function PhoneProjects({ projects, draft, counted: known, logins, wordsOf
   const group = (name: string, listed: Project[]) =>
     listed.length > 0 && (
       <>
-        <h3 className={`mt-[26px] ${phoneTitle}`}>{name}</h3>
+        <PhoneHeading>{name}</PhoneHeading>
         <div className={`mt-3.5 ${card}`}>
           {listed.map((p) => (
             <PhoneRow key={p.id} project={p} draft={draft} words={wordsOf(p)} config={configOf(p)} onPick={() => onPick(p.id)} />
@@ -46,24 +45,14 @@ export function PhoneProjects({ projects, draft, counted: known, logins, wordsOf
     );
   return (
     <div className="-mt-[9px]">
-      <div className={`rounded-[13px] px-4 pt-[15px] pb-[11px] ${plainCard}`}>
-        <p className="text-[13px] leading-4 text-(--set-muted)">{counted(projects.length, "project", "projects")}</p>
-        {known && (
-          <>
-            <p className="mt-2 text-[22px] leading-[27px] text-(--set-text)">{counted(projects.length - overridden, "follows every default", "follow every default")}</p>
-            <p className="mt-[7px] text-[13px] leading-4 text-(--set-muted)">{`${counted(overridden, "project has", "projects have")} overrides.`}</p>
-          </>
-        )}
-        <div aria-hidden className="mt-3.5 flex h-1.5 gap-[3px]">
-          {projects.map((p) => (
-            <span key={p.id} className={`min-w-0 flex-1 rounded-[2px] ${wordsOf(p)?.tone === "busy" ? "bg-(--set-accent)" : "bg-(--set-border)"}`} />
-          ))}
-        </div>
-      </div>
-      <div className="mt-[26px] flex items-center justify-between gap-3">
-        <h3 className={phoneTitle}>All projects</h3>
-        <div className="relative top-px mr-[30px]">{add}</div>
-      </div>
+      <PhoneSummary
+        label="Projects summary"
+        above={counted(projects.length, "project", "projects")}
+        title={known ? counted(projects.length - overridden, "follows every default", "follow every default") : undefined}
+        below={known ? `${counted(overridden, "project has", "projects have")} overrides.` : undefined}
+        bars={projects.map((p) => (wordsOf(p)?.tone === "busy" ? "bg-(--set-accent)" : "bg-(--set-border)"))}
+      />
+      <PhoneHeading action={<div className="relative top-px mr-[19px]">{add}</div>}>All projects</PhoneHeading>
       <p className="mt-3.5 mb-[7px] pl-0.5 text-[13px] leading-4 text-(--set-muted)">Default GitHub login</p>
       <DefaultControl setting="login" label="Default GitHub login" draft={draft} logins={logins} look="phone" className="w-[calc(100%+2px)]" />
       {notices}
