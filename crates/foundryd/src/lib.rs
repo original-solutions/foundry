@@ -21,6 +21,7 @@ pub mod dashboard;
 pub mod digest;
 pub mod factory;
 pub mod file_stamp;
+mod gate_number;
 pub mod gateway;
 pub mod git_auth;
 mod git_copy;

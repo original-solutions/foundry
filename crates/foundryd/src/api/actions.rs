@@ -14,6 +14,7 @@ use foundry_proto::state::TerminalState;
 use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 
+use crate::factory::gate::resumed_name;
 use crate::factory::vims::relay::ending;
 use crate::placement::{Created, Refusal, Scheduling, Started, Want};
 use crate::secrets::redact;
@@ -1021,11 +1022,12 @@ pub(super) async fn unsettle_session(
                         }
                         Some(Judged::Gate {
                             head: Some(head),
-                            name,
+                            run,
+                            k,
                             ..
                         }) => {
                             restoring
-                                .restore_at_as(workspace, folder, head, name)
+                                .restore_at_as(workspace, folder, head, resumed_name(&run, k))
                                 .await?
                         }
                         Some(Judged::Gate { head: None, .. }) | None => {

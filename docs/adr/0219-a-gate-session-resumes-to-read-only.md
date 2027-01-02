@@ -24,7 +24,8 @@ A resumed Claude session normally gets the tools of a session a person starts. H
 ## Code
 
 - `crates/foundry-proto/src/record.rs`: `GateSession`, `GatePart`, `resumes_a_gate`
-- `crates/foundryd/src/factory/gate.rs`: `k_of`, `resumed_name`
+- `crates/foundryd/src/factory/gate.rs`: `resumed_name`
+- `crates/foundryd/src/gate_number.rs`: `suffix`, `read`
 - `crates/foundryd/src/sessions/factory.rs`: `resumed_review`, `resumed_seat`
 - `crates/foundryd/src/workspaces/mod.rs`: `restore_at_as`
 - `crates/foundryd/src/api/actions.rs`: `gate_ended`

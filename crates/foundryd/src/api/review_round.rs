@@ -380,16 +380,20 @@ impl Rounds {
     }
 
     pub(crate) fn at_work(&self, workspace: WorkspaceId) -> bool {
-        self.jobs
-            .with(workspace, |_, progress| {
-                lock(progress).phase.state() == ReviewState::Running
-            })
-            .unwrap_or(false)
+        self.held(workspace, |_, progress| {
+            progress.phase.state() == ReviewState::Running
+        })
     }
 
     pub(crate) fn holds(&self, workspace: WorkspaceId, commit: &str) -> bool {
+        self.held(workspace, |head, _| head == commit)
+    }
+
+    fn held(&self, workspace: WorkspaceId, asked: impl FnOnce(&str, &Progress) -> bool) -> bool {
         self.jobs
-            .with(workspace, |(head, _), _| head == commit)
+            .with(workspace, |(head, _), progress| {
+                asked(head, &lock(progress))
+            })
             .unwrap_or(false)
     }
 
@@ -1486,6 +1490,19 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(rig.log().len(), 2);
         assert!(!rig.survived());
+    }
+
+    #[tokio::test]
+    async fn a_workspace_is_at_work_while_its_review_runs_and_not_before_or_after() {
+        let rig = Rig::new(0);
+        assert!(!rig.rounds.at_work(rig.workspace));
+        rig.begin(HEAD, 1);
+        rig.until_reviewing().await;
+        assert!(rig.rounds.at_work(rig.workspace));
+        assert!(!rig.rounds.at_work(WorkspaceId::random()));
+        rig.release();
+        rig.until(HEAD, ReviewState::Done).await;
+        assert!(!rig.rounds.at_work(rig.workspace));
     }
 
     #[tokio::test]

@@ -45,13 +45,7 @@ const RETRY_PASSES: [u32; 4] = [1, 2, 4, 8];
 
 /// The `k`-th gate workspace's name: `fac/<N>-<attempt>-g<k>`.
 pub fn name(run: &RunId, k: u32) -> String {
-    format!("{}-g{k}", build_name(run))
-}
-
-pub fn k_of(run: &RunId, name: &str) -> Option<u32> {
-    name.strip_prefix(&format!("{}-g", build_name(run)))?
-        .parse()
-        .ok()
+    format!("{}{}", build_name(run), crate::gate_number::suffix(k))
 }
 
 pub fn resumed_name(run: &RunId, k: u32) -> String {

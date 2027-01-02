@@ -1773,7 +1773,7 @@ async fn gate_judged(
         .await
         .inspect_err(|error| tracing::warn!(%workspace, %error, "a gate's workspace was not read"))
         .ok()??;
-    let k = crate::factory::gate::k_of(&run, &record.body.name)?;
+    let k = crate::gate_number::read(&record.body.name)?;
     let head = crate::git_copy::head(worktree)
         .await
         .inspect_err(|error| tracing::warn!(%workspace, %error, "a gate's head was not read"))

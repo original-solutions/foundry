@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::Provider;
+use foundry_proto::factory::{Provider, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, ReviewOutcome, ReviewSession, Session};
 
@@ -11,7 +11,6 @@ use super::expiry::{ended_for, past_window};
 use super::transcripts::{self, Left, Removed};
 use super::unsettle::{Turn, terminal_there};
 use super::{Backoff, Inner, SessionError, Sessions, blocking, is_busy, lock, told};
-use crate::factory::gate::resumed_name;
 use crate::store::{SessionRows, Store, StoreError, UnreadableSession};
 
 pub(super) const DELETED_A_PASS: usize = 50;
@@ -24,7 +23,8 @@ pub(crate) enum Judged {
     Gate {
         workspace: WorkspaceId,
         head: Option<String>,
-        name: String,
+        run: RunId,
+        k: u32,
     },
 }
 
@@ -344,8 +344,9 @@ impl Sessions {
                     }
                     gate.map(|gate| Judged::Gate {
                         workspace,
-                        head: (provider == Provider::Claude).then(|| gate.head.clone()),
-                        name: resumed_name(&gate.run, gate.k),
+                        head: (provider == Provider::Claude).then_some(gate.head),
+                        run: gate.run,
+                        k: gate.k,
                     })
                 }))
             })
