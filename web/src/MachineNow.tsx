@@ -1,13 +1,13 @@
 import { Link } from "@tanstack/react-router";
-import { useContext, type CSSProperties, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { usePhone } from "./AccountDialog";
 import type { Limits } from "./api";
 import { issueShown, runParts } from "./factory";
 import type { FleetState, MachineView } from "./fleet";
 import { phoneButton, phoneCard, PhoneHeading, phoneLabel, phoneOverlay, phoneRow, phoneSub, phoneValue } from "./MachinePhone";
 import { machineCard } from "./MachinesHead";
-import { faceOf, Faces } from "./face";
 import { NO_MAX_SESSIONS } from "./generated/limits";
+import { ProjectChip } from "./ProjectChip";
 
 interface Work {
   key: string;
@@ -48,15 +48,6 @@ export function workOn(state: FleetState, machine: MachineView): Work[] {
   return [...runs, ...others];
 }
 
-function Chip({ project }: { project: string }) {
-  const face = faceOf(project, useContext(Faces));
-  return (
-    <span aria-hidden="true" title={project} style={{ "--hue": face.hue } as CSSProperties} className="project-chip shrink-0 rounded-[4px] px-[5px] py-0.5 text-[10px] leading-[13px] font-semibold">
-      {face.letters}
-    </span>
-  );
-}
-
 function Title({ terminal, children }: { terminal?: string; children: ReactNode }) {
   const look = "mt-1.5 line-clamp-2 text-[12px] leading-[15px] text-(--set-text)";
   return terminal ? (
@@ -83,7 +74,7 @@ export function MachineNow({ state, machine, limits, running }: { state: FleetSt
               <span className="min-w-0 flex-1">
                 <span className="flex items-center gap-2">
                   <span className={`min-w-0 truncate ${phoneLabel}`}>{w.what}</span>
-                  <Chip project={w.project} />
+                  <ProjectChip project={w.project} />
                 </span>
                 {w.terminal ? (
                   <Link to="/terminals/$terminalId" params={{ terminalId: w.terminal }} className={`mt-[7px] line-clamp-2 ${phoneSub} ${phoneOverlay}`}>
@@ -121,7 +112,7 @@ export function MachineNow({ state, machine, limits, running }: { state: FleetSt
           {work.map((w) => (
             <li key={w.key} className="border-b border-(--set-border) pt-[11px] pb-2.5 first:pt-3">
               <div className="flex items-center gap-1.5 font-flow-mono text-[11px] leading-[15px] text-(--set-muted)">
-                <Chip project={w.project} />
+                <ProjectChip project={w.project} />
                 <span className="min-w-0 truncate pt-px">{w.what}</span>
                 {w.aside && <span className={`ml-auto shrink-0 pt-px ${w.held ? "text-(--set-err)" : ""}`}>{w.aside}</span>}
               </div>
