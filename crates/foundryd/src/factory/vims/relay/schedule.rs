@@ -127,6 +127,10 @@ impl Schedule {
         }
     }
 
+    pub fn heard(&self) -> bool {
+        self.attempts > 0 && !self.unreadable && self.owed.is_none()
+    }
+
     pub fn unconfirmed(&self, now: Duration) -> bool {
         self.first_prompt_start
             .is_some_and(|start| now.saturating_sub(start) >= FIRST_PROMPT_READS)

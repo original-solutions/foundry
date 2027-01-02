@@ -1315,7 +1315,13 @@ mod machine_wait {
             clock_to(&cell, (50 * 60 + minutes - 2) * MINUTE);
             assert_eq!(limit(&rig, &run, &cell), LimitStep::Within, "{state:?}");
             clock_to(&cell, (50 * 60 + minutes) * MINUTE);
-            assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT), "{state:?}");
+            let reason = match state {
+                SessionState::Working => {
+                    "the run passed its time limit (91 min worked; the session was still working)"
+                }
+                _ => TIME_LIMIT,
+            };
+            assert_eq!(limit(&rig, &run, &cell), stopped(reason), "{state:?}");
         }
     }
 
@@ -1431,7 +1437,13 @@ mod gate_queued_time_limit {
                 clock_to(&cell, (back + minutes - WORKED - 1) * MINUTE);
                 assert_eq!(limit(&rig, &run, &cell), LimitStep::Within, "{at}");
                 clock_to(&cell, (back + minutes - WORKED + 1) * MINUTE);
-                assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT), "{at}");
+                let reason = match state {
+                    SessionState::Working => {
+                        "the run passed its time limit (91 min worked; the session was still working)"
+                    }
+                    _ => TIME_LIMIT,
+                };
+                assert_eq!(limit(&rig, &run, &cell), stopped(reason), "{at}");
             }
         }
     }

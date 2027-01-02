@@ -76,6 +76,7 @@ pub(super) enum TurnSeen {
 #[derive(Debug, Default)]
 pub(super) struct Turns {
     seen: BTreeMap<u32, TurnSeen>,
+    alive: Option<u32>,
     polls: HashMap<(Slot, u32), String>,
     /// Each turn's launch operation that has finished, by its id: it cannot change, so it is
     /// read from Vims once.
@@ -376,6 +377,7 @@ pub(super) struct Seen {
     pub state: SessionState,
     pub turn: SessionTurn,
     pub refused: Option<String>,
+    pub alive: bool,
     pub record: Record<Session>,
 }
 
@@ -399,10 +401,12 @@ pub(super) fn read_session(
     let workspace = workspace_id(run, entry.role);
     let session = session_id(run, entry.role);
     state.set_flags(workspace, false, false);
+    let was_alive = state.turns(workspace, |t| t.alive.take()) == Some(n);
     let settled = match state.turn_seen(workspace, n) {
         Some(seen) => Some(seen),
-        None => vims.and_then(|vims| settle(vims, state, run, entry, n)),
+        None => vims.and_then(|vims| settle(vims, state, run, entry, n, was_alive)),
     };
+    let alive = state.turns(workspace, |t| t.alive) == Some(n);
     let (shown, turn, question, refused) = match &settled {
         Some(TurnSeen::Ended(result)) if !result.denied.is_empty() => {
             (SessionState::WaitingForYou, n, true, None)
@@ -425,6 +429,7 @@ pub(super) fn read_session(
             question,
         },
         refused,
+        alive,
         record: Record {
             owner: me,
             version: host.generation,
@@ -463,6 +468,7 @@ fn settle(
     run: &RunId,
     entry: &VimsWorkspace,
     n: u32,
+    was_alive: bool,
 ) -> Option<TurnSeen> {
     let workspace = workspace_id(run, entry.role);
     let key = key_of(run, entry, &Step::Turn(n));
@@ -511,7 +517,18 @@ fn settle(
         }
     }
     let dir = scripts::session_dir(session_id(run, entry.role));
-    match probe_turn(vims, state, workspace, vims_id, &dir, n)? {
+    let probing = || state.get_op(workspace, n, Slot::Probe).is_some();
+    let was_probing = probing();
+    let probed = probe_turn(vims, state, workspace, vims_id, &dir, n);
+    let alive = match probed {
+        Some(Probe::Alive) => true,
+        None => was_alive && !was_probing && probing(),
+        _ => false,
+    };
+    if alive {
+        state.turns(workspace, |t| t.alive = Some(n));
+    }
+    match probed? {
         Probe::Alive => None,
         // A reservation with no process id is waited on.
         Probe::NoPid => None,

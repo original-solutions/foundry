@@ -164,6 +164,14 @@ describe("spotOn", () => {
   });
 });
 
+describe("jump palette entry for Account access", () => {
+  it("opens the page that holds Grok, Antigravity and each account's switch, found by any of those words", () => {
+    const found = named(settingsToFind(base), "Account access");
+    expect([found?.where, found?.href]).toEqual(["Settings › AI accounts", "/settings/accounts/access"]);
+    for (const word of ["grok", "antigravity", "disable", "sign in"]) expect(JSON.stringify(found).toLowerCase()).toContain(word);
+  });
+});
+
 describe("jump palette entries for the Director, AI accounts and machine pause", () => {
   const director: DirectorSettings = { paused: true, needs_info: "draft", stuck_retry: "send", disputed_finding: "rule", answers_per_issue: 3, compact_at: 90000, days_kept: 11 };
 
