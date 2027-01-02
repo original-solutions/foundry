@@ -2091,4 +2091,79 @@ mod tests {
             assert_eq!(names, vec!["sent", "left", "sent", "left"]);
         }
     }
+
+    mod the_question_kept_on_a_record {
+        use foundry_proto::director_thread::CouncilAsked;
+        use foundry_proto::factory::DirectorQuestion;
+
+        use super::*;
+        use crate::factory::director_records::keep_question;
+
+        fn question(why: &str) -> DirectorQuestion {
+            DirectorQuestion {
+                question: "What does one seed cover?".into(),
+                choices: vec!["Each client".into(), "Each bill".into()],
+                leaning: 1,
+                why: why.into(),
+                asked: CouncilAsked::default(),
+                reason: None,
+            }
+        }
+
+        #[test]
+        fn is_not_written_over_a_record_that_changed_since_it_was_read() {
+            let (_dir, store, me, stopped) = setup();
+            let records = records(&store, me, 3);
+            records.write(new(stopped.clone())).unwrap();
+            let read = store
+                .lock()
+                .unwrap()
+                .director_record(&stopped)
+                .unwrap()
+                .unwrap();
+            records
+                .move_to(
+                    &stopped,
+                    DirectorStateName::Waiting,
+                    Move {
+                        draft: Some(answer("Use the run and the generation.")),
+                        ..Move::to(DirectorState::Drafted)
+                    },
+                )
+                .unwrap();
+            let mut store = store.lock().unwrap();
+            let changed = store.director_record(&stopped).unwrap();
+            let kept = keep_question(
+                &mut store,
+                me,
+                &shown(),
+                &read,
+                question("The criterion names it."),
+            )
+            .unwrap();
+            assert_eq!(kept, None);
+            assert_eq!(store.director_record(&stopped).unwrap(), changed);
+        }
+
+        #[test]
+        fn is_kept_with_its_secrets_hidden_when_the_record_is_the_one_read() {
+            let (_dir, store, me, stopped) = setup();
+            records(&store, me, 3).write(new(stopped.clone())).unwrap();
+            let mut store = store.lock().unwrap();
+            let read = store.director_record(&stopped).unwrap().unwrap();
+            let kept = keep_question(
+                &mut store,
+                me,
+                &hiding(TOKEN),
+                &read,
+                question(&format!("It uses {TOKEN}.")),
+            )
+            .unwrap()
+            .unwrap();
+            assert!(kept.version > read.version);
+            let why = kept.record.council.unwrap().why;
+            assert!(why.starts_with("It uses "), "{why}");
+            assert!(!why.contains(TOKEN), "{why}");
+        }
+    }
 }
