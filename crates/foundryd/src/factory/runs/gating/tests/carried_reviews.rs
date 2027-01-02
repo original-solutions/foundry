@@ -595,6 +595,25 @@ mod a_round_that_did_more {
     }
 
     #[test]
+    fn because_it_was_asked_to_fix_checks_is_reviewed() {
+        for by in [CauseStep::Operator, CauseStep::Pass] {
+            let mut flow = reviewed_by(Review::Council);
+            let asked = feedback::ask_to_fix_checks(
+                &flow.rig.ledger,
+                flow.rig.guard.as_ref(),
+                &flow.run,
+                by,
+                HEAD,
+                "lint (failure)",
+            );
+            assert_eq!(asked.unwrap(), feedback::ConflictsAsk::Recorded);
+            decided(&flow);
+            resolved_to(&mut flow, NEXT);
+            is_reviewed_again(&mut flow);
+        }
+    }
+
+    #[test]
     fn because_its_turn_was_started_again_after_a_stop_is_reviewed() {
         let mut flow = reviewed_by(Review::Council);
         sent_to_resolve(&flow);

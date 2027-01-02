@@ -1,5 +1,5 @@
 use super::stuck_runs_failed_starts_review_rounds_and_the_fleets_slots::{
-    pass_reviewed, reviewed_pr_open,
+    gate_results_posted, pass_reviewed, reviewed_pr_open,
 };
 use super::*;
 use crate::factory::council::Comment;
@@ -21,11 +21,31 @@ pub(super) fn council_passed(autonomy: &str, last: impl Into<Option<Step>>) -> (
 }
 
 fn council_passed_by(asks: &str, autonomy: &str, last: impl Into<Option<Step>>) -> (Rig, RunId) {
+    council_passed_after(asks, autonomy, last, reviewed_pr_open, true)
+}
+
+pub(super) fn council_passed_on_a_machine(autonomy: &str) -> (Rig, RunId) {
+    council_passed_after(
+        "review: council",
+        autonomy,
+        None,
+        gate_results_posted,
+        false,
+    )
+}
+
+fn council_passed_after(
+    asks: &str,
+    autonomy: &str,
+    last: impl Into<Option<Step>>,
+    before: fn(&mut Rig, u64) -> RunId,
+    in_ci: bool,
+) -> (Rig, RunId) {
     let mut rig = Rig::new();
     let council =
         format!("autonomy: {autonomy}\n  {asks}\n  gate_in_ci: true\n  required_checks: [test]");
     rig.hub.lock().config = CONFIG.replace("autonomy: pr", &council);
-    let run = reviewed_pr_open(&mut rig, 8);
+    let run = before(&mut rig, 8);
     let seat = |lens: CouncilLens| CouncilSeatEnd {
         lens,
         model: "opus".into(),
@@ -87,7 +107,8 @@ fn council_passed_by(asks: &str, autonomy: &str, last: impl Into<Option<Step>>) 
         Step::CouncilPosted { k: 2, comment: 1 },
         Step::GateReadyMarked { attempt: 1 },
     ];
-    for step in steps.into_iter().chain(last.into()) {
+    let gated_here = |step: &Step| in_ci || !matches!(step, Step::CiWaiting { .. });
+    for step in steps.into_iter().filter(gated_here).chain(last.into()) {
         let event = Event::StepChanged {
             step: step.to_string(),
         };

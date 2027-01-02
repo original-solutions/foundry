@@ -2251,7 +2251,8 @@ impl Log {
             | Step::QueueSteppedOut { .. }
             | Step::QueueRefused { .. }
             | Step::QueueHeld { .. }
-            | Step::QueueCleared { .. } => {}
+            | Step::QueueCleared { .. }
+            | Step::QueueChecksRerun { .. } => {}
             Step::RulingGateRequested {
                 attempt,
                 k,

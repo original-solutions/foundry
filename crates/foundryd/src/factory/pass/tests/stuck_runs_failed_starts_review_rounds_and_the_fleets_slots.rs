@@ -148,7 +148,7 @@ pub(super) fn reviewed_pr_open(rig: &mut Rig, issue: u64) -> RunId {
     run
 }
 
-fn gate_results_posted(rig: &mut Rig, issue: u64) -> RunId {
+pub(super) fn gate_results_posted(rig: &mut Rig, issue: u64) -> RunId {
     let run = RunId::new(REPO, issue, 1).unwrap();
     let write = |event: Event| {
         rig.ledger
@@ -433,6 +433,7 @@ mod auto_resolve_conflicts {
             place: None,
             why: None,
             next: false,
+            checks_failed: false,
             holds: holds
                 .iter()
                 .map(|key| QueueHold {

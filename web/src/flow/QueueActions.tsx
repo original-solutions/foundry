@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { type QueueAct, queueRun } from "../api";
 import type { QueueHold, RunQueue } from "../generated/wire";
 import { button, Modal, primaryButton } from "../Modal";
+import { ChecksButtons, ChecksRefusals } from "./ChecksButtons";
 import { forgetNow, settled, useForgetRefused } from "./forgetRefused";
 import { LucideGitMerge } from "./icons";
 import { BUTTON, look } from "./look";
@@ -72,6 +73,7 @@ export function QueueActions({ run, queue, url, pr, title, peek, conflict = fals
   const failed = last?.status === "error" ? last.error : null;
   const offers = (what: Do) => OFFERED[what].includes(queue.state);
   const resolves = conflict && RESOLVES.includes(queue.state);
+  const repairs = queue.checks_failed === true && !conflict;
   const press = (act: QueueAct) => {
     forgetNow(client, mutationKey);
     send.mutate({ act, seen });
@@ -109,6 +111,7 @@ export function QueueActions({ run, queue, url, pr, title, peek, conflict = fals
             {pending === "take-out" ? "Taking out…" : did("take-out") ? "Taken out" : "Take out of the queue"}
           </button>
         )}
+        {repairs && <ChecksButtons run={run} />}
         <a href={url} target="_blank" rel="noreferrer" className={look(false)}>
           Open PR
         </a>
@@ -119,6 +122,7 @@ export function QueueActions({ run, queue, url, pr, title, peek, conflict = fals
         </p>
       )}
       {resolves && <ResolveRefusal run={run} />}
+      {repairs && <ChecksRefusals run={run} />}
       {asking && (
         <Modal open onOpenChange={(open) => !open && setAsking(undefined)} title={`Add PR #${pr} to the queue?`} description={title} wide>
           {through.length > 0 && (

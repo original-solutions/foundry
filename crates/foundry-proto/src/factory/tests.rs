@@ -4378,6 +4378,7 @@ mod merge_queue {
             place: None,
             why: None,
             next: false,
+            checks_failed: false,
             holds: Vec::new(),
         }
     }
@@ -4413,6 +4414,14 @@ mod merge_queue {
             json!({"state": "out", "head": "abc", "why": "lint has not finished"}),
             RunQueue {
                 why: Some("lint has not finished".into()),
+                ..queue(RunQueueState::Out)
+            },
+        );
+        assert_run_reads_and_writes(
+            json!({"state": "out", "head": "abc", "why": "lint failed", "checks_failed": true}),
+            RunQueue {
+                why: Some("lint failed".into()),
+                checks_failed: true,
                 ..queue(RunQueueState::Out)
             },
         );

@@ -139,8 +139,9 @@ mod settings;
 mod worker;
 
 use queue::{
-    issue_director_close, issue_director_comment, issue_labels, issue_state_label, merge_run,
-    pull_run, queue_note, queue_run, queue_try_again, resolve_conflicts_run,
+    fix_checks_run, issue_director_close, issue_director_comment, issue_labels, issue_state_label,
+    merge_run, pull_run, queue_note, queue_run, queue_try_again, rerun_checks_run,
+    resolve_conflicts_run,
 };
 pub(super) use settings::{codex_sent, known_efforts};
 use settings::{fleet_settings, merge_queue, project_factory, project_host, vims_settings};
@@ -329,6 +330,11 @@ pub fn view_router(view: View) -> Router {
             "/api/factory/runs/{id}/resolve-conflicts",
             post(resolve_conflicts_run),
         )
+        .route(
+            "/api/factory/runs/{id}/rerun-checks",
+            post(rerun_checks_run),
+        )
+        .route("/api/factory/runs/{id}/fix-checks", post(fix_checks_run))
         .route("/api/factory/runs/{id}/queue", post(queue_run))
         .route("/api/sessions/{id}/take-over", post(take_over_session))
         .route("/api/sessions/{id}/hand-back", post(hand_back_session))

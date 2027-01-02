@@ -1,6 +1,6 @@
 # 177. The merge queue merges the passed head without testing the combination
 
-Status: accepted, 2026-12-30. Amended by [ADR 0181](0181-a-merge-queue-on-automatic-asks-nobody.md): the four holds that wait for a person are gone.
+Status: accepted, 2026-12-30. Amended by [ADR 0181](0181-a-merge-queue-on-automatic-asks-nobody.md): the four holds that wait for a person are gone. Amended by [ADR 0221](0221-the-merge-queue-re-runs-a-failed-check-once-then-sends-it-back.md): a failed required check is run again once, then sends the pull request back.
 
 ## Context
 

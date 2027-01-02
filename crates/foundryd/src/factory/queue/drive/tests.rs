@@ -23,6 +23,7 @@ mod board_lines;
 mod carried_reviews;
 mod cleaning;
 mod direct;
+mod failed_checks;
 mod failing;
 mod from_end_to_end;
 mod histories;

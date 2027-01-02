@@ -286,7 +286,7 @@ export type RunParts = { owner: string, repo: string, issue: IssueKey, attempt: 
 
 export type RunQuestion = { id: string, question: string, choices: Array<RunChoice>, answer?: RunAnswer, };
 
-export type RunQueue = { state: RunQueueState, head: string, place?: number, why?: string, next?: boolean, holds?: Array<QueueHold>, };
+export type RunQueue = { state: RunQueueState, head: string, place?: number, why?: string, next?: boolean, checks_failed?: boolean, holds?: Array<QueueHold>, };
 
 export type RunQueueState = "testing" | "waiting" | "person" | "out" | "unknown";
 
