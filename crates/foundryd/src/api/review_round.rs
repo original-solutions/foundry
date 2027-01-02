@@ -1,7 +1,7 @@
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -380,9 +380,9 @@ impl RoundHost for LiveHost {
                 review: ReviewSession {
                     pull_request: Some(panel.pr),
                     round,
-                    persona: String::new(),
                     head: panel.head.clone(),
-                    outcome: None,
+                    pr_round: Some(panel.round),
+                    ..ReviewSession::default()
                 },
                 started: Arc::default(),
             };
@@ -402,8 +402,7 @@ impl RoundHost for LiveHost {
                 times: Times::default(),
             };
             let reviewed = review(host, asked, &stopped).await;
-            let finished = reviewed.is_ok() && !stopped.load(Ordering::Relaxed);
-            ended(sessions, running, finished).await;
+            ended(sessions, running, &reviewed, &stopped).await;
             reviewed
         })
     }
@@ -3838,7 +3837,7 @@ mod tests {
                     round: 1,
                     persona: "security".into(),
                     head: HEAD.into(),
-                    outcome: None,
+                    ..ReviewSession::default()
                 }),
                 ..Session::fixture()
             };

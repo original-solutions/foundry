@@ -11,7 +11,7 @@ fn of_a_review() -> ReviewSession {
         round: 3,
         persona: "security".into(),
         head: "a".repeat(40),
-        outcome: None,
+        ..ReviewSession::default()
     }
 }
 

@@ -162,9 +162,8 @@ impl Tries {
             review: ReviewSession {
                 pull_request: asked.pull_request,
                 round,
-                persona: String::new(),
                 head: asked.head.clone(),
-                outcome: None,
+                ..ReviewSession::default()
             },
             started: Arc::default(),
         };
@@ -201,14 +200,13 @@ impl Tries {
                 }
                 Err(failed) => Err(failed.said(STOPPED)),
             };
-            let finished = reviewed.is_ok() && !stopped.load(Ordering::Relaxed);
             if let Err(error) = crate::removal::gone(tokio::fs::remove_dir_all(&copies).await) {
                 tracing::warn!(%workspace, error = %redact(&error.to_string()), "a tried review's copies were not removed");
             }
             if !stopped.load(Ordering::Relaxed) {
                 put_away(&workspaces, workspace).await;
             }
-            ended(sessions, running, finished).await;
+            ended(sessions, running, &reviewed, &stopped).await;
             reviewed
         });
         Ok(workspace)

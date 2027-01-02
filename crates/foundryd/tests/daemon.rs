@@ -4572,7 +4572,9 @@ AGENT --script "$steps" "$@" | tee "$seen.out"
 
     mod kept_sessions {
         use foundry_proto::ids::SessionId;
-        use foundry_proto::record::{ReviewOutcome, ReviewSession};
+        use foundry_proto::record::{
+            ReviewChecked, ReviewEnd, ReviewOutcome, ReviewPersona, ReviewSession,
+        };
 
         use super::*;
 
@@ -4662,6 +4664,22 @@ fi
                 persona: persona.into(),
                 head: head.trim().to_owned(),
                 outcome: Some(ReviewOutcome::Finished),
+                pr_round: None,
+                panel: vec![ReviewPersona {
+                    id: "security".into(),
+                    name: "Security".into(),
+                }],
+                findings: (persona == "security").then_some(1),
+                checked: (persona == "checker").then_some(ReviewChecked {
+                    kept: 1,
+                    joined: 0,
+                    dropped: 0,
+                }),
+                end: Some(ReviewEnd {
+                    score: Some(4),
+                    open: Some(1),
+                    why: None,
+                }),
             });
             assert_eq!(personas, expected);
             said.into_iter()

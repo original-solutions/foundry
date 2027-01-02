@@ -344,7 +344,7 @@ impl FactoryWork {
     }
 
     fn session(&self, session: &Session) -> bool {
-        session.director_thread || self.sessions.contains(&session.id)
+        session.director_thread || session.review.is_some() || self.sessions.contains(&session.id)
     }
 
     fn workspace(&self, workspace: WorkspaceId) -> bool {

@@ -21,7 +21,7 @@ fn of(persona: &str) -> ReviewSession {
         round: 2,
         persona: persona.into(),
         head: "a".repeat(40),
-        outcome: None,
+        ..ReviewSession::default()
     }
 }
 

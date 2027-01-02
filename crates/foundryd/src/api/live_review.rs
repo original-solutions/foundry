@@ -3,15 +3,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use foundry_proto::factory::Provider;
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
-use foundry_proto::record::{ReviewOutcome, ReviewSession};
+use foundry_proto::record::{ReviewEnd, ReviewOutcome, ReviewSession};
 use futures::future::BoxFuture;
 
 use super::live_seat;
-use crate::review_gate::run::{Opening, ReviewHost, STOPPED};
+use crate::review_gate::run::{Found, Opening, ReviewHost, Reviewed, STOPPED, count};
 use crate::seats::{FailedTurn, Look, Refused, SeatHost, Unsent};
 use crate::sessions::factory::{GateStart, REVIEW_EFFORT};
 use crate::sessions::message::Message;
-use crate::sessions::{Running, Sessions};
+use crate::sessions::{Judgement, Running, Sessions};
 
 use crate::workspaces::Workspaces;
 
@@ -27,13 +27,29 @@ pub(super) struct LiveReview {
     pub(super) started: Arc<AtomicBool>,
 }
 
-pub(super) async fn ended(sessions: Arc<Sessions>, running: Running, finished: bool) {
+fn judged(reviewed: &Result<Reviewed, String>, stopped: bool) -> Judgement {
+    match reviewed {
+        _ if stopped => Judgement::incomplete(STOPPED),
+        Err(why) => Judgement::incomplete(why),
+        Ok(reviewed) => Judgement {
+            outcome: ReviewOutcome::Finished,
+            end: Some(ReviewEnd {
+                score: Some(reviewed.score),
+                open: Some(count(reviewed.open.len())),
+                why: None,
+            }),
+        },
+    }
+}
+
+pub(super) async fn ended(
+    sessions: Arc<Sessions>,
+    running: Running,
+    reviewed: &Result<Reviewed, String>,
+    stopped: &AtomicBool,
+) {
     running
-        .ended(if finished {
-            ReviewOutcome::Finished
-        } else {
-            ReviewOutcome::Incomplete
-        })
+        .ended(judged(reviewed, stopped.load(Ordering::Relaxed)))
         .await;
     tokio::spawn(async move { sessions.expire_reviews().await });
 }
@@ -66,6 +82,7 @@ impl SeatHost for LiveReview {
         let name = named(self.of, &opening.name);
         let review = ReviewSession {
             persona: opening.persona,
+            panel: opening.panel,
             ..self.review.clone()
         };
         let started = self.started.clone();
@@ -107,6 +124,11 @@ impl ReviewHost for LiveReview {
     fn idle(&self, session: SessionId) -> BoxFuture<'static, bool> {
         let sessions = self.sessions.clone();
         Box::pin(async move { sessions.seat_idle(session).await })
+    }
+
+    fn found(&self, session: SessionId, found: Found) -> BoxFuture<'static, ()> {
+        let sessions = self.sessions.clone();
+        Box::pin(async move { sessions.found(session, found).await })
     }
 }
 

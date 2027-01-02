@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use foundry_proto::ids::{SessionId, WorkspaceId};
+use foundry_proto::record::{ReviewChecked, ReviewPersona};
 use futures::future::{BoxFuture, join_all, try_join_all};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,7 +18,7 @@ use super::mark::Mark;
 use super::material::{Material, Words};
 use super::patch::{Change, Heads};
 use super::quote::Texts;
-use super::rules::{Did, Held, settle, wanted};
+use super::rules::{Did, Held, How, Outcome, settle, wanted};
 use super::score::score;
 use crate::review_prompts::{Persona, Prompts};
 use crate::seats::{FailedTurn, Look, Refused, SeatHost, Seats, Unsent};
@@ -34,6 +35,45 @@ const LONGEST_REASON: usize = 300;
 pub(crate) struct Opening {
     pub(crate) persona: String,
     pub(crate) name: String,
+    pub(crate) panel: Vec<ReviewPersona>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Found {
+    Findings(u32),
+    Checked(ReviewChecked),
+}
+
+impl Found {
+    fn findings(found: &[Finding]) -> Self {
+        Self::Findings(count(found.len()))
+    }
+
+    fn checked(new: &[New], earlier: &[Earlier], outcome: &Outcome) -> Self {
+        let dropped = outcome
+            .did
+            .iter()
+            .filter(|did| {
+                did.left
+                    .as_ref()
+                    .is_some_and(|left| left.how == How::Dropped)
+            })
+            .count();
+        let kept = outcome
+            .open
+            .iter()
+            .filter(|held| earlier.iter().all(|one| one.id != held.id))
+            .count();
+        Self::Checked(ReviewChecked {
+            kept: count(kept),
+            joined: count(new.len().saturating_sub(kept + dropped)),
+            dropped: count(dropped),
+        })
+    }
+}
+
+pub(crate) fn count(many: usize) -> u32 {
+    u32::try_from(many).unwrap_or(u32::MAX)
 }
 
 pub(crate) trait ReviewHost: SeatHost<Start = Opening> {
@@ -42,6 +82,8 @@ pub(crate) trait ReviewHost: SeatHost<Start = Opening> {
     fn send(&self, session: SessionId, message: Message) -> BoxFuture<'static, Result<(), Unsent>>;
 
     fn idle(&self, session: SessionId) -> BoxFuture<'static, bool>;
+
+    fn found(&self, session: SessionId, found: Found) -> BoxFuture<'static, ()>;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -164,6 +206,14 @@ impl Review {
         let run = Run {
             seats: Seats::new(host, STOPPED),
             workspace: self.workspace,
+            panel: self
+                .personas
+                .iter()
+                .map(|one| ReviewPersona {
+                    id: one.id.clone(),
+                    name: one.name.clone(),
+                })
+                .collect(),
             mark,
             times: self.times,
             stopped: stopped.clone(),
@@ -217,6 +267,7 @@ enum Came<T> {
 struct Run<H: ReviewHost> {
     seats: Seats<H>,
     workspace: WorkspaceId,
+    panel: Vec<ReviewPersona>,
     mark: Mark,
     times: Times,
     stopped: Arc<AtomicBool>,
@@ -241,24 +292,30 @@ impl<H: ReviewHost> Run<H> {
             })
             .collect();
         let opened = join_all(tasks.iter().map(|task| self.open(task))).await;
-        let first = try_join_all(
-            tasks
-                .iter()
-                .zip(opened)
-                .map(|(task, opened)| self.answer(task, opened)),
-        )
+        let host = self.seats.host();
+        let first = try_join_all(tasks.iter().zip(opened).map(|(task, opened)| async move {
+            let (seat, findings) = self.answer(task, opened).await?;
+            let found = Found::findings(&findings);
+            host.found(seat.session, found).await;
+            Ok::<_, String>((seat, findings, found))
+        }))
         .await?;
-        let found = try_join_all(
-            tasks
-                .iter()
-                .zip(first)
-                .map(|(task, (seat, findings))| self.last(task, seat, findings)),
-        )
+        let found = try_join_all(tasks.iter().zip(first).map(
+            |(task, (seat, findings, before))| async move {
+                let session = seat.session;
+                let findings = self.last(task, seat, findings).await?;
+                let found = Found::findings(&findings);
+                if found != before {
+                    host.found(session, found).await;
+                }
+                Ok::<_, String>(findings)
+            },
+        ))
         .await?;
         let (personas, new) = numbered(&review.personas, found);
         let earlier = &material.earlier;
         let checked = !new.is_empty() || earlier.iter().any(|one| one.state == State::Open);
-        let (answer, texts) = if checked {
+        let (answer, texts, checker) = if checked {
             let task = Task {
                 id: CHECKER_ID,
                 who: CHECKER,
@@ -268,13 +325,18 @@ impl<H: ReviewHost> Run<H> {
             };
             let opened = self.open(&task).await;
             let (seat, answer) = self.answer(&task, opened).await?;
+            let session = seat.session;
             let answer = self.last(&task, seat, answer).await?;
             let texts = texts(wanted(&answer)).await?;
-            (answer, texts)
+            (answer, texts, Some(session))
         } else {
-            (Checked::default(), Texts::default())
+            (Checked::default(), Texts::default(), None)
         };
         let outcome = settle(&answer, &new, earlier, &texts);
+        if let Some(session) = checker {
+            host.found(session, Found::checked(&new, earlier, &outcome))
+                .await;
+        }
         Ok(Reviewed {
             personas,
             checked,
@@ -297,6 +359,7 @@ impl<H: ReviewHost> Run<H> {
                 Opening {
                     persona: task.id.to_owned(),
                     name: task.who.to_owned(),
+                    panel: self.panel.clone(),
                 },
                 task.first.clone(),
                 &self.stopped,

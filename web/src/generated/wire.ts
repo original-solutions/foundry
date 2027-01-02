@@ -258,11 +258,17 @@ export type Rec<T> = { owner: MachineId, version: number, deleted: boolean, body
 
 export type Returned = { re_add?: ReAddId, stamp: Stamp, vouched?: Stamp, };
 
+export type ReviewChecked = { kept: number, joined: number, dropped?: number, };
+
+export type ReviewEnd = { score?: number, open?: number, why?: string, };
+
 export type ReviewGateSettings = { built_in?: boolean, personas?: { [key in string]: PersonaEdit }, shared?: PromptText, checker?: PromptText, };
 
 export type ReviewOutcome = "finished" | "incomplete" | "unknown";
 
-export type ReviewSession = { pull_request?: number, round: number, persona: string, head: string, outcome?: ReviewOutcome, };
+export type ReviewPersona = { id: string, name: string, };
+
+export type ReviewSession = { pull_request?: number, round: number, persona: string, head: string, outcome?: ReviewOutcome, pr_round?: number, panel?: Array<ReviewPersona>, findings?: number, checked?: ReviewChecked, end?: ReviewEnd, };
 
 export type RulingEnd = "before_post" | "posting" | "finished" | "unknown";
 

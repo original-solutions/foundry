@@ -816,6 +816,7 @@ mod reviewed_without_a_branch {
                     persona: "security".into(),
                     head,
                     outcome: Some(ReviewOutcome::Finished),
+                    ..ReviewSession::default()
                 }),
                 ..Session::fixture()
             },

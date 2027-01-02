@@ -4,12 +4,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
-use foundry_proto::record::{AnyRecord, Record, ReviewOutcome, ReviewSession, Session};
+use foundry_proto::record::{AnyRecord, Record, ReviewEnd, ReviewOutcome, ReviewSession, Session};
 
 use super::expiry::{ended_for, past_window};
 use super::transcripts::{self, Left, Removed};
 use super::unsettle::{Turn, terminal_there};
 use super::{Backoff, Inner, SessionError, Sessions, blocking, is_busy, lock, told};
+use crate::review_gate::run::Found;
 use crate::store::{SessionRows, Store, StoreError, UnreadableSession};
 
 pub(super) const DELETED_A_PASS: usize = 50;
@@ -17,6 +18,39 @@ pub(super) const FAILED_A_PASS: usize = 100;
 const CLAUDE_KEEPS_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub(super) const STILL_RUNNING: &str =
     "its review is still running; it can be resumed once the review has ended";
+
+pub(crate) const BROKE_OFF: &str = "the review broke off before it ended";
+
+#[derive(Clone)]
+pub(crate) struct Judgement {
+    pub(crate) outcome: ReviewOutcome,
+    pub(crate) end: Option<ReviewEnd>,
+}
+
+impl From<ReviewOutcome> for Judgement {
+    fn from(outcome: ReviewOutcome) -> Self {
+        Self { outcome, end: None }
+    }
+}
+
+impl Judgement {
+    pub(crate) fn incomplete(why: &str) -> Self {
+        Self {
+            outcome: ReviewOutcome::Incomplete,
+            end: Some(ReviewEnd {
+                why: Some(why.to_owned()),
+                ..ReviewEnd::default()
+            }),
+        }
+    }
+
+    fn of(self, review: &mut ReviewSession) {
+        if review.outcome.is_none() {
+            review.outcome = Some(self.outcome);
+            review.end = self.end;
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Reviews {
@@ -227,16 +261,6 @@ fn all_due(
     Ok((due, conversations))
 }
 
-fn judged(body: Session, outcome: ReviewOutcome) -> Session {
-    Session {
-        review: body.review.map(|review| ReviewSession {
-            outcome: review.outcome.or(Some(outcome)),
-            ..review
-        }),
-        ..body
-    }
-}
-
 pub(super) fn unjudged(body: &Session) -> bool {
     body.review
         .as_ref()
@@ -249,8 +273,9 @@ pub struct Running {
 }
 
 impl Running {
-    pub async fn ended(self, outcome: ReviewOutcome) {
-        let Err(error) = self.judge(outcome).await else {
+    pub(crate) async fn ended(self, how: impl Into<Judgement>) {
+        let how = how.into();
+        let Err(error) = self.judge(&how).await else {
             return;
         };
         tracing::warn!(workspace = %self.workspace, %error, "how a review ended was not written on its sessions; trying again");
@@ -258,14 +283,14 @@ impl Running {
             let mut backoff = Backoff::new();
             loop {
                 tokio::time::sleep(backoff.next_wait()).await;
-                if self.judge(outcome).await.is_ok() {
+                if self.judge(&how).await.is_ok() {
                     return;
                 }
             }
         });
     }
 
-    async fn judge(&self, outcome: ReviewOutcome) -> Result<(), SessionError> {
+    async fn judge(&self, how: &Judgement) -> Result<(), SessionError> {
         let workspace = self.workspace;
         let found = self
             .inner
@@ -273,7 +298,7 @@ impl Running {
             .await?;
         let mut failed = None;
         for (id, _) in found {
-            if let Err(error) = self.inner.judge_one(id, outcome).await {
+            if let Err(error) = self.inner.judge_one(id, how.clone()).await {
                 failed.get_or_insert(error);
             }
         }
@@ -294,6 +319,19 @@ impl Drop for Running {
 }
 
 impl Sessions {
+    pub(crate) async fn found(&self, id: SessionId, found: Found) {
+        let written = self
+            .inner
+            .on_review(id, move |review| match found {
+                Found::Findings(findings) => review.findings = Some(findings),
+                Found::Checked(checked) => review.checked = Some(checked),
+            })
+            .await;
+        if let Err(error) = written {
+            tracing::warn!(session = %id, %error, "what a review's session found was not written on it");
+        }
+    }
+
     pub async fn next_round(
         &self,
         project: ProjectId,
@@ -383,7 +421,9 @@ impl Sessions {
 
     async fn end_one_forsaken(&self, id: SessionId) -> Result<(), SessionError> {
         self.end_factory_session(id).await?;
-        self.inner.judge_one(id, ReviewOutcome::Incomplete).await
+        self.inner
+            .judge_one(id, Judgement::incomplete(BROKE_OFF))
+            .await
     }
 
     pub(super) async fn delete_review_session(
@@ -500,11 +540,23 @@ impl Inner {
         .await
     }
 
-    async fn judge_one(&self, id: SessionId, outcome: ReviewOutcome) -> Result<(), SessionError> {
+    async fn judge_one(&self, id: SessionId, how: Judgement) -> Result<(), SessionError> {
+        self.on_review(id, move |review| how.of(review)).await
+    }
+
+    async fn on_review(
+        &self,
+        id: SessionId,
+        change: impl FnOnce(&mut ReviewSession) + Send + 'static,
+    ) -> Result<(), SessionError> {
         if let Some(live) = self.live(id) {
             let mut body = live.body.lock().await;
             if self.is_live(&live) {
-                let changed = judged(body.clone(), outcome);
+                let mut changed = body.clone();
+                let Some(review) = changed.review.as_mut() else {
+                    return Ok(());
+                };
+                change(review);
                 self.write(changed.clone()).await?;
                 *body = changed;
                 return Ok(());
@@ -512,18 +564,22 @@ impl Inner {
         }
         let me = self.me;
         self.on_store(move |store| {
-            let Some(record) = store.session(id)? else {
+            let Some(mut record) = store.session(id)? else {
                 return Ok(());
             };
             if record.owner != me || record.deleted {
                 return Ok(());
             }
+            let Some(review) = record.body.review.as_mut() else {
+                return Ok(());
+            };
+            change(review);
             store.write_own(|version| {
                 AnyRecord::Session(Record {
                     owner: me,
                     version,
                     deleted: false,
-                    body: judged(record.body, outcome),
+                    body: record.body,
                 })
             })?;
             Ok(())

@@ -6088,6 +6088,7 @@ mod review_seats_and_the_session_limit {
                     persona: persona.into(),
                     head: "a".repeat(40),
                     outcome,
+                    ..ReviewSession::default()
                 }),
                 ..Session::fixture()
             },
