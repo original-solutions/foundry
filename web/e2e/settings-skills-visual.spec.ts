@@ -32,17 +32,21 @@ const lessons = skills.flatMap(({ name, lessons }) =>
   })),
 );
 
-const test = settingsTest({
-  frames: ["skills"],
-  now: fleet.now,
-  api: { ...fleet.api, "GET /api/lessons": { lessons } },
-  snapshot: {
-    ...snapshot,
-    protocol,
-    protocols: Object.fromEntries(snapshot.settings.machines.map((one) => [one.id, protocol])),
-    held: { [me]: { ...snapshot.held[me], hub: skills.map(({ name, description }) => ({ name, description })), writes_lessons: true } },
-  } as unknown as Snapshot,
-});
+const skillsTest = (writes: { writes_lessons?: true }) =>
+  settingsTest({
+    frames: ["skills"],
+    now: fleet.now,
+    api: { ...fleet.api, "GET /api/lessons": { lessons } },
+    snapshot: {
+      ...snapshot,
+      protocol,
+      protocols: Object.fromEntries(snapshot.settings.machines.map((one) => [one.id, protocol])),
+      held: { [me]: { ...snapshot.held[me], hub: skills.map(({ name, description }) => ({ name, description })), ...writes } },
+    } as unknown as Snapshot,
+  });
+
+const test = skillsTest({ writes_lessons: true });
+const noWriterTest = skillsTest({});
 
 const INTRO = "Named by slash command. Claude sessions use their own machine's skills.";
 
@@ -188,4 +192,28 @@ for (const width of [390, 1440]) {
     );
     expect(showing).toEqual([]);
   });
+}
+
+for (const theme of themes) {
+  for (const width of [390, 1440]) {
+    noWriterTest(`${theme}: with no machine writing lessons, the command and its Copy button fit the band at ${width} wide`, async ({ page, guard }, info) => {
+      await page.setViewportSize({ width, height: 1024 });
+      const pane = await openSettings(page, guard, theme, "/settings/skills");
+      const band = pane.getByRole("region", { name: "Lessons" });
+      await expect(band).toContainText("No machine writes lessons yet.");
+      const command = band.getByText("foundryd lessons write-here on", { exact: true });
+      const copy = band.getByRole("button", { name: "Copy foundryd lessons write-here on" });
+      await expect(copy).toHaveText("Copy");
+      await expect(command).toHaveCSS("font-family", /JetBrains Mono/);
+      const textColour = await pane.getByRole("heading", { name: "Skills" }).evaluate((one) => getComputedStyle(one).color);
+      await expect(command).toHaveCSS("color", textColour);
+      const box = band.getByTestId("lessons-command");
+      await expectInside(band, [box]);
+      await expectInside(box, [command, copy]);
+      expect(await command.evaluate((one) => one.getClientRects().length), "the command is on one line").toBe(1);
+      expect(await sideways(pane)).toBe(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+      await page.screenshot({ path: info.outputPath(`skills-no-writer-${width}-${theme}.png`) });
+    });
+  }
 }
