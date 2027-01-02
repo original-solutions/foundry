@@ -122,10 +122,15 @@ export interface Sent {
   accounts: AccountSettings;
 }
 
-export function useEdits(seq: number, saved: AccountSettings | undefined) {
+export function useEdits(seq: number, saved: AccountSettings | undefined, open = true) {
   const [sent, setSent] = useState<Sent>();
   const [refusal, setRefusal] = useState<Refused>();
+  const [was, setWas] = useState(open);
   const busy = useRef(false);
+  if (was !== open) {
+    setWas(open);
+    if (!open) setRefusal(undefined);
+  }
   if (sent !== undefined && sent.seq !== seq) setSent(undefined);
   const shown = sent?.seq === seq ? sent.accounts : saved;
   const edit = useMutation({
@@ -154,8 +159,8 @@ export function useEdits(seq: number, saved: AccountSettings | undefined) {
 
 const SharedEdits = createContext<ReturnType<typeof useEdits> | undefined>(undefined);
 
-export function AccountEdits({ settings, children }: { settings: PageProps["state"]["settings"]; children: ReactNode }) {
-  return <SharedEdits value={useEdits(settings.seq, settings.accounts)}>{children}</SharedEdits>;
+export function AccountEdits({ settings, open, children }: { settings: PageProps["state"]["settings"]; open: boolean; children: ReactNode }) {
+  return <SharedEdits value={useEdits(settings.seq, settings.accounts, open)}>{children}</SharedEdits>;
 }
 
 export interface Ordered {

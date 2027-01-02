@@ -1,13 +1,13 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeMenu, menuWords, openRowMenu, problemLines } from "./test-accounts";
-import type { SharedSettings } from "./api";
+import type { AnyRecord, SharedSettings } from "./api";
 import { emptyState, type FleetState, type MachineView } from "./fleet";
 import { ACCOUNTS_SINCE, ANTIGRAVITY_SINCE, INSTALL_CLI_SINCE } from "./generated/limits";
 import type { AccountRecord } from "./generated/wire";
 import { SettingsAccountAccess } from "./SettingsAccountAccess";
 import { SettingsAccounts } from "./SettingsAccounts";
-import { settings } from "./test-fixtures";
+import { session, settings } from "./test-fixtures";
 import { endTest, FakeSocket, json, mockFetch, pageProps, renderApp, withFleet } from "./test-utils";
 
 beforeEach(() => {
@@ -30,11 +30,16 @@ const record = (provider: "claude" | "codex" | "grok", owner: string, email: str
 });
 const order = (emails: string[], disabled: string[] = []) => ({ accounts: { providers: { claude: { order: emails.map((e) => `org/${e}`), disabled: disabled.map((e) => `org/${e}`) } } } });
 
-const page = (Shown: typeof SettingsAccounts, accounts: AccountRecord[], shared?: Partial<SharedSettings>, w5 = INSTALL_CLI_SINCE, held: FleetState["held"] = {}) =>
+const page = (Shown: typeof SettingsAccounts, accounts: AccountRecord[], shared?: Partial<SharedSettings>, w5 = INSTALL_CLI_SINCE, held: FleetState["held"] = {}, records: AnyRecord[] = []) =>
   renderApp(
-    withFleet(<Shown {...pageProps({ state: { ...emptyState, synced: true, accounts, records: [], settings: settings(shared), held, protocols: { w5 }, protocol: INSTALL_CLI_SINCE }, machines: [machine("w4"), { ...machine("w5"), acting: true }], here: "w4" })} />),
+    withFleet(<Shown {...pageProps({ state: { ...emptyState, synced: true, accounts, records, settings: settings(shared), held, protocols: { w5 }, protocol: INSTALL_CLI_SINCE }, machines: [machine("w4"), { ...machine("w5"), acting: true }], here: "w4" })} />),
     Shown === SettingsAccounts ? "/settings/accounts" : "/settings/accounts/access",
   );
+const ran = (owner: string, terminal: string, identity: string): AnyRecord => {
+  const made = session(owner, `s-${terminal}`, "ws", terminal);
+  if (made.kind !== "session") throw new Error("not a session");
+  return { ...made, body: { ...made.body, account: { identity, directory: "/h" } } };
+};
 const list = (name: string) => screen.getByRole("list", { name });
 const rows = (name: string) => within(list(name)).getAllByRole("listitem");
 const names = (name: string) => within(list(name)).getAllByTestId("account-email").map((e) => e.textContent);
@@ -54,8 +59,16 @@ describe("AI accounts on a phone", () => {
     expect(rows("Claude accounts").map((li) => li.textContent)).toEqual(["01workFirst choice2 machines", "02home1 machine"]);
     expect(rows("Codex accounts").map((li) => li.textContent)).toEqual(["01teamFirst choice1 machine"]);
     expect(screen.getByRole("link", { name: "1 disabled" }).getAttribute("href")).toBe("/settings/accounts/access");
-    expect(screen.getByRole("link", { name: "Grok and provider access" }).getAttribute("href")).toBe("/settings/accounts/access");
-    expect(screen.getByRole("link", { name: "Machine sign-ins" }).getAttribute("href")).toBe("/settings/machines");
+  });
+
+  it("ends with a list of the two other pages, each row with its focus ring inside the card", async () => {
+    await page(SettingsAccounts, []);
+    const links = within(screen.getByRole("navigation", { name: "More about accounts" })).getAllByRole("listitem").map((item) => within(item).getByRole("link"));
+    expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
+      ["Grok and provider access", "/settings/accounts/access"],
+      ["Machine sign-ins", "/settings/machines"],
+    ]);
+    for (const link of links) expect(link.className).toContain("focus-visible:after:-outline-offset-2");
   });
 
   it("keeps a phone's margins and lets a long account name shorten", async () => {
@@ -86,6 +99,27 @@ describe("AI accounts on a phone", () => {
     const modal = within(await screen.findByTestId("add-account-modal"));
     await waitFor(() => expect(modal.getByText(/work/)).toBeTruthy());
     expect(modal.getByRole("button", { name: "Machine name-w5" })).toBeTruthy();
+  });
+
+  it("opens the session a failed Claude account ran in, from Try again on its machine", async () => {
+    await page(SettingsAccounts, [record("claude", "w4", "work", { status: "failed" })], undefined, INSTALL_CLI_SINCE, {}, [ran("w4", "t9", "org/work"), ran("w5", "t5", "org/work")]);
+    openLine(rows("Claude accounts")[0]);
+    expect(screen.getByRole("menuitem", { name: "Try again on name-w4" }).getAttribute("href")).toBe("/terminals/t9");
+    expect(menuWords()).toEqual(["Try again on name-w4", "Sign in on name-w5", "Disable", "Remove"]);
+  });
+
+  it.each([
+    ["claude", "signed_out", "Claude accounts"],
+    ["codex", "signed_out", "Codex accounts"],
+    ["codex", "failed", "Codex accounts"],
+  ] as const)("signs a %s account that is %s in again on its machine", async (provider, status, label) => {
+    await page(SettingsAccounts, [record(provider, "w4", "kim@acme.dev", { status })]);
+    openLine(rows(label)[0]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sign in again on name-w4" }));
+    const dialog = await screen.findByTestId("add-account-modal");
+    const modal = within(dialog);
+    expect(dialog.textContent).toContain("kim@acme.dev");
+    expect(modal.getByRole("button", { name: "Machine name-w4" })).toBeTruthy();
   });
 
   it("offers no Antigravity sign-in on a machine with an older Foundry", async () => {

@@ -107,7 +107,7 @@ export function SettingsPage({ notify, machines, here, state, onSchedule, onKeys
       </nav>
       <SettingsBack groups={groups} where={where} parent={parentOf({ category, machine, watching, access, workflow: project !== undefined, open })} />
       <div ref={content} data-testid="settings-content" className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">
-        <AccountEdits settings={props.state.settings}>
+        <AccountEdits settings={props.state.settings} open={category === "accounts"}>
           {category === "accounts" ? (
             access ? (
               <SettingsAccountAccess {...props} />

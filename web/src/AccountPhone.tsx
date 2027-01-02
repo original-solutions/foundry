@@ -1,4 +1,4 @@
-import { Link, type LinkProps } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { DropdownMenu } from "radix-ui";
 import { useId, useRef, type ReactNode } from "react";
 import { AccessSwitch, accessLines, antigravityLines, machinesOf, useGrokLines, type AccessLine } from "./accessRows";
@@ -10,7 +10,7 @@ import { asksSignIn, MenuContent, ProblemLines, Retry, RowItems, signInTo } from
 import { eachMachine, menuItem, Refusal, type Accounts, type Ordered } from "./accountParts";
 import { providerLabel } from "./accounts";
 import { DisabledLine } from "./AccountTable";
-import { PhoneHeading, phoneCard, phoneLink, phoneRow, phoneSub } from "./MachinePhone";
+import { PhoneHeading, PhoneWay, phoneCard, phoneLink, phoneOverlay, phoneRow, phoneSub } from "./MachinePhone";
 import { LockedReason } from "./SettingsFactory";
 import { ChevronRightIcon } from "./workflowIcons";
 
@@ -50,7 +50,7 @@ function CellLine({ accounts, row, cell }: { accounts: Accounts; row: TableRow; 
         </DropdownMenu.Item>
       )}
       {signIn && (
-        <DropdownMenu.Item className={menuItem} onSelect={() => (identity ? accounts.setAdding(signInTo(row, cell.state === "sign_in" ? cell : { ...cell, state: "signed_out" })) : accounts.signInToAntigravity(cell.machine))}>
+        <DropdownMenu.Item className={menuItem} onSelect={() => (identity ? accounts.setAdding(signInTo(row, cell)) : accounts.signInToAntigravity(cell.machine))}>
           {`${cell.state === "sign_in" ? "Sign in" : "Sign in again"} on ${cell.machine.name}`}
         </DropdownMenu.Item>
       )}
@@ -121,15 +121,6 @@ function ProviderList({ accounts, label, rows, ordered }: { accounts: Accounts; 
   );
 }
 
-function CardLink({ children, ...rest }: { children: ReactNode } & LinkProps) {
-  return (
-    <Link {...rest} className={`${phoneRow} h-[54px] justify-between text-[15px] text-(--set-text) ${focusRing}`}>
-      <span>{children}</span>
-      <ChevronRightIcon className="text-(--set-dim)" />
-    </Link>
-  );
-}
-
 export function PhoneAccounts({ accounts }: { accounts: Accounts }) {
   const claude = accountRows(accounts, "claude");
   const codex = accountRows(accounts, "codex");
@@ -177,13 +168,19 @@ export function PhoneAccounts({ accounts }: { accounts: Accounts }) {
         <p className={words}>Each machine uses its active Google login. Run /logout to switch accounts.</p>
         <p className={words}>Claude accounts have separate homes. CLAUDE.md, MCP servers and commands in ~/.claude don’t carry over.</p>
       </div>
-      <nav aria-label="More about accounts" className={phoneCard}>
-        <CardLink to="/settings/accounts/access">
-          Grok and provider access
-        </CardLink>
-        <CardLink to="/settings/$category" params={{ category: "machines" }}>
-          Machine sign-ins
-        </CardLink>
+      <nav aria-label="More about accounts">
+        <ul className={phoneCard}>
+          <PhoneWay>
+            <Link to="/settings/accounts/access" className={phoneOverlay}>
+              Grok and provider access
+            </Link>
+          </PhoneWay>
+          <PhoneWay>
+            <Link to="/settings/$category" params={{ category: "machines" }} className={phoneOverlay}>
+              Machine sign-ins
+            </Link>
+          </PhoneWay>
+        </ul>
       </nav>
     </div>
   );
