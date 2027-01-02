@@ -779,6 +779,24 @@ mod hooks {
     }
 
     #[tokio::test]
+    async fn a_failed_turn_that_lists_a_running_subagent_reads_failed() {
+        let grok = Grok::new(PROMPTED).await;
+        let (_, id, conversation) = grok.at_work(AccountStatus::Ready).await;
+        let failed = with(
+            failure(&conversation, "p2", "server_error"),
+            json!({"backgroundTasks": [{"type": "subagent", "status": "running"}]}),
+        );
+        for payload in [prompted(&conversation, "p2"), failed] {
+            assert_eq!(grok.send(id, &payload).await, 204);
+        }
+        assert_eq!(grok.f.state(id), Some(SessionState::Idle));
+        let trail = grok.f.sessions.trail(id).unwrap();
+        let end = serde_json::to_value(trail.last().unwrap()).unwrap();
+        assert_eq!(end["kind"], "done");
+        assert_eq!(end["outcome"], "failed");
+    }
+
+    #[tokio::test]
     async fn a_failure_while_a_subagent_waits_marks_its_step_and_leaves_a_stuck_session_stuck() {
         let grok = Grok::new(PROMPTED).await;
         let (_, id, conversation) = grok.at_work(AccountStatus::Ready).await;

@@ -144,6 +144,32 @@ async fn a_failure_after_its_turn_ended_marks_its_step_and_the_session_stays_idl
 }
 
 #[tokio::test]
+async fn a_failure_after_a_background_agents_notice_ends_the_wait_of_a_turn_that_goes_on() {
+    let f = Fixture::new(TURN_OF_TWO).await;
+    let id = two_running(&f).await;
+    for hook in [
+        json!({
+            "hook_event_name": "Stop",
+            "last_assistant_message": "Both run.",
+            "background_tasks": [{"type": "subagent", "status": "running"}],
+        }),
+        json!({"hook_event_name": "UserPromptSubmit", "prompt": "<task-notification>"}),
+        json!({
+            "hook_event_name": "Notification",
+            "notification_type": "permission_prompt",
+            "message": "Claude needs your permission",
+        }),
+    ] {
+        takes(&f, id, hook).await;
+    }
+    assert_eq!(f.state(id), Some(SessionState::WaitingForYou));
+
+    takes(&f, id, fails("two", "Exit code 1")).await;
+    assert_eq!(steps(&f, id)[2]["outcome"], "failed");
+    assert_eq!(f.state(id), Some(SessionState::Working));
+}
+
+#[tokio::test]
 async fn a_second_start_with_a_known_id_adds_no_step() {
     let f = Fixture::new(TURN_OF_TWO).await;
     let id = two_running(&f).await;
