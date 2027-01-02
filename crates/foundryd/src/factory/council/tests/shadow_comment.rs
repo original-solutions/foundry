@@ -100,7 +100,7 @@ fn hidden(facts: &MergeFacts, open: &[&Held], hide: &dyn Fn(&str) -> String) -> 
         win: Some(Win::High),
         risk: Some(Risk::Low),
     }];
-    shadow_text(facts, &seats, &[], open, hide)
+    shadow_text(facts, &seats, &[], &[], open, hide)
 }
 
 fn held(id: &str, text: &str) -> Held {
@@ -419,4 +419,63 @@ fn a_record_after_a_review_holds_what_the_review_opened_and_closed() {
     assert_eq!(after.get("c1").unwrap().state, State::Closed);
     assert_eq!(after.next_free(), 3);
     assert_eq!(record.open(), ["c1"]);
+}
+
+#[test]
+fn a_reason_with_an_account_and_a_machine_reaches_no_comment() {
+    use foundry_proto::director_thread::CouncilAbsent;
+    use foundry_proto::factory::Provider;
+    use foundry_proto::settings::CouncilLens;
+
+    let absent = |provider, reason: &str| CouncilAbsent {
+        provider,
+        reason: reason.to_owned(),
+    };
+    let missing = [
+        absent(
+            Provider::Grok,
+            "work@example.com is not signed in on studio-mac",
+        ),
+        absent(
+            Provider::Grok,
+            "home@example.com is not signed in on studio-mac",
+        ),
+        absent(Provider::Codex, "studio-mac has no Codex CLI"),
+    ];
+    let started = [CouncilLens::Correctness, CouncilLens::Intent].map(|lens| CouncilSeatStart {
+        lens,
+        provider: Provider::Claude,
+        model: "opus".to_owned(),
+        effort: "high".to_owned(),
+        account: None,
+        added: None,
+    });
+    let same = str::to_owned;
+    let review = record_text(
+        &Posted {
+            repo: REPO,
+            review: 1,
+            head: HEAD,
+            base: BASE,
+            seats: &[],
+            started: &started,
+            missing: &missing,
+            open: &[],
+            passed: true,
+        },
+        &same,
+    );
+    for comment in [
+        review,
+        shadow_text(&facts(), &[], &started, &missing, &[], &same),
+        shadow_text_while_queued(None, &[], &started, &missing, &[], &same),
+    ] {
+        assert!(
+            comment.contains("2 of 5 seats ran. Grok: not available. Codex: not available."),
+            "{comment}"
+        );
+        for private in ["example.com", "studio-mac", "signed in"] {
+            assert!(!comment.contains(private), "{private}: {comment}");
+        }
+    }
 }

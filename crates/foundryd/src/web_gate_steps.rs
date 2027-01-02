@@ -156,6 +156,7 @@ fn steps() -> Vec<Step> {
                     added: None,
                 })
                 .collect(),
+            missing: Vec::new(),
         },
         Step::CouncilEnded {
             k: 18,

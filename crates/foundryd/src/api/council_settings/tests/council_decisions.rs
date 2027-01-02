@@ -65,6 +65,28 @@ fn budget() -> AddedLens {
     }
 }
 
+fn on_another_grok() -> CouncilSeat {
+    let mut seat = on_grok();
+    if let Some(agent) = seat.agent.as_mut() {
+        agent.model = "grok-other".into();
+    }
+    seat
+}
+
+fn every_seat_on(account: &IdentityKey) -> CouncilSettings {
+    let council = whole_council();
+    let seats = council.seats().to_vec();
+    seats.into_iter().fold(council, |council, held| {
+        council.with(
+            held.lens,
+            CouncilSeat {
+                account: Some(account.clone()),
+                ..on_grok()
+            },
+        )
+    })
+}
+
 fn whole_council() -> CouncilSettings {
     let mut council = CouncilSettings::default();
     council.members = vec![on_claude("opus"), on_grok()];
@@ -526,7 +548,9 @@ mod gate {
                 "gate"
             )
         );
-        served.hold(whole_council());
+        let mut groks = whole_council();
+        groks.members = vec![on_grok(), on_another_grok()];
+        served.hold(groks);
         able(&served, &[]);
         assert_eq!(
             served.refused(advises.clone()).await,
@@ -541,17 +565,20 @@ mod gate {
     }
 
     #[tokio::test]
+    async fn advises_is_taken_while_one_member_and_one_seat_are_available() {
+        let served = Served::new().await;
+        able(&served, &[]);
+        served.hold(whole_council().with(CouncilLens::Intent, on_grok()));
+        let advises = json!({ "gate": "advises" });
+        assert_eq!(saved(&served, advises).await.gate, CouncilGate::Advises);
+    }
+
+    #[tokio::test]
     async fn advises_is_refused_while_no_machine_can_run_the_seats() {
         let served = Served::new().await;
         able(&served, &["one@example.com"]);
         let other = IdentityKey::new("org-1", "two@example.com");
-        let mut council = whole_council().with(
-            CouncilLens::Intent,
-            CouncilSeat {
-                account: Some(other.clone()),
-                ..on_grok()
-            },
-        );
+        let mut council = every_seat_on(&other);
         served.hold(council.clone());
         assert_eq!(
             served.refused(json!({ "gate": "advises" })).await,
@@ -850,7 +877,7 @@ mod what_the_members_lack {
         able(&served, &[]);
         assert_eq!(
             lacks(&served).await,
-            missing("no Grok account is signed in")
+            json!({ "notice": "1 of 2 members can run now. Grok: no machine is signed in." })
         );
 
         able(&served, &["two@example.com"]);
@@ -858,6 +885,15 @@ mod what_the_members_lack {
 
         let mut council = whole_council();
         council.members[1] = with_account(on_grok());
+        served.hold(council.clone());
+        assert_eq!(
+            lacks(&served).await,
+            json!({
+                "notice": "1 of 2 members can run now. Grok: one@example.com is not signed in.",
+            })
+        );
+
+        council.members[0] = with_account(on_another_grok());
         served.hold(council);
         assert_eq!(
             lacks(&served).await,
@@ -877,8 +913,8 @@ mod what_the_members_lack {
 
 mod newest_question {
     use foundry_proto::director_thread::{
-        CouncilAsked, CouncilVote, DirectorAct, DirectorAction, DirectorActionState, DirectorIssue,
-        DirectorMessageId,
+        CouncilAbsent, CouncilAsked, CouncilMember, CouncilVote, DirectorAct, DirectorAction,
+        DirectorActionState, DirectorIssue, DirectorMessageId,
     };
     use foundry_proto::factory::RunId;
     use foundry_proto::ids::ProjectId;
@@ -896,7 +932,39 @@ mod newest_question {
         }
     }
 
+    fn member(name: &str) -> CouncilMember {
+        CouncilMember {
+            name: name.into(),
+            provider: Provider::Claude,
+            model: "opus".into(),
+            effort: "high".into(),
+            account: None,
+        }
+    }
+
+    fn voted(decided: Option<u32>) -> CouncilAsked {
+        CouncilAsked {
+            turn_at: Some("2027-01-02T10:00:00Z".into()),
+            votes: vec![
+                vote("Member 01", 1),
+                vote("Member 02", decided.unwrap_or(2)),
+            ],
+            decided,
+            ..CouncilAsked::default()
+        }
+    }
+
     fn asks(served: &Served, seq: u64, question: &str, decided: Option<u32>, run: Option<RunId>) {
+        asks_with(served, seq, question, run, voted(decided));
+    }
+
+    fn asks_with(
+        served: &Served,
+        seq: u64,
+        question: &str,
+        run: Option<RunId>,
+        asked: CouncilAsked,
+    ) {
         let mut store = served.store.lock().unwrap();
         let me = store.settings().unwrap().machines[0].id;
         let action = DirectorAction {
@@ -921,21 +989,13 @@ mod newest_question {
             before: None,
             releases: Vec::new(),
             result: None,
-            council: Some(CouncilAsked {
-                turn_at: Some("2027-01-02T10:00:00Z".into()),
-                votes: vec![
-                    vote("Member 01", 1),
-                    vote("Member 02", decided.unwrap_or(2)),
-                ],
-                decided,
-                ..CouncilAsked::default()
-            }),
-            state: match decided {
+            state: match asked.decided {
                 Some(_) => DirectorActionState::Done,
                 None => DirectorActionState::Refused {
                     reason: "The members did not agree.".into(),
                 },
             },
+            council: Some(asked),
         };
         store
             .write_own_factory(me, FactoryBody::DirectorAction(action))
@@ -993,6 +1053,27 @@ mod newest_question {
     }
 
     #[tokio::test]
+    async fn a_question_some_members_missed_keeps_how_many_ran_and_why() {
+        let served = Served::new().await;
+        let asked = CouncilAsked {
+            members: vec![member("Member 01"), member("Member 02")],
+            missing: vec![CouncilAbsent {
+                provider: Provider::Grok,
+                reason: "not signed in".into(),
+            }],
+            ..voted(Some(1))
+        };
+        asks_with(&served, 4, "Keep the field?", None, asked);
+        able(&served, &["one@example.com"]);
+        let shown = newest(&served).await;
+        assert_eq!(shown["ran"], 2);
+        assert_eq!(
+            shown["missing"],
+            json!([{ "provider": "grok", "reason": "not signed in" }])
+        );
+    }
+
+    #[tokio::test]
     async fn a_question_about_a_run_shows_the_issue_of_the_run() {
         let served = Served::new().await;
         let run = RunId::new("acme/app", 9, 1).unwrap();
@@ -1037,7 +1118,20 @@ mod what_the_review_seats_lack {
     async fn the_account_no_machine_has_is_named_though_the_members_are_ready() {
         let served = Served::new().await;
         able(&served, &["two@example.com"]);
-        served.hold(whole_council().with(CouncilLens::Intent, with_account(on_grok())));
+        let council = whole_council().with(CouncilLens::Intent, with_account(on_grok()));
+        let seats = council.seats().len();
+        served.hold(council);
+        assert_eq!(
+            lacks(&served).await,
+            json!({
+                "notice": format!(
+                    "{} of {seats} seats can run now. Grok: one@example.com is not signed in.",
+                    seats - 1
+                ),
+            })
+        );
+
+        served.hold(every_seat_on(&account()));
         assert_eq!(
             lacks(&served).await,
             json!({ "missing": "No machine can run the council's seats: one@example.com is not signed in." })

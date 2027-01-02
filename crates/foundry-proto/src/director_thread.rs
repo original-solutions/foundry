@@ -1195,6 +1195,8 @@ mod council_question {
                 given_at: Some("2027-01-02T09:01:00.000Z".into()),
                 given_back: 0,
                 machine: Some(MachineId(Uuid::from_u128(3))),
+                members: Vec::new(),
+                missing: Vec::new(),
                 votes: vec![vote(Some(2)), vote(None)],
                 decided: None,
             }),

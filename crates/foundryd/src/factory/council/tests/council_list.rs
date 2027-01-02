@@ -64,6 +64,7 @@ fn record_of(started: &[CouncilSeatStart], seats: &[CouncilSeatEnd], open: &[Hel
             base: HEAD,
             seats,
             started,
+            missing: &[],
             open: &open.iter().collect::<Vec<_>>(),
             passed: false,
         },

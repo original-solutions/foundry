@@ -804,13 +804,15 @@ mod paused {
             status,
             ..start::openai_key()
         };
-        flow.settings.council = flow.settings.council.clone().with(
-            CouncilLens::ShippingRisk,
-            CouncilSeat {
-                account: Some(account.identity.clone()),
-                ..CouncilSeat::default()
-            },
-        );
+        for lens in CouncilLens::ALL {
+            flow.settings.council = flow.settings.council.clone().with(
+                lens,
+                CouncilSeat {
+                    account: Some(account.identity.clone()),
+                    ..CouncilSeat::default()
+                },
+            );
+        }
         account
     }
 
@@ -1112,8 +1114,18 @@ pub(super) mod start {
     }
 
     pub(super) fn put_a_seat_on_codex(flow: &mut Flow) {
+        put_on_codex(flow, CouncilLens::ShippingRisk);
+    }
+
+    fn put_every_seat_on_codex(flow: &mut Flow) {
+        for lens in CouncilLens::ALL {
+            put_on_codex(flow, lens);
+        }
+    }
+
+    fn put_on_codex(flow: &mut Flow, lens: CouncilLens) {
         flow.settings.council = flow.settings.council.clone().with(
-            foundry_proto::settings::CouncilLens::ShippingRisk,
+            lens,
             CouncilSeat {
                 agent: None,
                 codex: Some(foundry_proto::factory::AgentModel {
@@ -1167,7 +1179,7 @@ pub(super) mod start {
         ] {
             let mut flow = begin(Review::Council);
             flow.requested();
-            put_a_seat_on_codex(&mut flow);
+            put_every_seat_on_codex(&mut flow);
             its_machine_has(&mut flow, held, keys);
             assert!(matches!(flow.go(), GateStep::BackingOff { .. }));
             could_not_for(&flow, because);
@@ -1189,7 +1201,7 @@ pub(super) mod start {
     fn a_waiting_council_could_not_run_once_its_machine_cannot_run_its_codex_seat() {
         let mut flow = begin(Review::Council);
         flow.started();
-        put_a_seat_on_codex(&mut flow);
+        put_every_seat_on_codex(&mut flow);
         its_machine_has(&mut flow, with_a_codex_seat(), Vec::new());
         let asked = |flow: &Flow| {
             flow.rig.clock.advance(COUNCIL_START_EVERY);
@@ -3490,10 +3502,13 @@ mod seat_agent {
         ] {
             let mut flow = begin(Review::Council);
             flow.requested();
-            flow.settings.council = flow.settings.council.clone().with(
-                foundry_proto::settings::CouncilLens::Intent,
-                agent(Provider::Antigravity, "gemini-3.6-pro", None),
-            );
+            for lens in CouncilLens::ALL {
+                flow.settings.council = flow
+                    .settings
+                    .council
+                    .clone()
+                    .with(lens, agent(Provider::Antigravity, "gemini-3.6-pro", None));
+            }
             its_machine_has(&mut flow, held, Vec::new());
             assert!(matches!(flow.go(), GateStep::BackingOff { .. }));
             could_not_for(&flow, because);
@@ -3840,6 +3855,7 @@ pub(super) mod council_list {
             kind: CouncilKind::Review,
             k: 2,
             seats: start.seats,
+            missing: Vec::new(),
         }
         .to_string();
         assert_eq!(flow.count(&recorded), 1);
@@ -4120,5 +4136,192 @@ pub(super) mod council_list {
         seated(&mut flow, &lenses);
         let step = flow.reviewed(all_ready(&lenses));
         assert_eq!(step, GateStep::Passed { pr: 12 }, "{:#?}", flow.steps());
+    }
+}
+
+mod seats_not_available {
+    use foundry_proto::director_thread::CouncilAbsent;
+    use foundry_proto::factory::{AccountRecord, AccountStatus, Provider};
+
+    use super::council_list::{all_ready, seated};
+    use super::start::{its_machine_has, openai_key, put_a_seat_on_codex, with_a_codex_seat};
+    use super::*;
+
+    const LATER: &str = "0000000000000000000000000000000000000004";
+
+    const LISTED: [CouncilLens; 3] = [
+        CouncilLens::Correctness,
+        CouncilLens::ShippingRisk,
+        CouncilLens::Intent,
+    ];
+
+    const RAN: [CouncilLens; 2] = [CouncilLens::Correctness, CouncilLens::Intent];
+
+    fn one_seat_on_codex(keys: Vec<AccountRecord>) -> Flow {
+        let mut flow = begin(Review::Council);
+        seated(&mut flow, &LISTED);
+        put_a_seat_on_codex(&mut flow);
+        flow.requested();
+        its_machine_has(&mut flow, with_a_codex_seat(), keys);
+        flow
+    }
+
+    fn codex_key(status: AccountStatus) -> AccountRecord {
+        AccountRecord {
+            status,
+            ..openai_key()
+        }
+    }
+
+    fn recorded(flow: &Flow) -> Vec<(u32, Vec<CouncilLens>, Vec<CouncilAbsent>)> {
+        flow.steps()
+            .iter()
+            .filter_map(|step| match Step::parse(step) {
+                Step::CouncilSeats {
+                    k, seats, missing, ..
+                } => Some((k, seats.iter().map(|seat| seat.lens).collect(), missing)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn lenses(start: &CouncilReviewStart) -> Vec<CouncilLens> {
+        start.seats.iter().map(|seat| seat.lens).collect()
+    }
+
+    #[test]
+    fn the_seats_its_machine_can_run_start_and_the_others_are_recorded_with_the_reason() {
+        for (keys, because) in [
+            (Vec::new(), "not signed in"),
+            (vec![codex_key(AccountStatus::AtLimit)], "At limit"),
+            (vec![codex_key(AccountStatus::SignedOut)], "not signed in"),
+        ] {
+            let flow = one_seat_on_codex(keys);
+            assert_eq!(flow.go(), GateStep::Running, "{:#?}", flow.steps());
+            let starts = flow.starts();
+            assert_eq!(starts.len(), 1);
+            assert_eq!(lenses(&starts[0]), RAN);
+            let recorded = recorded(&flow);
+            assert_eq!(recorded.len(), 1, "{recorded:?}");
+            assert_eq!(recorded[0].1, RAN);
+            assert_eq!(recorded[0].2.len(), 1);
+            assert_eq!(recorded[0].2[0].provider, Provider::Codex);
+            assert!(
+                recorded[0].2[0].reason.contains(because),
+                "{because}: {recorded:?}"
+            );
+            assert!(flow.at("council-seats review ") < flow.at("council-started "));
+        }
+    }
+
+    #[test]
+    fn the_seats_that_ran_pass_the_review() {
+        let flow = one_seat_on_codex(Vec::new());
+        flow.go();
+        flow.rig.worker.on_council_state(Ok(all_ready(&RAN)));
+        assert_eq!(
+            flow.go(),
+            GateStep::Passed { pr: 12 },
+            "{:#?}",
+            flow.steps()
+        );
+        let comment = flow.comments().join("\n");
+        assert!(
+            comment.contains("2 of 3 seats ran. Codex: not available."),
+            "{comment}"
+        );
+        assert!(!comment.contains("not signed in"), "{comment}");
+    }
+
+    #[test]
+    fn the_seats_that_ran_send_their_findings_back() {
+        let flow = one_seat_on_codex(Vec::new());
+        flow.go();
+        flow.rig.worker.on_council_state(Ok(council_list::said(vec![
+            (
+                RAN[0],
+                verdict(false, vec![found("c1", "the last fault")], &[]),
+            ),
+            (RAN[1], verdict(true, Vec::new(), &[])),
+        ])));
+        let step = flow.go();
+        assert!(matches!(step, GateStep::SentBack { .. }), "{step:?}");
+    }
+
+    #[test]
+    fn a_comment_names_no_account_and_no_machine() {
+        let mut flow = begin(Review::Council);
+        seated(&mut flow, &LISTED);
+        let gone = AccountRecord {
+            provider: Provider::Claude,
+            status: AccountStatus::SignedOut,
+            identity: foundry_proto::factory::IdentityKey::new("key", "a-private-label"),
+            email: "a-private-label".into(),
+            ..openai_key()
+        };
+        flow.settings.council = flow.settings.council.clone().with(
+            CouncilLens::ShippingRisk,
+            CouncilSeat {
+                account: Some(gone.identity.clone()),
+                ..CouncilSeat::default()
+            },
+        );
+        flow.requested();
+        its_machine_has(&mut flow, gate_machine(), vec![gone]);
+        flow.go();
+        let (_, _, missing) = recorded(&flow).remove(0);
+        assert!(missing[0].reason.contains("a-private-label"), "{missing:?}");
+        flow.rig.worker.on_council_state(Ok(all_ready(&RAN)));
+        flow.go();
+        let comment = flow.comments().join("\n");
+        assert!(
+            comment.contains("2 of 3 seats ran. Claude: not available."),
+            "{comment}"
+        );
+        assert!(!comment.contains("a-private-label"), "{comment}");
+        assert!(!comment.contains(&machine().to_string()), "{comment}");
+    }
+
+    #[test]
+    fn a_start_sent_again_keeps_the_recorded_seats_though_the_missing_one_is_back() {
+        let mut flow = one_seat_on_codex(Vec::new());
+        flow.rig
+            .worker
+            .on_start_council(Err(WorkerError::Unreachable("no route".into())));
+        flow.go();
+        let first = recorded(&flow);
+        assert_eq!(first.len(), 1, "{:#?}", flow.steps());
+        assert!(!flow.has("council-started "));
+
+        its_machine_has(&mut flow, with_a_codex_seat(), vec![openai_key()]);
+        flow.go();
+        let starts = flow.starts();
+        assert_eq!(starts.len(), 2, "{:#?}", flow.steps());
+        assert_eq!(lenses(&starts[1]), RAN);
+        assert_eq!(recorded(&flow), first);
+    }
+
+    #[test]
+    fn the_next_review_looks_at_every_seat_again() {
+        let mut flow = one_seat_on_codex(Vec::new());
+        flow.go();
+        flow.rig.worker.on_council_state(Ok(council_list::said(vec![
+            (
+                RAN[0],
+                verdict(false, vec![found("c1", "the last fault")], &[]),
+            ),
+            (RAN[1], verdict(true, Vec::new(), &[])),
+        ])));
+        flow.go();
+        flow.pushes(LATER);
+        flow.requested();
+        its_machine_has(&mut flow, with_a_codex_seat(), vec![openai_key()]);
+        flow.go();
+        let starts = flow.starts();
+        assert_eq!(starts.len(), 2, "{:#?}", flow.steps());
+        assert_eq!(lenses(&starts[1]), LISTED);
+        let recorded = recorded(&flow);
+        assert_eq!(recorded.len(), 2);
+        assert!(recorded[1].2.is_empty(), "{recorded:?}");
     }
 }

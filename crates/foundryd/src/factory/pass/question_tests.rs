@@ -14,6 +14,10 @@ fn member(model: &str) -> CouncilSeat {
     }
 }
 
+fn ann() -> foundry_proto::factory::IdentityKey {
+    foundry_proto::factory::IdentityKey::new("org", "ann@example.com")
+}
+
 fn fleet(models: &[&str]) -> (MachineId, SharedSettings) {
     let mac = MachineId::random();
     let mut settings = SharedSettings {
@@ -107,17 +111,38 @@ fn one_member_or_two_on_one_model_never_start() {
 }
 
 #[test]
-fn a_member_no_machine_can_run_never_starts_and_says_what_is_missing() {
+fn members_no_machine_can_run_never_start_and_say_what_is_missing() {
     let (mac, mut settings) = fleet(&["fable", "opus"]);
-    settings.council.members[1].account = Some(foundry_proto::factory::IdentityKey::new(
-        "org",
-        "ann@example.com",
-    ));
+    for member in &mut settings.council.members {
+        member.account = Some(ann());
+    }
     let placed = Book::default().place_question(&view(mac, true), &settings, ProjectId::random());
     assert!(
         matches!(&placed, QuestionPlace::Never(why) if why.contains("ann@example.com")),
         "{placed:?}"
     );
+}
+
+#[test]
+fn a_member_its_machine_cannot_run_is_left_out_and_named_with_its_reason() {
+    let (mac, mut settings) = fleet(&["fable", "opus", "sonnet"]);
+    settings.council.members[1].account = Some(ann());
+    let book = Book::default();
+    let placed = book.place_question(&view(mac, true), &settings, ProjectId::random());
+    let QuestionPlace::Partly {
+        machine,
+        members,
+        missing,
+    } = placed
+    else {
+        panic!("{placed:?}");
+    };
+    assert_eq!(machine, mac);
+    assert_eq!(members, [member("fable"), member("sonnet")]);
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].provider, Provider::Claude);
+    assert!(missing[0].reason.contains("ann@example.com"), "{missing:?}");
+    assert_eq!(book.lock().gates_free(1), 0);
 }
 
 #[test]

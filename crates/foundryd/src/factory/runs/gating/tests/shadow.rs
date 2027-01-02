@@ -243,19 +243,28 @@ impl Side {
     }
 
     fn seat_names_an_account(&mut self) -> AccountRecord {
+        self.seats_name_an_account(&[foundry_proto::settings::CouncilLens::Intent])
+    }
+
+    fn seats_name_an_account(
+        &mut self,
+        lenses: &[foundry_proto::settings::CouncilLens],
+    ) -> AccountRecord {
         let account = AccountRecord {
             provider: Provider::Claude,
             identity: IdentityKey::new("key", "person@example.com"),
             email: "person@example.com".into(),
             ..super::council::start::openai_key()
         };
-        self.flow.settings.council = self.flow.settings.council.clone().with(
-            foundry_proto::settings::CouncilLens::Intent,
-            foundry_proto::settings::CouncilSeat {
-                account: Some(account.identity.clone()),
-                ..foundry_proto::settings::CouncilSeat::default()
-            },
-        );
+        for lens in lenses {
+            self.flow.settings.council = self.flow.settings.council.clone().with(
+                *lens,
+                foundry_proto::settings::CouncilSeat {
+                    account: Some(account.identity.clone()),
+                    ..foundry_proto::settings::CouncilSeat::default()
+                },
+            );
+        }
         self.accounts = vec![account.clone()];
         account
     }
@@ -370,6 +379,7 @@ mod asked {
                     kind: CouncilKind::Shadow,
                     k: 2,
                     seats: start.seats,
+                    missing: Vec::new(),
                 }
                 .to_string(),
                 format!(
@@ -907,7 +917,7 @@ mod placed {
     #[test]
     fn a_shadow_whose_seats_no_machine_can_run_could_not_run_at_once_and_names_no_account() {
         let mut side = Side::asked();
-        side.seat_names_an_account();
+        side.seats_name_an_account(&foundry_proto::settings::CouncilLens::ALL);
         side.accounts.clear();
         side.drives();
         side.incomplete(NOT_READY);
@@ -917,6 +927,47 @@ mod placed {
             full.contains("person@example.com is not signed in"),
             "{full}"
         );
+    }
+
+    #[test]
+    fn a_shadow_runs_the_seats_its_machine_can_run_and_names_the_missing_agent_alone() {
+        use foundry_proto::settings::CouncilLens;
+
+        let mut side = Side::asked();
+        side.seat_names_an_account();
+        side.accounts.clear();
+        side.starts();
+        let ran = [CouncilLens::Correctness, CouncilLens::ShippingRisk];
+        let start = side.flow.starts().remove(0);
+        let lenses: Vec<CouncilLens> = start.seats.iter().map(|seat| seat.lens).collect();
+        assert_eq!(lenses, ran);
+        let missing: Vec<_> = side
+            .flow
+            .steps()
+            .iter()
+            .filter_map(|step| match Step::parse(step) {
+                Step::CouncilSeats { missing, .. } => Some(missing),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].len(), 1);
+        assert!(
+            missing[0][0].reason.contains("person@example.com"),
+            "{missing:?}"
+        );
+        side.reads(super::council::council_list::all_ready(&ran));
+        let comment = side.only_comment();
+        assert!(
+            comment.contains("2 of 3 seats ran. Claude: not available."),
+            "{comment}"
+        );
+        assert!(!comment.contains("person@example.com"), "{comment}");
+        assert!(
+            comment.contains("No council seat had the intent lens."),
+            "{comment}"
+        );
+        assert!(!comment.contains(&machine().to_string()), "{comment}");
     }
 
     #[test]
