@@ -877,6 +877,60 @@ pub(crate) mod tests {
         }
     }
 
+    mod gate_session {
+        use super::*;
+
+        fn of(part: GatePart) -> Record<Session> {
+            let mut record = session();
+            record.body.gate = Some(GateSession {
+                run: "original-solutions__foundry__3001__1".parse().unwrap(),
+                k: 1,
+                part,
+                head: "6".repeat(40),
+            });
+            record
+        }
+
+        #[test]
+        fn the_record_says_the_run_the_gate_the_part_and_the_head() {
+            for (part, word) in [
+                (GatePart::Criteria, "criteria"),
+                (GatePart::Review, "review"),
+                (GatePart::Council, "council"),
+            ] {
+                let record = of(part);
+                let wire = serde_json::to_value(&record).unwrap();
+                assert_eq!(
+                    wire["body"]["gate"],
+                    serde_json::json!({
+                        "run": "original-solutions__foundry__3001__1",
+                        "k": 1,
+                        "part": word,
+                        "head": "6".repeat(40),
+                    })
+                );
+                assert!(wire["body"].get("run").is_none());
+                assert_round_trip(&record);
+            }
+        }
+
+        #[test]
+        fn a_record_from_before_still_parses_and_says_nothing_new() {
+            let wire = serde_json::to_value(session()).unwrap();
+            assert!(wire["body"].get("gate").is_none());
+            let read: Record<Session> = serde_json::from_value(wire).unwrap();
+            assert_eq!(read.body.gate, None);
+        }
+
+        #[test]
+        fn a_later_builds_part_still_parses() {
+            let mut wire = serde_json::to_value(of(GatePart::Criteria)).unwrap();
+            wire["body"]["gate"]["part"] = "coverage".into();
+            let read: Record<Session> = serde_json::from_value(wire).unwrap();
+            assert_eq!(read.body.gate.unwrap().part, GatePart::Unknown);
+        }
+    }
+
     mod session_account {
         use super::*;
         use crate::factory::IdentityKey;
