@@ -47,7 +47,7 @@ async fn the_trail_route_tells_a_failed_step_and_answers_503_while_the_store_can
         serde_json::json!([
             {"kind": "prompt", "text": "run it"},
             {"kind": "tool", "text": "$ make", "tool": "Bash",
-             "outcome": "failed", "code": 2, "error": "boom"},
+             "outcome": "failed", "code": 2, "error": "Exit code 2\nboom"},
             {"kind": "done", "text": "", "said": "It failed.\n\nSee above."},
         ])
     );

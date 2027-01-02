@@ -7946,6 +7946,7 @@ mod first_run_setup {
 }
 
 mod readable_steps {
+    use foundryd::secrets::FileSecrets;
     use foundryd::sessions::brief::{Brief, Known, StepOutcome};
 
     use super::*;
@@ -8023,9 +8024,10 @@ mod readable_steps {
         }
 
         fn brief(&self, from: usize) -> Brief {
+            let empty = FileSecrets::new(self.folder.join("no-secrets.json"));
             let mut brief = Brief::default();
             for (at, payload) in self.posted.all()[from..].iter().enumerate() {
-                brief.note(payload, &Known::read(Vec::new(), None), at as u64);
+                brief.note(payload, &Known::read(Vec::new(), Some(&empty)), at as u64);
             }
             brief
         }
@@ -8033,7 +8035,7 @@ mod readable_steps {
 
     #[test]
     #[ignore = "spends model calls: run with FOUNDRY_CONTRACT=1 and --ignored"]
-    fn of_two_commands_side_by_side_only_the_one_that_fails_is_marked() {
+    fn of_two_commands_asked_for_together_only_the_one_that_fails_is_marked() {
         let Some(s) = started() else { return };
         std::fs::write(s.folder.join("good.sh"), "sleep 2\necho good\n").unwrap();
         std::fs::write(
@@ -8047,7 +8049,7 @@ mod readable_steps {
              Do not retry either and do nothing else.",
         );
         s.run().wait_for(mark, "Stop", TURN);
-        s.run().report("two commands side by side", mark);
+        s.run().report("two commands asked for together", mark);
 
         let hooks = s.posted.all()[mark..].to_vec();
         let of = |name: &str| -> Vec<Value> {

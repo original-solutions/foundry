@@ -134,6 +134,8 @@ A failure is not always a problem: a test that should fail first is one. So noth
 On 2027-01-02:
 
 - **The failure hook.** Claude Code 2.1.358 ran `echo fine` and `ls /nope-missing`. The first sent `PostToolUse`. The second sent only `PostToolUseFailure`, with `error` (`Exit code 1`, then the error output), `is_interrupt` and `duration_ms`. Both had the `tool_use_id` of their `PreToolUse`.
+- **Esc during a command.** Claude Code 2.1.358 on macOS sends no `PostToolUseFailure`, and no other hook, in the 15 seconds after it. So such a step looks as it does today, and `Stopped` shows for Claude only if a version sends `is_interrupt: true`. Issue 1's contract test `esc_during_a_command_shows_which_hooks_arrive` looks.
+- **One command that passes and one that fails, asked for in one message.** The same version marked only the one that failed, with exit code 3 and the last 1,000 characters of its error. It ran them one after the other, so two that overlap were seen only with the fake agent.
 - **Failures.** 2,827 of 133,530 tool calls on foundry-w1, and 2,732 of 132,134 on foundry-w2.
 - **Sessions on foundry-w1**, from the transcripts it holds:
 
@@ -143,7 +145,7 @@ On 2027-01-02:
 | The last message, in characters | 1,272 | 3,251 | 6,440 |
 | A failure's error, in characters | 541 | 10,040 | 11,012 |
 
-Not measured: whether Claude Code sends `PostToolUseFailure` when a person presses Esc during a command. Issue 1's contract test `esc_during_a_command_shows_which_hooks_arrive` looks, and has not run against a model yet. If it sends nothing, such a step looks as it does today. Nor how much the new hook slows a session. It runs only after a failure, and is the command the other hooks run.
+Not measured: how much the new hook slows a session. It runs only after a failure, and is the command the other hooks run.
 
 ## Risks
 

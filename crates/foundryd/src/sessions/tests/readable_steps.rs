@@ -86,7 +86,7 @@ async fn two_running(f: &Fixture) -> SessionId {
 
 #[tokio::test]
 async fn only_the_failed_one_of_two_commands_is_marked_whichever_result_comes_first() {
-    let output = "0123456789".repeat(1_000);
+    let output = "line of output\n".repeat(700);
     let failure = fails("two", &format!("Exit code 3\n{output}the end"));
     for results in [
         [passes("one"), failure.clone()],
@@ -115,7 +115,11 @@ async fn a_failure_after_its_turn_ended_marks_its_step_and_the_session_stays_idl
     takes(
         &f,
         id,
-        json!({"hook_event_name": "Stop", "last_assistant_message": "Done.\n\nAll of it."}),
+        json!({
+            "hook_event_name": "Stop",
+            "last_assistant_message": "Done.\n\nAll of it.",
+            "background_tasks": [],
+        }),
     )
     .await;
     f.until_state(id, SessionState::Idle).await;
@@ -213,7 +217,7 @@ async fn a_failed_edit_keeps_no_word_of_its_error() {
 #[tokio::test]
 async fn a_stored_secret_split_by_a_colour_code_is_in_no_step() {
     let f = Fixture::new(TURN_OF_TWO).await;
-    f.secrets.set("other", STORED).unwrap();
+    f.secrets.set("github:other", STORED).unwrap();
     let id = two_running(&f).await;
     let (head, tail) = STORED.split_at(9);
     takes(
@@ -241,7 +245,7 @@ async fn with_a_store_that_cannot_be_read_no_text_is_kept() {
         })
     })
     .await;
-    f.secrets.set("other", STORED).unwrap();
+    f.secrets.set("github:other", STORED).unwrap();
     let id = two_running(&f).await;
     closed.store(true, std::sync::atomic::Ordering::SeqCst);
     takes(

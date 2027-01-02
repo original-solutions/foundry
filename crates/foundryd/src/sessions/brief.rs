@@ -14,7 +14,7 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use super::state::Hook;
-use crate::secrets::{HIDDEN_UNREADABLE, Hider, Secrets, redact};
+use crate::secrets::{Hider, Secrets, hide_with, redact};
 
 /// The longest text kept, in characters, before an ellipsis.
 const LONGEST: usize = 120;
@@ -123,19 +123,19 @@ impl Known {
     }
 
     fn hide(&self, text: &str) -> Option<String> {
-        let stored = self.stored.as_ref()?;
+        self.stored.is_some().then(|| self.hide_or_say_why(text))
+    }
+
+    fn hide_or_say_why(&self, text: &str) -> String {
         let text = live_hidden(&plain(text), &self.live);
-        Some(tokens_hidden(&stored.hide(&text)))
+        tokens_hidden(&hide_with(self.stored.as_deref(), &text))
     }
 
     fn line(&self, text: &str) -> String {
         if text.trim().is_empty() {
             return String::new();
         }
-        match self.hide(text) {
-            Some(text) => one_short_line(&text),
-            None => HIDDEN_UNREADABLE.to_owned(),
-        }
+        one_short_line(&self.hide_or_say_why(text))
     }
 }
 
