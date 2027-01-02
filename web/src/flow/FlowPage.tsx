@@ -408,6 +408,11 @@ export function FlowPage({
       return;
     }
     if (event.key === " ") {
+      if (left !== undefined) {
+        event.preventDefault();
+        setPeekOpen(false);
+        return;
+      }
       if (selected === undefined) return;
       event.preventDefault();
       if (!hasPeek(selected)) return;

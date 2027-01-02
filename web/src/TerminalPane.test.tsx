@@ -1548,6 +1548,8 @@ describe("the last screen of a session that ends while it is watched", () => {
     expect(bar().queryByRole("button", { name: "Resume" })).toBeNull();
     expect(bar().queryByRole("alert")).toBeNull();
     expect(bar().getByRole("button", { name: "Forget" })).toBeTruthy();
+    expect(bar().getByRole("button", { name: "Forget" }).className).toContain("text-(--flow-term-text)");
+    expect(bar().getByRole("button", { name: "Forget" }).className).not.toContain("neutral");
   });
 
   it("keeps a stuck run's build session on its own page", () => {
@@ -2192,6 +2194,19 @@ describe("Resume as a button in plain sight (#3018)", () => {
   it.each([false, true])("stays in the flow look where no row has it, with its terminal closed: %s", async (closed) => {
     await show({ look: "flow" }, closed);
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Resume" }).disabled).toBe(false);
+  });
+
+  it.each([false, true])("draws every button under the peek's terminal in the terminal's own colours, which stay dark in the light theme, with its terminal closed: %s", async (closed) => {
+    await show({ look: "flow" }, closed);
+    const looks = screen.getAllByRole("button").map((b) => b.className);
+    expect(looks).toHaveLength(closed ? 1 : 2);
+    for (const look of looks) {
+      expect(look).toContain("text-(--flow-term-text)");
+      expect(look).not.toContain("neutral");
+    }
+    cleanup();
+    await show({}, closed);
+    for (const one of screen.getAllByRole("button")) expect(one.className).not.toContain("--flow");
   });
 });
 

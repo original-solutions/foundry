@@ -1714,6 +1714,32 @@ describe("the peek of a card that leaves the board as its session ends", () => {
     expect(peek()).toBeNull();
   });
 
+  it("closes on Space, as its foot says", async () => {
+    await open();
+    swap(ended);
+    expect(peek()).not.toBeNull();
+    expect(fireEvent.keyDown(document.body, { key: " " })).toBe(false);
+    expect(peek()).toBeNull();
+  });
+
+  it("closes, with no last screen, when the card leaves while its session still runs", async () => {
+    await open();
+    const idle = [workspace(ME, "w1", "first"), terminal(ME, "t-w1", "w1"), session(ME, "s-w1", "w1", "t-w1", "idle", { version: 2 })];
+    const quiet = both([manualView("w1", "first")], idle);
+    swap(quiet);
+    expect(peek()).not.toBeNull();
+    expect(screen.queryByTestId("kept-bar")).toBeNull();
+    const bars: Element[] = [];
+    const seen = new MutationObserver((changes) => bars.push(...changes.flatMap((c) => [...c.addedNodes]).filter((n): n is Element => n instanceof Element && (n.matches("[data-testid=kept-bar]") || n.querySelector("[data-testid=kept-bar]") !== null))));
+    seen.observe(document.body, { childList: true, subtree: true });
+    swap({ ...quiet, state: { ...quiet.state!, settings: settings({ dismissed: ["workspace_idle:w1"] }) } });
+    expect(screen.queryByRole("article", { name: "first" })).toBeNull();
+    expect(peek()).toBeNull();
+    await act(async () => {});
+    seen.disconnect();
+    expect(bars).toEqual([]);
+  });
+
   it("goes to another card the person clicks", async () => {
     await open();
     swap(ended);

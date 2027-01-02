@@ -21,7 +21,7 @@ import { StuckRun } from "./ResumeRun";
 import { sessionEnded, type Glyph } from "./labels";
 import { LinkPeek, type Peeked } from "./LinkPeek";
 import { Dialog } from "radix-ui";
-import { button, dangerButton, lostFocus, Modal } from "./Modal";
+import { button, buttonShape, dangerButton, lostFocus, Modal } from "./Modal";
 import { linksIn, rowText, type Found } from "./links";
 import { Backoff, socketUrl } from "./socket";
 import { glyphText } from "./StateGlyph";
@@ -169,7 +169,10 @@ function useSettledEnd(session: SettledRecord) {
   };
 }
 
-function SettledActions({ session, end, resumeButton, bar = false, resumeOnRow = false }: { session: SettledRecord; end: ReturnType<typeof useSettledEnd>; resumeButton?: Ref<HTMLButtonElement>; bar?: boolean; resumeOnRow?: boolean }) {
+const endedButton = (flow: boolean) =>
+  flow ? `${buttonShape} border-(--flow-term-dim) text-(--flow-term-text) hover:border-(--flow-term-text)` : `${button} text-neutral-100`;
+
+function SettledActions({ session, end, flow, resumeButton, bar = false, resumeOnRow = false }: { session: SettledRecord; end: ReturnType<typeof useSettledEnd>; flow: boolean; resumeButton?: Ref<HTMLButtonElement>; bar?: boolean; resumeOnRow?: boolean }) {
   const { start, pending, failed, forget, unreachable, stuck, shut } = end;
   const refused = stuck && forget.failed !== undefined ? reasonOf(forget.failed, "forget it") : failed !== undefined && !resumeOnRow ? reasonOf(failed) : undefined;
   return (
@@ -184,7 +187,7 @@ function SettledActions({ session, end, resumeButton, bar = false, resumeOnRow =
           }}
           disabled={shut}
           title={unreachable ? "Its machine is unreachable" : undefined}
-          className={`${button} ${bar ? "" : "mt-3"} text-neutral-100 disabled:cursor-not-allowed pointer-coarse:min-h-10 pointer-coarse:px-5`}
+          className={`${endedButton(flow)} ${bar ? "" : "mt-3"} disabled:cursor-not-allowed pointer-coarse:min-h-10 pointer-coarse:px-5`}
         >
           {pending ? "Resuming…" : "Resume"}
         </button>
@@ -199,7 +202,7 @@ function SettledActions({ session, end, resumeButton, bar = false, resumeOnRow =
           <button
             type="button"
             onClick={() => forget.setAsking(true)}
-            className={`${button} ${bar ? "" : "mt-2"} text-neutral-100 pointer-coarse:min-h-10 pointer-coarse:px-5`}
+            className={`${endedButton(flow)} ${bar ? "" : "mt-2"} pointer-coarse:min-h-10 pointer-coarse:px-5`}
           >
             Forget
           </button>
@@ -229,7 +232,7 @@ function SettledPane({ session, flow, active, resumeOnRow = false }: { session: 
         <h2 className={`text-base font-medium ${flow ? "text-(--flow-term-text)" : "text-neutral-100"}`}>{session.name}</h2>
         <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-400"}`}>{session.workspace}</p>
         {text && <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-300"}`}>{text}</p>}
-        <SettledActions session={session} end={end} resumeButton={resumeButton} resumeOnRow={resumeOnRow} />
+        <SettledActions session={session} end={end} flow={flow} resumeButton={resumeButton} resumeOnRow={resumeOnRow} />
       </div>
     </div>
   );
@@ -257,12 +260,12 @@ function SettledBar({ session, kept, flow, resumeOnRow }: { session: SettledReco
   return (
     <KeptBar kept={{ ...kept, name: session.name }} flow={flow}>
       {end.text && <span>{end.text}</span>}
-      <SettledActions session={session} end={end} bar resumeOnRow={resumeOnRow} />
+      <SettledActions session={session} end={end} flow={flow} bar resumeOnRow={resumeOnRow} />
     </KeptBar>
   );
 }
 
-function ResumeBeside({ session }: { session: string }) {
+function ResumeBeside({ session, flow }: { session: string; flow: boolean }) {
   const { start, pending, failed } = useResume(session, false);
   return (
     <>
@@ -276,7 +279,7 @@ function ResumeBeside({ session }: { session: string }) {
         title="Open its last conversation in a new terminal"
         onClick={start}
         disabled={pending}
-        className={`${button} shrink-0 text-neutral-100 disabled:cursor-not-allowed pointer-coarse:min-h-10 pointer-coarse:px-5`}
+        className={`${endedButton(flow)} shrink-0 disabled:cursor-not-allowed pointer-coarse:min-h-10 pointer-coarse:px-5`}
       >
         {pending ? "Resuming…" : "Resume"}
       </button>
@@ -295,9 +298,9 @@ function EndedFooter({ id, text, flow, resumeOnRow }: { id: string; text: string
     <>
       <div className={statusRow(flow)}>
         <span className={`min-w-0 truncate ${told ? glyphText[told.glyph] : ""}`}>{told ? told.label : text}</span>
-        {resumable !== undefined && <ResumeBeside session={resumable} />}
+        {resumable !== undefined && <ResumeBeside session={resumable} flow={flow} />}
         {actions && (
-          <button type="button" title="Remove this ended terminal and its final screen" onClick={() => actions.clear([id])} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
+          <button type="button" title="Remove this ended terminal and its final screen" onClick={() => actions.clear([id])} className={`underline underline-offset-4 ${flow ? "text-(--flow-term-text) decoration-(--flow-term-dim) hover:decoration-(--flow-term-text)" : "text-neutral-300 decoration-neutral-600 hover:text-neutral-100"}`}>
             Clear
           </button>
         )}
