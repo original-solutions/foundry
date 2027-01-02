@@ -96,6 +96,111 @@ describe("StepsPanel", () => {
   });
 });
 
+describe("StepsPanel on what failed and what the agent said", () => {
+  const ended = { ...session, glyph: "done", label: "Done" } as StepsOf;
+  const bash = (text: string, more: Partial<Mark> = {}): Mark => ({ kind: "tool", tool: "Bash", text, at: at + 1000, ...more });
+  const turn = (...rest: Mark[]): Mark[] => [{ kind: "prompt", text: "run the checks", at }, ...rest];
+  const done = (more: Partial<Mark> = {}): Mark => ({ kind: "done", text: "", at: at + 240_000, ...more });
+  const row = (panel: HTMLElement, text: RegExp) => within(panel).getAllByRole("listitem").filter((li) => text.test(li.textContent ?? "")).at(-1)!;
+
+  const tall = (height: number) => vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(height);
+  const fits = (height: number) => vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(height);
+  afterEach(() => vi.restoreAllMocks());
+
+  it("marks a failed command with its exit code and the end of its error, and leaves the one that passed as it was", async () => {
+    const { panel } = await opened(ended, json(200, { steps: turn(bash("$ npm run lint"), bash("$ npm test", { outcome: "failed", code: 1, error: "first line\n1 failing" }), done()) }));
+    await within(panel).findByText("npm test");
+    const failed = row(panel, /npm test/);
+    expect(within(failed).getByText("Exit 1")).toBeTruthy();
+    expect(within(failed).getByText("npm test").className).toContain("text-red-300");
+    const error = within(failed).getByText(/1 failing/);
+    expect(error.textContent).toBe("first line\n1 failing");
+    expect(error.className).toMatch(/whitespace-pre-wrap/);
+    expect(error.className).toMatch(/overflow-y-auto/);
+    const passed = row(panel, /npm run lint/);
+    expect(passed.textContent).toMatch(/^\$npm run lint(now|\d+[smhd] ago)$/);
+    expect(passed.innerHTML).not.toContain("text-red-");
+    expect(panel.textContent).toContain("2 commands · 1 failed");
+  });
+
+  it("starts the end of an error at its last line, and lets the keyboard scroll it", async () => {
+    tall(500);
+    const { panel } = await opened(ended, json(200, { steps: turn(bash("$ npm test", { outcome: "failed", code: 1, error: "a\nb\nlast" }), done()) }));
+    const error = await within(panel).findByLabelText("The end of the error");
+    expect(error.scrollTop).toBe(500);
+    expect(error.tabIndex).toBe(0);
+  });
+
+  it("says Failed for a step that failed without a code", async () => {
+    const { panel } = await opened(ended, json(200, { steps: turn({ kind: "tool", tool: "Edit", text: "Edit a.ts", at, outcome: "failed" }, done()) }));
+    await within(panel).findByText("Edit a.ts");
+    expect(within(row(panel, /Edit a.ts/)).getByText("Failed")).toBeTruthy();
+  });
+
+  it("says Exit 0 for a failure whose code is 0", async () => {
+    const { panel } = await opened(ended, json(200, { steps: turn(bash("$ odd", { outcome: "failed", code: 0 }), done()) }));
+    expect(await within(panel).findByText("Exit 0")).toBeTruthy();
+  });
+
+  it("says Stopped in the ordinary colour, and does not count it as failed", async () => {
+    const { panel } = await opened(ended, json(200, { steps: turn(bash("$ sleep 600", { outcome: "stopped" }), done()) }));
+    await within(panel).findByText("sleep 600");
+    const stopped = row(panel, /sleep 600/);
+    expect(within(stopped).getByText("Stopped")).toBeTruthy();
+    expect(stopped.innerHTML).not.toContain("text-red-");
+    expect(panel.textContent).toContain("1 command");
+    expect(panel.textContent).not.toMatch(/failed/i);
+  });
+
+  it("shows what the agent said before how long the turn took, as plain text with its lines kept", async () => {
+    const { panel } = await opened(ended, json(200, { steps: turn(bash("$ ls"), done({ said: "**Done.**\n<b>two</b>" })) }));
+    const said = await within(panel).findByText(/Done\./);
+    expect(said.textContent).toBe("**Done.**\n<b>two</b>");
+    expect(said.className).toMatch(/whitespace-pre-wrap/);
+    expect(panel.textContent).toMatch(/two<\/b>.*Finished in 4m/s);
+    expect(within(panel).queryByRole("button", { name: "Show all" })).toBeNull();
+  });
+
+  it("holds a long message at 12 lines until Show all, which reads nothing more", async () => {
+    tall(600);
+    fits(240);
+    const long = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n");
+    const { calls, panel } = await opened(ended, json(200, { steps: turn(done({ said: long })) }));
+    const said = await within(panel).findByText(/line 30/);
+    expect(said.className).toContain("line-clamp-12");
+    const before = calls.length;
+    fireEvent.click(within(panel).getByRole("button", { name: "Show all" }));
+    expect(said.className).not.toContain("line-clamp");
+    expect(said.textContent).toBe(long);
+    expect(within(panel).queryByRole("button", { name: "Show all" })).toBeNull();
+    expect(calls.length).toBe(before);
+  });
+
+  it("says the model request failed in place of how long the turn took", async () => {
+    const { panel } = await opened(ended, json(200, { steps: turn(bash("$ ls"), done({ outcome: "failed", said: "API Error: 529" })) }));
+    expect(await within(panel).findByText("The model request failed")).toBeTruthy();
+    expect(panel.textContent).toContain("API Error: 529");
+    expect(panel.textContent).not.toContain("Finished in");
+    expect(panel.textContent).not.toContain("1 failed");
+  });
+
+  it("says only the newest 200 steps are kept once it has 200, and not before", async () => {
+    const many = (n: number) => Array.from({ length: n }, (_, i) => bash(`$ echo ${i}`));
+    const { panel } = await opened(ended, json(200, { steps: many(200) }));
+    expect(await within(panel).findByText("Only the newest 200 steps are kept.")).toBeTruthy();
+    cleanup();
+    const fewer = await opened(ended, json(200, { steps: many(199) }));
+    await within(fewer.panel).findByText("echo 198");
+    expect(within(fewer.panel).queryByText("Only the newest 200 steps are kept.")).toBeNull();
+  });
+
+  it("shows the words of a 503 when the secret store cannot be read", async () => {
+    const words = "the secret store could not be read, so the answer, which must have the known secrets hidden, is not shown";
+    const { panel } = await opened(ended, json(503, { error: words }));
+    expect(await within(panel).findByText(words)).toBeTruthy();
+  });
+});
+
 describe("StepsPanel by file", () => {
   afterEach(() => localStorage.clear());
 
