@@ -25,7 +25,7 @@ Amends [ADR 0180](0180-a-council-review-keeps-the-seats-it-started-with.md) and 
 ## Consequences
 
 - A machine that has not yet seen a gate the acting coordinator holds cannot mark it as kept when it passes on a project's edit. Only `off` can be stored today, which reads the same as no value, so nothing changes. The issue that opens the gate has to keep this in mind.
-- A person cannot see any of this until the pages are built. The routes are the only way to it.
+- A person sees and changes the members in Settings → Council, the seats, lenses and default gate in Settings → Council Review Gate, and a project's own gate in Settings → Projects. When this was decided, the routes were the only way to them.
 
 ## Code
 
@@ -38,4 +38,4 @@ Amends [ADR 0180](0180-a-council-review-keeps-the-seats-it-started-with.md) and 
 - `crates/foundryd/src/api/council_settings.rs`: `refuse_an_older_page`
 - `crates/foundryd/src/api/council_settings/lenses.rs`: `refuse_removing_a_used_one`
 - `crates/foundryd/src/api/factory/settings.rs`: `GATE_NOT_YET`
-- `crates/foundryd/src/factory/council/ready.rs`: `ready_on`, `cannot_answer`
+- `crates/foundryd/src/factory/council/ready.rs`: `cannot_answer`

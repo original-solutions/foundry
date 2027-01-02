@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::comment::{Detail, Sheet, closing, plain, stale, thread, thread_marker};
 use super::finding::State;
 use super::run::Reviewed;
-use super::state::{Kept, Past, Unread, blocks, joined_to, read};
+use super::state::{Kept, Past, Unread, blocks_without, fixed, joined_to, read};
 use crate::factory::github::read::{FindingThread, gh_pages};
 use crate::factory::github::write::issue_comments;
 use crate::factory::github::{Gh, Hider, IssueComment, Poster, TrackerError, as_posted_body};
@@ -19,7 +19,7 @@ use crate::review_prompts::Prompts;
 use crate::secrets::{if_read, is_login, redact};
 use crate::workspaces::{ReviewSettle, SETTLED_BY};
 
-const MOST_BYTES: usize = 65_000;
+const MOST_CHARS: usize = 65_536;
 const REASON_CHARS: usize = 4_000;
 const SITES_TRIED: usize = 3;
 const NOT_THIS_REVIEW: &str =
@@ -50,6 +50,7 @@ pub enum Failure {
     Moved,
     Superseded,
     HandedOff,
+    DoesNotFit,
     Corrupt(String),
     Secrets,
     GitHub { again: bool, why: String },
@@ -66,6 +67,9 @@ impl fmt::Display for Failure {
             }
             Failure::HandedOff => out.write_str(
                 "the review's state no longer fits in its comment, so a person takes over",
+            ),
+            Failure::DoesNotFit => out.write_str(
+                "the open and settled findings, with the titles of the fixed ones and the names of personas and binary files, do not fit in one comment, so a person takes over",
             ),
             Failure::Corrupt(why) => write!(out, "the review's comment cannot be read: {why}"),
             Failure::Secrets => {
@@ -207,11 +211,11 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
     ) -> Result<Posted, Failure> {
         let now = self.after(head, reviewed, prompts, past)?;
         let sheet = self.hidden(&Sheet::of(&now, reviewed, prompts))?;
-        let state = blocks(&now);
         let comments = self.comments()?;
         let own = self.own(&comments);
-        if let Some(own) = own.filter(|own| own.body.contains(state.trim_end())) {
-            return self.look_again(own.id, head, &as_posted_body(&own.body));
+        if let Some(own) = own.filter(|own| holds(&own.body, &now)) {
+            let marked = stale(&as_posted_body(&own.body)).filter(|body| fits(body));
+            return self.look_again(own.id, head, marked.as_deref());
         }
         let there = match own.map(|own| read(&own.body)) {
             None => (0, String::new()),
@@ -224,13 +228,19 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
         if !self.head()?.eq_ignore_ascii_case(head) {
             return Err(Failure::Moved);
         }
-        let unthreaded = self.write_threads(&now, past, head, reviewed)?;
-        let body = self.body(&sheet, &unthreaded, &state)?;
-        let id = self.write_comment(own.map(|own| own.id), body.as_deref())?;
-        match body {
-            Some(body) => self.look_again(id, head, &body),
-            None => Err(Failure::HandedOff),
+        if own.is_some() && self.body(&sheet, &[], &now, false)?.is_none() {
+            return Err(Failure::DoesNotFit);
         }
+        let unthreaded = self.write_threads(&now, past, head, reviewed)?;
+        let Some(body) = self.body(&sheet, &unthreaded, &now, false)? else {
+            if own.is_none() {
+                self.write_comment(None, &handed_off())?;
+            }
+            return Err(Failure::DoesNotFit);
+        };
+        let marked = self.body(&sheet, &unthreaded, &now, true)?;
+        let id = self.write_comment(own.map(|own| own.id), &body)?;
+        self.look_again(id, head, marked.as_deref())
     }
 
     fn comments(&self) -> Result<Vec<IssueComment>, Failure> {
@@ -431,11 +441,7 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
         .map(drop)
     }
 
-    fn write_comment(&self, own: Option<u64>, body: Option<&str>) -> Result<u64, Failure> {
-        let handed = format!(
-            "{POSTED_MARKER}\n{POSTED_HANDED_OFF}\n\nThis review's findings no longer fit in one comment. A person takes over from here.\n"
-        );
-        let body = body.unwrap_or(&handed);
+    fn write_comment(&self, own: Option<u64>, body: &str) -> Result<u64, Failure> {
         if let Some(id) = own {
             self.edit_comment(id, body)?;
             return Ok(id);
@@ -456,10 +462,10 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
         })
     }
 
-    fn look_again(&self, id: u64, head: &str, body: &str) -> Result<Posted, Failure> {
+    fn look_again(&self, id: u64, head: &str, marked: Option<&str>) -> Result<Posted, Failure> {
         let moved = !self.head()?.eq_ignore_ascii_case(head);
-        if let Some(body) = stale(body).filter(|_| moved) {
-            self.edit_comment(id, &body)?;
+        if let Some(marked) = marked.filter(|_| moved) {
+            self.edit_comment(id, marked)?;
         }
         Ok(Posted {
             url: self.url(id),
@@ -471,13 +477,27 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
         &self,
         sheet: &Sheet,
         unthreaded: &[String],
-        state: &str,
+        now: &Past,
+        moved: bool,
     ) -> Result<Option<String>, Failure> {
+        let fixed = fixed(now);
         for detail in Detail::ALL {
             let shown = self.clean(&sheet.text(detail, unthreaded))?;
-            let body = format!("{POSTED_MARKER}\n{shown}\n{state}");
-            if body.len() <= MOST_BYTES {
-                return Ok(Some(body));
+            let cuts = match detail {
+                Detail::Full => 0..=0,
+                Detail::Titles => 0..=fixed,
+                Detail::Count => fixed..=fixed,
+            };
+            for cut in cuts {
+                let body = format!("{POSTED_MARKER}\n{shown}\n{}", blocks_without(now, cut));
+                let body = if moved {
+                    stale(&body).unwrap_or(body)
+                } else {
+                    body
+                };
+                if fits(&body) {
+                    return Ok(Some(body));
+                }
             }
         }
         Ok(None)
@@ -533,6 +553,20 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
             Unread::Corrupt(why) => Failure::Corrupt(self.clean(&plain(&why)).unwrap_or_default()),
         }
     }
+}
+
+fn fits(body: &str) -> bool {
+    body.chars().count() <= MOST_CHARS
+}
+
+fn holds(body: &str, now: &Past) -> bool {
+    (0..=fixed(now)).any(|cut| body.contains(blocks_without(now, cut).trim_end()))
+}
+
+fn handed_off() -> String {
+    format!(
+        "{POSTED_MARKER}\n{POSTED_HANDED_OFF}\n\nThis review no longer fits in one comment. A person takes over from here.\n"
+    )
 }
 
 fn args<const N: usize>(parts: [&str; N]) -> Vec<String> {

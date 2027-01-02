@@ -14,6 +14,11 @@ use crate::review_prompts::Prompts;
 
 const STALE: &str = "> [!WARNING]\n> The pull request moved while this review was being posted. It is about an older commit.\n";
 
+const SHORTENED: &str = "Older detail was left out so this comment fits.\n\n";
+const WORDS: usize = 4_000;
+const QUOTE: usize = 300;
+const BINARY: usize = 200;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Sheet {
     round: u32,
@@ -33,27 +38,12 @@ pub struct Sheet {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Detail {
     Full,
-    Short,
-    Least,
+    Titles,
+    Count,
 }
 
 impl Detail {
-    pub const ALL: [Detail; 3] = [Detail::Full, Detail::Short, Detail::Least];
-
-    fn words(self) -> usize {
-        match self {
-            Detail::Full => 4_000,
-            Detail::Short => 300,
-            Detail::Least => 100,
-        }
-    }
-
-    fn quote(self) -> usize {
-        match self {
-            Detail::Full => 300,
-            Detail::Short | Detail::Least => 100,
-        }
-    }
+    pub const ALL: [Detail; 3] = [Detail::Full, Detail::Titles, Detail::Count];
 }
 
 impl Sheet {
@@ -122,14 +112,14 @@ impl Sheet {
             status(self.score)
         );
         if detail != Detail::Full {
-            out.push_str("Some of the text here was cut to fit in one comment.\n\n");
+            out.push_str(SHORTENED);
         }
         for (severity, name) in [
             (Severity::Blocker, "Blockers"),
             (Severity::Action, "Actions"),
             (Severity::Nit, "Nits"),
         ] {
-            self.open(&mut out, severity, name, detail);
+            self.open(&mut out, severity, name);
         }
         if !unthreaded.is_empty() {
             let _ = writeln!(
@@ -139,20 +129,29 @@ impl Sheet {
                 unthreaded.join(", ")
             );
         }
-        self.settled(&mut out, detail);
-        self.folded(&mut out, "Fixed", detail, |how| how == How::Fixed);
-        self.folded(&mut out, "Left out", detail, |how| how != How::Fixed);
+        self.settled(&mut out);
+        fold(
+            &mut out,
+            "Fixed",
+            &self.rows(detail, |how| how == How::Fixed),
+        );
+        let left = self.rows(detail, |how| how != How::Fixed);
+        if detail != Detail::Count {
+            fold(&mut out, "Left out", &left);
+        } else if !left.is_empty() {
+            let _ = writeln!(out, "**Left out** ({})\n", left.len());
+        }
         out.push_str("### Rounds\n\n");
         for line in &self.rounds {
             out.push_str("- ");
             out.push_str(&round(line));
             out.push('\n');
         }
-        self.personas(&mut out, detail);
+        self.personas(&mut out);
         out
     }
 
-    fn open(&self, out: &mut String, severity: Severity, name: &str, detail: Detail) {
+    fn open(&self, out: &mut String, severity: Severity, name: &str) {
         let all: Vec<&Kept> = self
             .findings
             .iter()
@@ -180,25 +179,23 @@ impl Sheet {
                 out,
                 "- **{}** · {} · {} · {raised}",
                 one.earlier.id,
-                clip(&finding.title, detail.words()),
+                clip(&finding.title, WORDS),
                 severity.word(),
             );
-            if detail != Detail::Least {
-                said(out, "Scenario", &finding.scenario, detail.words());
-                said(out, "Fix", &finding.fix, detail.words());
-                if !finding.sites.is_empty() {
-                    let _ = writeln!(out, "  - Sites: {}", sites(&finding.sites));
-                }
-                for Told { title, scenario } in &finding.joined {
-                    let told = format!("{title}: {scenario}");
-                    said(out, "Also told as", &told, detail.words());
-                }
+            said(out, "Scenario", &finding.scenario, WORDS);
+            said(out, "Fix", &finding.fix, WORDS);
+            if !finding.sites.is_empty() {
+                let _ = writeln!(out, "  - Sites: {}", sites(&finding.sites));
+            }
+            for Told { title, scenario } in &finding.joined {
+                let told = format!("{title}: {scenario}");
+                said(out, "Also told as", &told, WORDS);
             }
         }
         out.push('\n');
     }
 
-    fn settled(&self, out: &mut String, detail: Detail) {
+    fn settled(&self, out: &mut String) {
         let rows: Vec<String> = self
             .findings
             .iter()
@@ -207,21 +204,18 @@ impl Sheet {
                 let mut row = format!(
                     "- **{}** · {} · {}\n",
                     one.earlier.id,
-                    clip(&one.earlier.finding.title, detail.words()),
+                    clip(&one.earlier.finding.title, WORDS),
                     one.earlier.finding.severity.word()
                 );
-                if detail != Detail::Least {
-                    said(&mut row, "Settled", &one.reason, detail.words());
-                }
+                said(&mut row, "Settled", &one.reason, WORDS);
                 row
             })
             .collect();
         fold(out, "Settled", &rows);
     }
 
-    fn folded(&self, out: &mut String, name: &str, detail: Detail, which: fn(How) -> bool) {
-        let rows: Vec<String> = self
-            .left
+    fn rows(&self, detail: Detail, which: fn(How) -> bool) -> Vec<String> {
+        self.left
             .iter()
             .filter_map(|did| {
                 let left = did.left.as_ref().filter(|left| which(left.how))?;
@@ -232,34 +226,37 @@ impl Sheet {
                     How::Joined => "joined",
                 };
                 let mut row = format!(
-                    "- **{}** · {} · {what}",
+                    "- **{}** · {}",
                     plain(&did.id),
-                    clip(&did.finding.title, detail.words())
+                    clip(&did.finding.title, WORDS)
                 );
+                if detail != Detail::Full {
+                    let _ = write!(row, " · {}", did.finding.severity.word());
+                }
+                let _ = write!(row, " · {what}");
                 if !left.into.is_empty() {
                     let word = if left.how == How::Joined { "to" } else { "as" };
                     let _ = write!(row, " {word} {}", plain(&left.into));
                 }
                 row.push('\n');
-                if detail != Detail::Least {
-                    said(&mut row, "Reason", &left.why, detail.words());
+                if detail == Detail::Full {
+                    said(&mut row, "Reason", &left.why, WORDS);
                     for quote in &left.quotes {
                         let gone = if quote.removed { " (removed)" } else { "" };
                         let _ = writeln!(
                             row,
                             "  - Quote: {} at {}{gone}",
-                            code_span(&clip(&quote.quote, detail.quote())),
+                            code_span(&clip(&quote.quote, QUOTE)),
                             code_span(&plain(&quote.at))
                         );
                     }
                 }
                 Some(row)
             })
-            .collect();
-        fold(out, name, &rows);
+            .collect()
     }
 
-    fn personas(&self, out: &mut String, detail: Detail) {
+    fn personas(&self, out: &mut String) {
         out.push_str("\n### Personas\n\n");
         let names = |out: &mut String, what: &str, names: &[String]| {
             if !names.is_empty() {
@@ -275,18 +272,13 @@ impl Sheet {
             out.push_str("- The checker had nothing to check.\n");
         }
         if let Some(why) = &self.whole {
-            said(out, "The whole change was read", why, detail.words());
+            said(out, "The whole change was read", why, WORDS);
         }
         if !self.binary.is_empty() {
-            let shown = match detail {
-                Detail::Full => 200,
-                Detail::Short => 20,
-                Detail::Least => 0,
-            };
             let names: Vec<String> = self
                 .binary
                 .iter()
-                .take(shown)
+                .take(BINARY)
                 .map(|name| code_span(&plain(name)))
                 .collect();
             let _ = writeln!(

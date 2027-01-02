@@ -76,11 +76,11 @@ The `review` key in the `factory` block of the default branch's `.dw/config.yml`
 - `council`: the council reviews in review-gate's place.
 - `shadow`: review-gate reviews, and the council runs beside it and decides nothing.
 
-`review` wins over `review_gate`, and `review_gate: true` alone follows the council's gate: `review-gate` while it is off, `shadow` when the council advises, and `council` when it decides. The gate is off until someone turns it on, and no page shows it yet. After a change of the gate, a pull request stays with the reviewer it had while that reviewer is at work on it, has passed its latest commit, or has a finding open. Until every machine runs a build with the council review, keep `review_gate: true` beside `review`, so an older coordinator still reviews.
+`review` wins over `review_gate`, and `review_gate: true` alone follows the council's gate: `review-gate` while it is off, `shadow` when the council advises, and `council` when it decides. The gate is off until someone turns it on, in **Settings → Council Review Gate** (see [Council Review Gate](settings.md#council-review-gate)), which offers off and advising. After a change of the gate, a pull request stays with the reviewer it had while that reviewer is at work on it, has passed its latest commit, or has a finding open. Until every machine runs a build with the council review, keep `review_gate: true` beside `review`, so an older coordinator still reviews.
 
 ### How the council reviews
 
-The council is a list of read-only sessions, called seats. Each has one lens: correctness, shipping risk or intent. There are three seats, one per lens, until you change the list. Add and remove seats, and set each one's lens, model and effort, in **Settings → Council** (see [Council](settings.md#council)). A seat with none set uses the ones in **Settings → Factory**.
+The council is a list of read-only sessions, called seats. Each has one lens: correctness, shipping risk, intent, or one you added. There are three seats, one per lens, until you change the list. Add and remove seats, and set each one's lens, agent, model and effort, in **Settings → Council Review Gate** (see [Council Review Gate](settings.md#council-review-gate)). A seat with none set uses the ones in **Settings → Factory**.
 
 The council needs no Python and no review-gate checkout. The seats run in the run's gate workspace on one of your machines, never on Vims, also when the build ran there. That workspace is placed for the gate session, on a machine that can also run the council. Once the gate session has passed the acceptance criteria, the review stays on that machine.
 

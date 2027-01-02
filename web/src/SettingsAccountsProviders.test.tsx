@@ -6,6 +6,8 @@ import { AGENT_PROVIDERS_SINCE, INSTALL_CLI_SINCE } from "./generated/limits";
 import type { AccountRecord, AgentHeld, MachineHeld } from "./generated/wire";
 import type { MachineSample, SharedSettings } from "./api";
 import { outlined } from "./AccountDialog";
+import { cellNames, chooseAction, offers, problemLines } from "./test-accounts";
+import { SettingsAccountAccess } from "./SettingsAccountAccess";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { settings } from "./test-fixtures";
 import { accountField, accountOption, accountOptions, endTest, fakeDaemon, FakeSocket, isOff, isPicked, optionName, json, pageProps, pickedIn, renderApp, type Routes, withFleet } from "./test-utils";
@@ -45,13 +47,14 @@ const KEY = "sk-secret-0123456789";
 const URL_ = "https://codex.example.com/v1";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-async function page(accounts: AccountRecord[] = [], accountSettings?: SharedSettings["accounts"], { shown = machines, ...report }: Partial<FleetState> & { shown?: MachineView[] } = {}) {
+async function page(accounts: AccountRecord[] = [], accountSettings?: SharedSettings["accounts"], { shown = machines, access = false, ...report }: Partial<FleetState> & { shown?: MachineView[]; access?: boolean } = {}) {
   const state = { ...emptyState, synced: true, accounts, records: [], settings: settings(accountSettings ? { accounts: accountSettings } : {}), ...report };
   let show: (fleet: MachineView[]) => void = () => undefined;
   function Page() {
     const [fleet, setFleet] = useState(shown);
     show = setFleet;
-    return withFleet(<SettingsAccounts {...pageProps({ state, machines: fleet, here: "w4" })} />);
+    const Shown = access ? SettingsAccountAccess : SettingsAccounts;
+    return withFleet(<Shown {...pageProps({ state, machines: fleet, here: "w4" })} />);
   }
   const view = await renderApp(<Page />, "/settings/accounts");
   return { ...view, goes: (id: string, status: MachineView["status"]) => act(() => show(shown.map((m) => (m.id === id ? machine(id, status) : m)))) };
@@ -190,8 +193,8 @@ describe("SettingsAccounts Codex sign-in", () => {
   ] as const)("offers Sign in again on a Codex sign-in that is %s, and sends that row's label", async (status, line) => {
     const fake = daemon();
     await page([codex("w4", "Work"), codex("w5", "Work", { status })]);
-    expect(within(row("Work")).getByText(line)).toBeDefined();
-    fireEvent.click(within(row("Work")).getByRole("button", { name: "Sign in again" }));
+    expect(problemLines()).toEqual([`Work${line}Sign in again`]);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
     expect(within(dialog()).getByRole("heading", { name: "Sign in as Work" })).toBeDefined();
     expect(document.activeElement?.textContent).toBe("Sign in with a device code");
     expect(within(dialog()).queryByLabelText("Label")).toBeNull();
@@ -205,21 +208,21 @@ describe("SettingsAccounts Codex sign-in", () => {
   it("shows Failed on a Failed ChatGPT plan's machine, as on a key's", async () => {
     daemon();
     await page([codex("w4", "Work", { status: "failed" }), key("w4", "codex", "1", "Codex key", { status: "failed" })]);
-    const chips = ["Work", "Codex key"].map((label) => within(row(label)).getByTestId("machine-chip").textContent);
-    expect(chips).toEqual(["name-w4Failed", "name-w4Failed"]);
+    const onW4 = ["Work", "Codex key"].map((label) => cellNames(row(label))[0]);
+    expect(onW4).toEqual(["Work on name-w4: Failed", "Codex key on name-w4: Failed"]);
   });
 
   it("offers no Sign in again on a ready Codex sign-in, a failed Claude one, or any key", async () => {
     daemon();
     await page([codex("w4", "Work"), claude("w4", "a@x.dev", { status: "failed" }), key("w4", "codex", "1", "Codex key", { status: "failed" }), key("w4", "claude", "2", "Claude key", { status: "signed_out" })]);
     expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
-    expect(screen.getAllByRole("button", { name: "Sign in on another machine" })).toHaveLength(1);
+    expect(["Work", "a@x.dev", "Codex key", "Claude key"].map((name) => offers(row(name))[0])).toEqual(["Sign in on another machine", "Disable", "Add to another machine", "Add to another machine"]);
   });
 
   it("signs a ready Codex account in on another machine under its label", async () => {
     const fake = daemon();
     await page([codex("w4", "Work")]);
-    fireEvent.click(within(row("Work")).getByRole("button", { name: "Sign in on another machine" }));
+    chooseAction(row("Work"), "Sign in on another machine");
     expect(isOff(accountOption("name-w4"))).toBe(true);
     pick("name-mac");
     press("Sign in with a device code");
@@ -266,7 +269,7 @@ describe("SettingsAccounts Codex sign-in on an older machine without Codex", () 
   it("shows it as Codex not installed in Sign in on another machine, and signed in where the account is", async () => {
     daemon();
     await page([codex("w4", "Work"), codex("mac", "Work")], undefined, { ...report, held: { ...report.held, mac: holding() } });
-    fireEvent.click(within(row("Work")).getByRole("button", { name: "Sign in on another machine" }));
+    chooseAction(row("Work"), "Sign in on another machine");
     expect(["name-w4", "name-w5", "name-mac", "name-vps"].map(reads)).toEqual([
       ["name-w4signed in", true],
       ["name-w5Codex not installed", true],
@@ -294,7 +297,7 @@ describe("SettingsAccounts Codex sign-in on an older machine without Codex", () 
   it("is not the opening selection of Sign in again", async () => {
     daemon();
     await page([codex("w5", "Work", { status: "signed_out" })], undefined, report);
-    fireEvent.click(within(row("Work")).getByRole("button", { name: "Sign in again" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
     expect(within(dialog()).getByRole("heading", { name: "Sign in as Work" })).toBeDefined();
     expect(document.activeElement).toBe(accountField("Machine"));
     expect(chosen()).toEqual([]);
@@ -384,7 +387,7 @@ describe("SettingsAccounts Codex sign-in on a machine that installs Codex", () =
   it("says so in Sign in on another machine, and the sign-in starts there with a device code", async () => {
     const fake = daemon();
     await page([codex("mac", "Work")], undefined, report);
-    fireEvent.click(within(row("Work")).getByRole("button", { name: "Sign in on another machine" }));
+    chooseAction(row("Work"), "Sign in on another machine");
     expect(["name-w5", "name-mac"].map(reads)).toEqual([
       ["name-w5online, installs Codex", false],
       ["name-macsigned in", true],
@@ -398,7 +401,7 @@ describe("SettingsAccounts Codex sign-in on a machine that installs Codex", () =
   it("is the opening selection of Sign in again, and of a fleet with no other machine online", async () => {
     daemon();
     const { unmount } = await page([codex("w5", "Work", { status: "signed_out" })], undefined, report);
-    fireEvent.click(within(row("Work")).getByRole("button", { name: "Sign in again" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
     expect(chosen()).toEqual(["name-w5"]);
     unmount();
     await page([], undefined, { ...report, shown: [machine("w5"), machine("vps", "offline")] });
@@ -683,7 +686,7 @@ describe("SettingsAccounts key and endpoint", () => {
   it("says how a Claude key gets its first use, on the machine that stored it only", async () => {
     daemon({ "POST /api/machines/:id/accounts/key": (_init, url) => (url.includes("/w5/") ? json(503, { error: "name-w5 is offline." }) : json(200, {})) });
     await page([key("w4", "claude", "1", "Stored key", { status: "failed" })]);
-    expect(within(row("Stored key")).getByTestId("machine-chip").textContent).toBe("name-w4Failed");
+    expect(cellNames(row("Stored key"))[0]).toBe("Stored key on name-w4: Failed");
     const first = (name: string) => `Before the factory can use this key on ${name}, start one session there with it picked and choose Try again. Claude Code asks once whether to use the key. This costs one short model call.`;
     openForm("Claude", "API key");
     fill();
@@ -713,7 +716,7 @@ describe("SettingsAccounts key and endpoint", () => {
   ] as const)("adds %s to another machine from its row, with the row's id and the key asked for again", async (_name, provider, extra, button, url) => {
     const fake = daemon();
     await page([key("w4", provider, "11111111-2222-4333-8444-555555555555", "Work key", extra)]);
-    fireEvent.click(within(row("Work key")).getByRole("button", { name: "Add to another machine" }));
+    chooseAction(row("Work key"), "Add to another machine");
     expect(within(dialog()).getByRole("heading", { name: "Add Work key to another machine" })).toBeDefined();
     expect(dialog().getAttribute("aria-describedby")).toBeNull();
     expect(dialog().textContent).not.toContain("Connect Claude, Codex or Grok");
@@ -788,11 +791,11 @@ describe("SettingsAccounts lists by provider", () => {
 
   it("gives each provider its own list and order, a sign-in outside the order before a key or an endpoint", async () => {
     await page(all, shared);
-    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Manual sessions and schedules start with", "Claude", "Codex", "Antigravity", "Grok"]);
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Session defaults", "Account priority", "Claude", "Codex", "Antigravity"]);
     expect(listed("Claude accounts")).toEqual(["b@x.dev", "a@x.dev"]);
     expect(listed("Codex accounts")).toEqual(["Mine", "Alpha", "Zed", "Key a", "Key b"]);
-    expect(within(screen.getByRole("list", { name: "Disabled Codex accounts" })).getAllByRole("listitem").map((r) => r.textContent)).toEqual([expect.stringContaining("Off")]);
-    expect(screen.queryByRole("list", { name: "Disabled accounts" })).toBeNull();
+    expect(screen.queryByText("Off")).toBeNull();
+    expect(screen.getByRole("link", { name: "1 disabled" }).getAttribute("href")).toBe("/settings/accounts/access");
   });
 
   it("saves the whole Codex list as shown after a drag, for Codex", async () => {
@@ -818,13 +821,13 @@ describe("SettingsAccounts lists by provider", () => {
     expect(bodies(fake, "/order")).toEqual([]);
   });
 
-  it("disables a Codex account for Codex, and shows a refusal under Codex", async () => {
+  it("disables a Codex account for Codex, and shows a refusal over the table", async () => {
     const fake = daemon({ "POST /api/accounts/disable": () => json(409, { error: "Every machine must be up to date." }) });
     await page(all, shared);
-    fireEvent.click(within(row("Zed")).getByRole("button", { name: "Disable" }));
+    chooseAction(row("Zed"), "Disable");
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe("Every machine must be up to date.");
-    expect(alert.closest("section")?.querySelector("h3")?.textContent).toBe("Codex");
+    expect(alert.compareDocumentPosition(screen.getByRole("region", { name: "Claude" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(bodies(fake, "/disable")).toEqual([["/api/accounts/disable", { provider: "codex", identity: "chatgpt/Zed" }]]);
   });
 
@@ -836,7 +839,7 @@ describe("SettingsAccounts lists by provider", () => {
   ])("says what Remove does to %s", async (name, words) => {
     const fake = daemon({ "POST /api/accounts/remove": () => new Response(null, { status: 200 }) });
     await page(all, shared);
-    fireEvent.click(within(row(name)).getByRole("button", { name: "Remove" }));
+    chooseAction(row(name), "Remove");
     const confirm = screen.getByRole("alertdialog");
     expect(within(confirm).getByText(words)).toBeDefined();
     await act(async () => {
@@ -846,8 +849,8 @@ describe("SettingsAccounts lists by provider", () => {
   });
 
   it("keeps the key's Remove words on a disabled key", async () => {
-    await page([key("w4", "claude", "1", "Old key")], { providers: { claude: { disabled: ["key/1"] } } });
-    fireEvent.click(within(screen.getByRole("list", { name: "Disabled accounts" })).getByRole("button", { name: "Remove" }));
+    await page([key("w4", "claude", "1", "Old key")], { providers: { claude: { disabled: ["key/1"] } } }, { access: true });
+    fireEvent.click(within(screen.getByRole("list", { name: "Claude and Codex accounts" })).getByRole("button", { name: "Remove" }));
     expect(screen.getByRole("alertdialog").textContent).toContain("Foundry deletes this key on every machine that has it.");
   });
 });

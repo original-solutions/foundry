@@ -38,6 +38,8 @@ export type CouncilFindingState = "open" | "settled";
 
 export type CouncilMembers = { missing?: string, };
 
+export type CouncilReviewSeats = { missing?: string, };
+
 export type CouncilSaved = { settings: CouncilSettings, };
 
 export type Digest = { from: EpochMs, needs_you: Array<DigestNeed>, wedged_runs: Array<DigestRun>, wedged_slots: Array<DigestWedgedSlot>, ready: Array<DigestRun>, merged: Array<DigestRun>, merged_by_factory: Array<DigestRun>, held: Array<DigestHeld>, ended: Array<DigestRun>, scheduled: Array<DigestSlot>, };
@@ -92,7 +94,7 @@ export type DirectorThreadList = { entries: Array<DirectorThreadEntry>, paused: 
 
 export type DirectorWorkShown = { "state": "kept", steps: Array<DirectorStep>, } | { "state": "gone" };
 
-export type FactoryConfig = { text: string, head: string, branch: string, errors: Array<ConfigProblem>, arbiter_set?: boolean, limits?: Array<ConfigLimit>, merge_notes?: Array<string>, gate?: ConfigGate, review?: ReviewMode, };
+export type FactoryConfig = { text: string, head: string, branch: string, errors: Array<ConfigProblem>, arbiter_set?: boolean, review_set?: boolean, limits?: Array<ConfigLimit>, merge_notes?: Array<string>, gate?: ConfigGate, review?: ReviewMode, };
 
 export type FactoryOverview = { settings: FactorySettings, projects: Array<FactoryProject>, };
 

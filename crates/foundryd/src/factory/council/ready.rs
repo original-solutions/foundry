@@ -46,22 +46,6 @@ where
     seats.into_iter().map(Wanted::from).collect()
 }
 
-pub fn ready_on(
-    list: &[Wanted],
-    settings: &SharedSettings,
-    view: &dyn FleetView,
-) -> BTreeSet<MachineId> {
-    settings
-        .machines
-        .iter()
-        .map(|listed| listed.id)
-        .filter(|id| {
-            On::of(settings, view, *id)
-                .is_some_and(|on| list.iter().all(|entry| on.missing(entry).is_none()))
-        })
-        .collect()
-}
-
 pub fn missing_on(
     list: &[Wanted],
     settings: &SharedSettings,
@@ -155,17 +139,22 @@ pub fn members_lack(
         .map(|missing| format!("The council cannot answer questions: {missing}."))
 }
 
+pub fn seats_lack(
+    council: &CouncilSettings,
+    settings: &SharedSettings,
+    view: &dyn FleetView,
+) -> Option<String> {
+    let seats = wanted(council.seats().iter().map(|held| &held.seat));
+    not_ready(&seats, settings, view)
+        .map(|missing| format!("No machine can run the council's seats: {missing}."))
+}
+
 pub fn cannot_advise(
     council: &CouncilSettings,
     settings: &SharedSettings,
     view: &dyn FleetView,
 ) -> Option<String> {
-    if let Some(missing) = members_lack(&council.members, settings, view) {
-        return Some(missing);
-    }
-    let seats = wanted(council.seats().iter().map(|held| &held.seat));
-    not_ready(&seats, settings, view)
-        .map(|missing| format!("No machine can run the council's seats: {missing}."))
+    members_lack(&council.members, settings, view).or_else(|| seats_lack(council, settings, view))
 }
 
 fn asked_model(member: &CouncilSeat, factory: &FactorySettings) -> (Provider, String) {

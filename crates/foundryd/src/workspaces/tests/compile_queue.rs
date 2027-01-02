@@ -135,7 +135,7 @@ async fn a_shell_opens_when_its_workspaces_record_cannot_be_read() {
 mod wrapper {
     use super::*;
 
-    const WHICH: &str = "echo \"<${RUSTC_WRAPPER##*/}>\"";
+    const TELL_WRAPPER: &str = "printf %s \"$RUSTC_WRAPPER\" > wrapper.txt";
 
     fn with_the_copy() -> (Setup, TempDir) {
         let (setup, user) = (Setup::new(), TempDir::new().unwrap());
@@ -177,16 +177,35 @@ mod wrapper {
         assert_eq!(of_a_shell(&setup, &remote).await, None, "the person");
     }
 
+    async fn of_a_gates_command(path: &str, text: &str) -> (PathBuf, PathBuf) {
+        let (setup, _user) = with_the_copy();
+        let remote = setup.project(&[(path, text)]);
+        let id = setup
+            .make(
+                &remote,
+                "told",
+                new_branch("main", "told"),
+                commands(&[TELL_WRAPPER], 30),
+                None,
+            )
+            .await
+            .unwrap();
+        let terminal = setup.setup_ended(id).await;
+        assert_eq!(terminal.exit_code, Some(0), "{path}");
+        let worktree = setup.workspaces.worktree(id).await.unwrap();
+        let seen = std::fs::read(worktree.join("wrapper.txt")).unwrap();
+        (
+            String::from_utf8_lossy(&seen).into_owned().into(),
+            crate::home::hold_copy(setup.data.path()),
+        )
+    }
+
     #[tokio::test]
     async fn a_gates_commands_compile_through_foundrys_copy_unless_one_is_named() {
-        for (path, text, which) in [
-            ("README.md", "hello\n", "foundry-hold"),
-            (".cargo/config.toml", NAMED, ""),
-        ] {
-            let (setup, _user) = with_the_copy();
-            let remote = setup.project(&[(path, text)]);
-            let screen = told(&setup, &remote, commands(&[WHICH], 30), None).await;
-            assert_eq!(says(&screen), [which], "{screen}");
-        }
+        let (seen, copy) = of_a_gates_command("README.md", "hello\n").await;
+        assert_eq!(seen, copy, "no wrapper is named");
+
+        let (seen, copy) = of_a_gates_command(".cargo/config.toml", NAMED).await;
+        assert_ne!(seen, copy, "the project names one");
     }
 }

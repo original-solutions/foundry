@@ -66,7 +66,7 @@ Every piece of text from the pull request, the issue or the repo sits between ta
 
 - Every finding it was given comes back exactly once. It adds none.
 - A drop quotes the code that prevents the defect, or the sentence of the issue that asks for exactly this. Only a drop as settled needs no quote: it names a finding that Foundry still lists as settled in this review, and that has a site at the lines the settled one names. A lowered severity and a `fixed` have a quote too. Foundry looks each one up, word for word: code in that file at the head, the issue's words in its body or in an instructor's comment, never in the pull request's own text. A quote is at least one whole line with more than brackets in it. A `fixed` may quote lines the change removed instead: Foundry checks that they were at the last reviewed head and are gone from that file. When the quote is not there, the finding stays as it was.
-- It may raise a severity, and lower a blocker to an action. It may not lower anything to a nit. Joined findings take the highest severity among them, and keep every site and each one's title and scenario, in the comment and in what the builder gets.
+- It may raise a severity, and lower a blocker to an action. It may not lower anything to a nit. Joined findings take the highest severity among them, and keep every site and each one's title and scenario, in the comment and in what the builder gets. A fixed finding whose detail was left out so the comment fits ("The comment", below) keeps only its title. When a new finding is joined to it, it takes that one's sites, scenario and fix.
 - A finding is `fixed` only when all that was joined into it is, with a quote for each. One that any other finding, new or open, was joined to in this review is open, whatever the checker says.
 
 **The score** comes from the open findings of a complete review, the first row that fits. A nit never changes it, and never goes to the builder.
@@ -136,6 +136,20 @@ The marker, the state block, the verdict line that `factory/review.rs` reads, an
 An edited prompt's text is never posted. Known secrets are hidden first, as everywhere.
 
 What the old state block cannot hold (the last line of a site, a finding's personas, each round's counts) is in a second hidden block, `foundry-review:more`, just before it. It also holds a hash of the shared rules, the checker's prompt and the personas that ran. The next review shows its own new part only when its hash is the same, and a review by the Python program has none. The block counts only while it names the same round and head as the state block ([ADR 215](../adr/0215-the-built-in-review-keeps-the-python-program-s-comment-form.md)).
+
+The comment, its hidden blocks included, is never longer than 65,536 characters, which is what GitHub takes. Characters are counted, not bytes, after known secrets are hidden. One that fits is posted as it is. One that does not loses old detail in this order, and stops at the first step after which it fits:
+
+1. the quotes and reasons under **Fixed** and **Left out**. Each entry keeps its id, severity and title;
+2. in the hidden blocks, the scenario, fix and sites of the findings that are fixed, and the other words a fixed finding was told in, one finding at a time, the one raised first before the others;
+3. the entries under **Left out**. Their count stays.
+
+A comment that lost detail says so under its verdict line: "Older detail was left out so this comment fits."
+
+These are never cut to make the comment fit: the marker, the verdict line, the head, the round, the score, the status, every open and every settled finding in the text and in the state block, who settled it and why, and the id, title, severity and status of every fixed finding. So an id that was used is never given to a new finding. The names of the personas and of the binary files no one read, up to 200, stay too.
+
+Two rules hold at any length. The text shows at most 4,000 characters of each title, scenario, fix and reason. The state block always has the whole title of each finding in it, the whole scenario and fix of an open one, and the whole scenario and reason of a settled one. It has the whole scenario of a fixed finding only until step 2 cuts it, and never its fix. A longer reason under **Fixed** or **Left out**, or title of a dropped finding, has no other copy. A settled finding whose lines changed is listed in the state block only.
+
+When the comment is still too long after the last step, the post answers that it does not fit, and a person takes over. An earlier review's comment is left as it is. Without an earlier one, a short comment says that a person takes over ([ADR 218](../adr/0218-a-review-comment-that-is-too-long-loses-old-detail-only.md)).
 
 ## Which machines can review
 

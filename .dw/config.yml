@@ -18,5 +18,5 @@ factory:
     - npm --prefix web run check
   required_checks: [changes, lint, test-build, "test (1)", "test (2)", "test (3)", "test (4)", "release-cfg (1)", e2e, web, macos-check]
   gate_in_ci: true
-  limits: { minutes: 1800, gate_retries: 5, checks_minutes: 60 }
+  limits: { minutes: 1800, gate_retries: 5, checks_minutes: 120 }
   autonomy: pr

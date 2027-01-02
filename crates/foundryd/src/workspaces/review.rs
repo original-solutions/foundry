@@ -2511,6 +2511,43 @@ echo done >> done
             assert_eq!(rig.go(Mode::Prepare).0, u8::from(ReviewExit::HandedOff));
         }
 
+        fn too_many_to_fit() -> Reviewed {
+            let mut reviewed = one_action();
+            for one in 2..=21 {
+                let mut held = reviewed.open[0].clone();
+                held.id = format!("f{one}");
+                held.finding.title = format!("b.txt is never read, {one}");
+                held.finding.scenario = "w".repeat(4_000);
+                reviewed.open.push(held);
+            }
+            reviewed
+        }
+
+        #[test]
+        fn a_first_review_that_does_not_fit_is_handed_to_a_person() {
+            let rig = Rig::new();
+            let (code, printed) = rig.posts(&too_many_to_fit());
+            assert_eq!(code, u8::from(ReviewExit::HandedOff), "{printed}");
+            assert_eq!(rig.f.result_file(), printed);
+            assert_eq!(rig.go(Mode::Prepare).0, u8::from(ReviewExit::HandedOff));
+        }
+
+        #[test]
+        fn a_later_review_that_does_not_fit_is_handed_over_and_leaves_the_earlier_comment() {
+            let rig = Rig::new();
+            rig.posts(&one_action());
+            rig.says(901, "tomkaczocha", "settle f1: it is read by hand");
+            assert_eq!(rig.go(Mode::Prepare).0, 0);
+            fs::remove_file(rig.gh.join("body")).unwrap();
+            let mut reviewed = too_many_to_fit();
+            reviewed.open.remove(0);
+            rig.finds(&reviewed);
+            let (code, printed) = rig.go(Mode::Post);
+            assert_eq!(code, u8::from(ReviewExit::HandedOff), "{printed}");
+            assert_eq!(rig.f.result_file(), printed);
+            assert!(!rig.wrote());
+        }
+
         #[test]
         fn github_failing_is_a_state_that_could_not_be_read_or_a_post_that_failed() {
             let rig = Rig::new();

@@ -78,7 +78,7 @@ impl OnGitHub {
         call(&pull).map_err(|failure| NotDone {
             why: failure.to_string(),
             refused: match failure {
-                Failure::HandedOff => Refused::HandedOff,
+                Failure::HandedOff | Failure::DoesNotFit => Refused::HandedOff,
                 Failure::Moved | Failure::Superseded => Refused::Stale,
                 Failure::GitHub { .. } if ask.clock.now() >= ask.until => Refused::TimedOut,
                 Failure::Corrupt(_) | Failure::Secrets | Failure::GitHub { .. } => Refused::Failed,

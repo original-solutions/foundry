@@ -9,7 +9,7 @@ use super::super::rules::Held as Raised;
 use super::super::run::Reviewed;
 use super::super::state::Past;
 use super::is_closed;
-use super::state::{held, review};
+use super::state::{blocks, held, review};
 use crate::clock::FakeClock;
 use crate::factory::github::read::review_state;
 use crate::factory::github::{Budgets, Gh, GhCli, IssueComment, OtherKind, Poster, TrackerError};
@@ -893,15 +893,21 @@ fn a_long_review_is_cut_and_one_that_cannot_fit_is_handed_off() {
         ..review(&Past::default())
     };
     let gh = FakeGh::at(FIRST);
-    post(&gh, FIRST, &many(20, 1_600), &read(&gh)).unwrap();
+    let mut long = many(10, 1_600);
+    long.did = (1..=20)
+        .map(|one| fits_one_comment::dropped(one, 3_000))
+        .collect();
+    post(&gh, FIRST, &long, &read(&gh)).unwrap();
     let body = &gh.ours()[0].body;
-    assert!(body.contains("was cut to fit"));
-    assert!(body.len() <= 65_000, "{}", body.len());
-    assert_eq!(read(&gh).findings[19].earlier.finding.scenario.len(), 1_600);
+    assert!(body.contains("\n\nOlder detail was left out so this comment fits.\n\n"));
+    assert!(!body.contains("was cut to fit"));
+    assert!(body.chars().count() <= 65_536, "{}", body.chars().count());
+    assert_eq!(body.matches(&"w".repeat(1_600)).count(), 10);
+    assert_eq!(read(&gh).findings[9].earlier.finding.scenario.len(), 1_600);
 
     let gh = FakeGh::at(FIRST);
     let said = post(&gh, FIRST, &many(20, 4_000), &read(&gh));
-    assert_eq!(said, Err(Failure::HandedOff));
+    assert_eq!(said, Err(Failure::DoesNotFit));
     assert!(
         gh.ours()[0]
             .body
@@ -961,7 +967,11 @@ fn nothing_is_posted_when_the_secrets_cannot_be_read() {
 #[test]
 fn hostile_words_in_a_finding_leave_one_marker_and_one_state() {
     let gh = FakeGh::at(FIRST);
-    let state = pr_2735()[0].body.clone();
+    let state = blocks(&Past {
+        round: 9,
+        head: SECOND.to_owned(),
+        ..Past::default()
+    });
     let state = &state[state.rfind("<!-- review-gate-v2:state ").unwrap()..];
     let mut reviewed = two_findings();
     for one in &mut reviewed.open {
@@ -1048,7 +1058,7 @@ fn the_token_reaches_gh_and_nothing_else() {
         format!(
             "#!/bin/sh\necho \"$@\" >> '{}'\nprintf %s \"$GH_TOKEN\" | wc -c >> '{}'\n\
              case \"$*\" in\n\
-             *issues/7/comments?*) echo '[]' ;;\n\
+             */7/comments?per*) echo '[]' ;;\n\
              *pulls/7/comments?*) echo '[]' ;;\n\
              *--method*) echo \"refused for $GH_TOKEN\" >&2; exit 1 ;;\n\
              *) echo {FIRST} ;;\n\
@@ -1117,5 +1127,553 @@ fn an_error_from_github_never_holds_the_token() {
     for error in [pull.read(&[]).unwrap_err(), pull.threads().unwrap_err()] {
         assert!(error.to_string().contains("bad credentials ***"), "{error}");
         assert!(!format!("{error:?}{error}").contains(TOKEN));
+    }
+}
+
+mod fits_one_comment {
+    use super::super::super::answer::{Again, Checked, Keep, Quote, Status};
+    use super::super::super::comment::{Detail, Sheet};
+    use super::super::super::finding::{Told, number};
+    use super::super::super::quote::Texts;
+    use super::super::super::rules::{Did, How, Left, settle};
+    use super::super::super::state::{blocks_without, read as read_body};
+    use super::super::{finding, new, site};
+    use super::*;
+    use crate::factory::review::last_state_block;
+
+    const LIMIT: usize = 65_536;
+    const NOTE: &str = "\n\nOlder detail was left out so this comment fits.\n\n";
+
+    fn did(id: &str, how: How, title: &str, why: String) -> Did {
+        Did {
+            id: id.to_owned(),
+            finding: finding(title, Severity::Action, &["src/a.rs:4"]),
+            did: String::new(),
+            left: Some(Left {
+                how,
+                into: String::new(),
+                why,
+                quotes: vec![Quote {
+                    quote: "if ok {".to_owned(),
+                    at: "src/a.rs:4".to_owned(),
+                    removed: false,
+                }],
+            }),
+        }
+    }
+
+    pub(super) fn dropped(one: usize, words: usize) -> Did {
+        did(&format!("n{one}"), How::Dropped, "left", "é".repeat(words))
+    }
+
+    fn with_fixed(count: usize, words: usize) -> Past {
+        let all = Reviewed {
+            open: (1..=count)
+                .map(|one| {
+                    let mut held = held(&format!("f{one}"), Severity::Action, &["src/a.rs:4-6"]);
+                    held.finding.scenario = format!("{one} {}", "s".repeat(words));
+                    held.finding.joined = vec![
+                        Told {
+                            title: "told".to_owned(),
+                            scenario: "once".to_owned(),
+                        },
+                        Told {
+                            title: "told".to_owned(),
+                            scenario: "twice".to_owned(),
+                        },
+                    ];
+                    held
+                })
+                .collect(),
+            ..review(&Past::default())
+        };
+        let past = Past::default().after(FIRST, &all, &Prompts::built_in());
+        let mut next = review(&past);
+        next.fixed = std::mem::take(&mut next.open);
+        past.after(FIRST, &next, &Prompts::built_in())
+    }
+
+    fn holding(past: &Past) -> FakeGh {
+        let gh = FakeGh::at(FIRST);
+        gh.says(
+            POSTER,
+            &format!("{POSTED_MARKER}\nwords\n\n{}", blocks(past)),
+        );
+        gh
+    }
+
+    fn size(text: &str) -> usize {
+        text.chars().count()
+    }
+
+    fn padded(reviewed: &Reviewed, count: usize) -> Reviewed {
+        Reviewed {
+            binary: vec!["é".repeat(count)],
+            ..reviewed.clone()
+        }
+    }
+
+    fn to_the_limit(reviewed: &Reviewed) -> Reviewed {
+        let gh = FakeGh::at(FIRST);
+        post(&gh, FIRST, &padded(reviewed, 1), &read(&gh)).unwrap();
+        padded(reviewed, 1 + LIMIT - size(&gh.ours()[0].body))
+    }
+
+    fn whole_body(now: &Past, reviewed: &Reviewed) -> String {
+        let text = Sheet::of(now, reviewed, &Prompts::built_in()).text(Detail::Full, &[]);
+        format!("{POSTED_MARKER}\n{text}\n{}", blocks(now))
+    }
+
+    fn fields(block: &str) -> Vec<Vec<String>> {
+        let state = crate::base64::decode(block).unwrap();
+        let state: Value = serde_json::from_slice(&state).unwrap();
+        let names = |value: &Value| value.as_object().unwrap().keys().cloned().collect();
+        let rows = state["findings"].as_array().unwrap();
+        std::iter::once(names(&state))
+            .chain(rows.iter().map(names))
+            .collect()
+    }
+
+    fn more(body: &str) -> &str {
+        let (_, after) = body.split_once("<!-- foundry-review:more ").unwrap();
+        after.split_once(" -->").unwrap().0
+    }
+
+    #[test]
+    fn twelve_reviews_keep_one_comment_that_fits() {
+        let gh = FakeGh::at(FIRST);
+        let (mut whole, mut longest) = (Past::default(), 0);
+        let mut raised = 0;
+        for round in 1..=12 {
+            let past = read(&gh);
+            let mut reviewed = review(&past);
+            let keep = reviewed.open.len().min(2);
+            reviewed.fixed = reviewed.open.split_off(keep);
+            reviewed.did = reviewed
+                .fixed
+                .iter()
+                .map(|one| did(&one.id, How::Fixed, &one.finding.title, "r".repeat(500)))
+                .collect();
+            for _ in 0..6 {
+                raised += 1;
+                let mut one = held(&format!("f{raised}"), Severity::Action, &["src/a.rs:4-6"]);
+                one.finding.scenario = format!("{raised:03}{}", "s".repeat(797));
+                reviewed.open.push(one);
+            }
+            assert!(reviewed.open.len() <= 8);
+            whole = whole.after(FIRST, &reviewed, &Prompts::built_in());
+            longest = longest.max(size(&whole_body(&whole, &reviewed)));
+
+            post(&gh, FIRST, &reviewed, &past).unwrap();
+
+            assert_eq!(gh.ours().len(), 1);
+            let now = read(&gh);
+            assert_eq!(now.round, round);
+            assert!(size(&gh.ours()[0].body) <= LIMIT);
+        }
+        assert!(longest > LIMIT, "{longest}");
+        let now = read(&gh);
+        assert_eq!(now.findings.len(), 72);
+        let mut open = 0;
+        for (one, full) in now.findings.iter().zip(&whole.findings) {
+            let (one, full) = (&one.earlier, &full.earlier);
+            assert_eq!((&one.id, one.state), (&full.id, full.state));
+            assert_eq!(one.finding.title, full.finding.title);
+            assert_eq!(one.finding.severity, full.finding.severity);
+            if one.state == State::Open {
+                open += 1;
+                let id = &one.id[1..];
+                assert!(one.finding.scenario.starts_with(&format!("{id:0>3}s")));
+                assert_eq!(size(&one.finding.scenario), 800);
+                assert_eq!(one.finding.fix, format!("fix {}", one.id));
+                assert_eq!(one.finding.sites, full.finding.sites);
+                assert!(gh.ours()[0].body.contains(&one.finding.scenario));
+            }
+        }
+        assert_eq!(open, 8);
+    }
+
+    #[test]
+    fn a_comment_at_the_limit_is_whole_and_counted_in_characters() {
+        let reviewed = to_the_limit(&two_findings());
+        let gh = FakeGh::at(FIRST);
+        post(&gh, FIRST, &reviewed, &read(&gh)).unwrap();
+        let body = &gh.ours()[0].body;
+        let now = Past::default().after(FIRST, &reviewed, &Prompts::built_in());
+        assert_eq!(size(body), LIMIT);
+        assert!(body.len() > LIMIT + 10_000);
+        assert_eq!(*body, whole_body(&now, &reviewed));
+
+        let gh = FakeGh::at(FIRST);
+        let over = padded(&reviewed, size(&reviewed.binary[0]) + 1);
+        assert_eq!(
+            post(&gh, FIRST, &over, &read(&gh)),
+            Err(Failure::DoesNotFit)
+        );
+    }
+
+    #[test]
+    fn the_length_is_counted_after_secrets_are_hidden() {
+        let mut reviewed = to_the_limit(&two_findings());
+        let spare = reviewed.binary[0].chars().skip(3).collect::<String>();
+        for (secret, fits) in [("hunter2", true), ("hunter2é", false)] {
+            reviewed.binary = vec![format!("{spare}{secret}")];
+            let gh = FakeGh::at(FIRST);
+            let poster = poster();
+            let pull = PullRequest {
+                hider: Arc::new(|text: &str| text.replace("hunter2", "***")),
+                ..on(&gh, &poster)
+            };
+            let said = pull.post(FIRST, &reviewed, &Prompts::built_in(), &Past::default());
+            assert_eq!(said.is_ok(), fits, "{said:?}");
+        }
+    }
+
+    #[test]
+    fn quotes_and_reasons_go_before_anything_in_the_state() {
+        let past = with_fixed(5, 800);
+        let gh = holding(&past);
+        let mut reviewed = review(&past);
+        reviewed.did = (1..=30).map(|one| dropped(one, 3_000)).collect();
+        let now = past.after(FIRST, &reviewed, &Prompts::built_in());
+
+        post(&gh, FIRST, &reviewed, &past).unwrap();
+
+        let body = &gh.ours()[0].body;
+        assert!(body.contains(NOTE));
+        assert!(
+            body.contains("- **n30** · left · action · dropped\n"),
+            "{body}"
+        );
+        assert!(!body.contains("Reason:"));
+        assert!(body.ends_with(&blocks(&now)));
+    }
+
+    #[test]
+    fn the_oldest_fixed_findings_lose_their_detail_first_and_no_more_than_needed() {
+        let past = with_fixed(60, 800);
+        let gh = holding(&past);
+        let mut reviewed = review(&past);
+        reviewed.did = vec![dropped(1, 10)];
+        let now = past.after(FIRST, &reviewed, &Prompts::built_in());
+
+        post(&gh, FIRST, &reviewed, &past).unwrap();
+
+        let body = &gh.ours()[0].body;
+        let there = read(&gh);
+        let bare = |at: usize| {
+            let one = &there.findings[at].earlier.finding;
+            one.scenario.is_empty() && one.sites.is_empty() && one.joined.is_empty()
+        };
+        let cut = (0..60).filter(|at| bare(*at)).count();
+        assert!((1..60).contains(&cut), "{cut}");
+        for at in 0..60 {
+            assert_eq!(bare(at), at < cut, "{at}");
+            if at >= cut {
+                assert_eq!(there.findings[at].earlier.finding.scenario.len(), 800 + 3);
+            }
+        }
+        assert!(body.ends_with(&blocks_without(&now, cut)));
+        let one_less = body.replace(&blocks_without(&now, cut), &blocks_without(&now, cut - 1));
+        assert!(size(&one_less) > LIMIT);
+        assert!(size(body) <= LIMIT);
+        assert!(
+            body.contains("- **n1** · left · action · dropped\n"),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn the_left_out_entries_go_last_and_leave_their_count() {
+        let mut past = with_fixed(3, 800);
+        past.findings[1].earlier.state = State::Settled;
+        past.findings[1].reason = "@lead: it is meant".to_owned();
+        let gh = holding(&past);
+        let whole = read(&gh);
+        let mut reviewed = review(&past);
+        reviewed.did = (1..=20)
+            .map(|one| {
+                did(
+                    &format!("n{one}"),
+                    How::Dropped,
+                    &"界".repeat(3_500),
+                    String::new(),
+                )
+            })
+            .collect();
+
+        post(&gh, FIRST, &reviewed, &past).unwrap();
+
+        let body = &gh.ours()[0].body;
+        assert!(body.contains(NOTE));
+        assert!(
+            body.contains("\n\n**Left out** (20)\n\n### Rounds"),
+            "{body}"
+        );
+        assert!(!body.contains("界"));
+        assert_eq!(
+            body.matches("<details>").count(),
+            body.matches("</details>").count()
+        );
+        let there = read(&gh);
+        assert_eq!(there.findings[1], whole.findings[1]);
+        assert_eq!(there.findings[1].reason, "@lead: it is meant");
+        for at in [0, 2] {
+            assert!(there.findings[at].earlier.finding.scenario.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_shortened_state_has_every_field_and_the_next_review_goes_on_from_it() {
+        let mut past = with_fixed(4, 50);
+        for one in &mut past.findings[..3] {
+            one.earlier.changed = vec![site("src/moved.rs:7")];
+        }
+        let full = blocks(&past);
+        for count in 1..=4 {
+            let cut = blocks_without(&past, count);
+            assert!(cut.len() < full.len());
+            let of = |text: &str| fields(last_state_block(text).unwrap());
+            assert_eq!(of(&cut), of(&full));
+            assert_eq!(fields(more(&cut)), fields(more(&full)));
+            for block in [last_state_block(&cut).unwrap(), more(&cut)] {
+                let state = crate::base64::decode(block).unwrap();
+                let state: Value = serde_json::from_slice(&state).unwrap();
+                for (at, row) in state["findings"].as_array().unwrap().iter().enumerate() {
+                    assert_eq!(row["sites"] == json!([]), at < count, "{at} {row}");
+                    assert!(at >= count || !row.to_string().contains("src/"), "{row}");
+                }
+            }
+        }
+        for state in [State::Fixed, State::Open] {
+            past.findings[3].earlier.state = state;
+            past.score = Some(if state == State::Open { 3 } else { 5 });
+            let pass = |state: &str, head: &str| {
+                let body = format!("{POSTED_MARKER}\nwords\n\n{state}");
+                posted_pass(
+                    &super::super::posted::comments(&[(1, POSTER, &body)]),
+                    POSTER,
+                    head,
+                )
+            };
+            for head in [FIRST, SECOND] {
+                let (cut, full) = (blocks_without(&past, 3), blocks(&past));
+                assert_eq!(pass(&cut, head), pass(&full, head));
+                assert_eq!(
+                    pass(&cut, head).is_ok(),
+                    state == State::Fixed && head == FIRST
+                );
+            }
+        }
+
+        let cut = format!("{POSTED_MARKER}\nwords\n\n{}", blocks_without(&past, 3));
+        let there = read_body(&cut).unwrap();
+        assert!(
+            there
+                .findings
+                .iter()
+                .all(|one| one.earlier.changed.is_empty())
+        );
+        let checked = Checked {
+            keep: vec![Keep {
+                from: vec!["n2".to_owned()],
+                finding: finding("n2", Severity::Action, &["src/b.rs:2"]),
+                quote: String::new(),
+                at: String::new(),
+            }],
+            open: vec![Again {
+                id: "f1".to_owned(),
+                status: Status::Open,
+                also: vec!["n1".to_owned()],
+                sites: Vec::new(),
+                why: String::new(),
+                quotes: Vec::new(),
+            }],
+            ..Checked::default()
+        };
+        let raised = [
+            new("n1", Severity::Blocker, &["src/c.rs:3"]),
+            new("n2", Severity::Action, &["src/b.rs:2"]),
+        ];
+        let next = settle(&checked, &raised, &there.earlier(), &Texts::default());
+        let open = |id: &str| &next.open.iter().find(|one| one.id == id).unwrap().finding;
+        assert!(next.open.iter().all(|one| number(&one.id).unwrap() <= 5));
+        assert_eq!(open("f5").title, "n2");
+        let back = open("f1");
+        assert_eq!(back.title, "title of f1");
+        assert_eq!(back.scenario, "how n1 happens");
+        assert_eq!(back.fix, "fix n1");
+        assert_eq!(back.joined, Vec::new());
+        assert_eq!(back.sites, raised[0].finding.sites);
+        assert_eq!(back.severity, Severity::Blocker);
+    }
+
+    #[test]
+    fn a_finding_joined_to_one_without_detail_adds_no_empty_words() {
+        let mut one = finding("one", Severity::Action, &["src/a.rs:4"]);
+        let mut bare = finding("bare", Severity::Action, &[]);
+        bare.scenario.clear();
+
+        one.absorb(&bare);
+
+        assert_eq!(one.scenario, "how one happens");
+        assert_eq!(one.joined, Vec::new());
+    }
+
+    fn too_much(past: &Past) -> Reviewed {
+        let mut reviewed = review(past);
+        for one in 1..=20 {
+            let mut held = held(&format!("f{}", one + 10), Severity::Nit, &["src/a.rs:4"]);
+            held.finding.scenario = "w".repeat(4_000);
+            reviewed.open.push(held);
+        }
+        reviewed
+    }
+
+    #[test]
+    fn an_earlier_review_is_not_written_over_when_the_next_does_not_fit() {
+        let gh = FakeGh::at(FIRST);
+        post(&gh, FIRST, &two_findings(), &read(&gh)).unwrap();
+        let (writes, before, past) = (gh.writes(), gh.comments(), read(&gh));
+
+        let said = post(&gh, FIRST, &too_much(&past), &past);
+
+        assert_eq!(said, Err(Failure::DoesNotFit));
+        assert_eq!(gh.writes(), writes);
+        assert_eq!(format!("{:?}", gh.comments()), format!("{before:?}"));
+        assert_eq!(read(&gh), past);
+        let said = said.unwrap_err().to_string();
+        assert!(said.contains("do not fit"), "{said}");
+        assert!(said.contains("binary files"), "{said}");
+    }
+
+    #[test]
+    fn names_without_a_thread_that_end_the_fit_leave_the_earlier_review() {
+        let gh = FakeGh::at(FIRST);
+        post(&gh, FIRST, &review(&Past::default()), &read(&gh)).unwrap();
+        let (before, past) = (gh.ours()[0].body.clone(), read(&gh));
+        let now = |reviewed: &Reviewed| past.after(FIRST, reviewed, &Prompts::built_in());
+        let one = padded(&two_findings(), 1);
+        let spare = LIMIT - size(&whole_body(&now(&one), &one));
+        let reviewed = padded(&one, 1 + spare);
+        gh.0.lock().unwrap().refused_lines = vec!["src/a.rs:4".to_owned()];
+
+        assert_eq!(post(&gh, FIRST, &reviewed, &past), Err(Failure::DoesNotFit));
+
+        assert_eq!(gh.ours()[0].body, before);
+    }
+
+    fn with_a_reason() -> Reviewed {
+        to_the_limit(&Reviewed {
+            did: vec![dropped(1, 1_000)],
+            ..two_findings()
+        })
+    }
+
+    #[test]
+    fn a_stale_comment_still_fits() {
+        for (reviewed, marked) in [
+            (with_a_reason(), true),
+            (to_the_limit(&two_findings()), false),
+        ] {
+            for lost in [false, true] {
+                let gh = FakeGh::at(SECOND);
+                let past = Past::default();
+                gh.heads(&[FIRST]);
+                if lost {
+                    gh.0.lock().unwrap().lose_after = Some(3);
+                    let said = post(&gh, FIRST, &reviewed, &past);
+                    assert!(matches!(said, Err(Failure::GitHub { .. })), "{said:?}");
+                }
+
+                let posted = post(&gh, FIRST, &reviewed, &past).unwrap();
+
+                assert!(posted.moved);
+                let body = &gh.ours()[0].body;
+                assert!(size(body) <= LIMIT, "{}", size(body));
+                assert_eq!(body.contains("> The pull request moved"), marked && !lost);
+                assert_eq!(body.contains(NOTE), marked && !lost);
+                assert!(!body.contains("Findings without a thread"));
+                assert_eq!(read(&gh).head, FIRST);
+            }
+        }
+    }
+
+    #[test]
+    fn a_retry_after_a_lost_answer_adds_the_warning_when_it_fits() {
+        let gh = FakeGh::at(SECOND);
+        gh.heads(&[FIRST]);
+        gh.0.lock().unwrap().lose_after = Some(3);
+        let (reviewed, past) = (two_findings(), Past::default());
+        let said = post(&gh, FIRST, &reviewed, &past);
+        assert!(matches!(said, Err(Failure::GitHub { .. })), "{said:?}");
+        let writes = gh.writes();
+
+        let posted = post(&gh, FIRST, &reviewed, &past).unwrap();
+
+        assert!(posted.moved);
+        let body = &gh.ours()[0].body;
+        assert!(body.contains("> The pull request moved"), "{body}");
+        assert!(size(body) <= LIMIT);
+        assert_eq!(gh.writes(), writes + 1);
+    }
+
+    #[test]
+    fn a_comment_of_wide_characters_reaches_gh_whole() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let wide = |count: usize| Reviewed {
+            binary: vec!["界".repeat(count)],
+            ..review(&Past::default())
+        };
+        let now = Past::default().after(FIRST, &wide(1), &Prompts::built_in());
+        let reviewed = wide(1 + LIMIT - size(&whole_body(&now, &wide(1))));
+        let dir = tempfile::tempdir().unwrap();
+        let got = dir.path().join("got");
+        let program = dir.path().join("gh");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in\n\
+                 */7/comments?per*) echo '[]' ;;\n\
+                 *--method*) cat > '{}'; echo 5 ;;\n\
+                 *) echo {FIRST} ;;\n\
+                 esac\n",
+                got.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let clock = Arc::new(FakeClock::new());
+        let gh =
+            GhCli::new(POSTER, TOKEN, clock, Budgets::default().of(POSTER)).with_program(&program);
+
+        let posted = on(&gh, &poster())
+            .post(FIRST, &reviewed, &Prompts::built_in(), &Past::default())
+            .unwrap();
+
+        assert!(posted.url.ends_with("#issuecomment-5"));
+        let body = std::fs::read_to_string(got).unwrap();
+        assert_eq!(size(&body), LIMIT);
+        assert!(body.len() > 131_072);
+        assert_eq!(body, whole_body(&now, &reviewed));
+    }
+
+    #[test]
+    fn a_shortened_review_whose_answer_was_lost_is_not_written_twice() {
+        let past = with_fixed(60, 800);
+        let gh = holding(&past);
+        gh.0.lock().unwrap().lose_after = Some(1);
+        let reviewed = review(&past);
+        let said = post(&gh, FIRST, &reviewed, &past);
+        assert!(
+            matches!(said, Err(Failure::GitHub { again: true, .. })),
+            "{said:?}"
+        );
+        assert!(gh.ours()[0].body.contains(NOTE));
+
+        post(&gh, FIRST, &reviewed, &past).unwrap();
+
+        assert_eq!(gh.writes(), 1);
     }
 }
