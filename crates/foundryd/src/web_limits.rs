@@ -22,6 +22,10 @@ use crate::api::files::MAX_FILE;
 use crate::factory::director_thread::acts::MOST_ACTIONS;
 use crate::factory::pass::NO_SLOT;
 use crate::machine::SAMPLE_EVERY;
+use crate::secrets::service_tokens::{
+    ACCOUNT_MAX, ACCOUNT_RULE, BITBUCKET_HOST, GITHUB_HOST, GITLAB_HOST, GITLAB_PREFIX, HOST_MAX,
+    HOST_RULE, LABEL_MAX, SERVICE_PREFIX, is_service_token,
+};
 use crate::secrets::{LOGIN_MAX, LOGIN_RULE, is_login};
 use crate::sessions::STUCK_AFTER;
 use crate::sessions::claude::ARBITER_MODEL;
@@ -30,7 +34,7 @@ use crate::sync::OFFLINE_AFTER;
 const REGENERATE: &str = "FOUNDRY_BLESS=1 cargo nextest run -p foundryd web_limits";
 
 fn build() -> String {
-    let login = format!("^[{}]{{1,{LOGIN_MAX}}}$", login_class());
+    let login = format!("^[{}]{{1,{LOGIN_MAX}}}$", class_of(is_login));
     let constants: Vec<(&str, Option<&str>, Value)> = vec![
         (
             "SCROLLBACK_LINES",
@@ -55,6 +59,14 @@ fn build() -> String {
         ("NO_MIN_FREE_DISK", None, json!(Limits::NO_MIN_FREE_DISK.0)),
         ("LOGIN_PATTERN", None, json!(login)),
         ("LOGIN_RULE", None, json!(LOGIN_RULE)),
+        (
+            "SERVICE_ACCOUNT_PATTERN",
+            None,
+            json!(service_account_pattern()),
+        ),
+        ("SERVICE_ACCOUNT_RULE", None, json!(ACCOUNT_RULE)),
+        ("SERVICE_HOST_PATTERN", None, json!(service_host_pattern())),
+        ("SERVICE_HOST_RULE", None, json!(HOST_RULE)),
         ("NO_RUN_SLOT", None, json!(NO_SLOT)),
         (
             "NO_MAX_LOAD_PER_CORE",
@@ -166,10 +178,25 @@ fn build() -> String {
     text
 }
 
-fn login_class() -> String {
+fn service_account_pattern() -> String {
+    let class = class_of(|c| is_service_token(&format!("{GITLAB_PREFIX}{c}")));
+    format!("^[{class}]{{1,{ACCOUNT_MAX}}}$")
+}
+
+fn service_host_pattern() -> String {
+    let edge = class_of(|c| is_service_token(&format!("{SERVICE_PREFIX}{c}")));
+    let inner = class_of(|c| c != "." && is_service_token(&format!("{SERVICE_PREFIX}a{c}a")));
+    let label = format!("[{edge}](?:[{inner}]{{0,{}}}[{edge}])?", LABEL_MAX - 2);
+    let taken = [GITHUB_HOST, GITLAB_HOST, BITBUCKET_HOST]
+        .map(|host| host.replace('.', "\\."))
+        .join("|");
+    format!("^(?=.{{1,{HOST_MAX}}}$)(?!(?:{taken})$){label}(?:\\.{label})*$")
+}
+
+fn class_of(takes: impl Fn(&str) -> bool) -> String {
     let taken: Vec<char> = (0..=127u8)
         .map(char::from)
-        .filter(|c| is_login(&c.to_string()))
+        .filter(|c| takes(&c.to_string()))
         .collect();
     let atom = |c: char| match c {
         '\\' | ']' | '[' | '^' | '-' => format!("\\{c}"),

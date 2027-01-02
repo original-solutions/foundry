@@ -79,6 +79,7 @@ describe("the services a credential is for", () => {
     await show();
     await waitFor(() => expect(accounts("GitHub accounts")).toHaveLength(2));
     openMenu();
+    expect(screen.getByRole("menu", { name: "Choose a service" })).toBeTruthy();
     expect(offered()).toEqual(["GitHub2 accounts", "GitLab2 accounts", "Bitbucket1 account", "Other services1 account"]);
     expect(screen.getByRole("menuitemradio", { name: /^GitHub/ }).getAttribute("aria-checked")).toBe("true");
   });

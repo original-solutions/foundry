@@ -7,6 +7,7 @@ import { settle, type Api, type Guard, type Snapshot } from "./visual";
 
 interface Held {
   logins: string[];
+  service_tokens?: string[];
   skill: boolean;
   default: string;
   gateway: null;
@@ -29,6 +30,19 @@ const LOGINS: Record<Name, string[]> = {
   "foundry-w5": [],
 };
 
+const EVERYWHERE = ["gitlab:build-bot", "bitbucket:build-bot", "service:ci.example.org"];
+const ON_TWO = ["gitlab:packages", "bitbucket:team-ci", "service:npm.example.org"];
+
+const SERVICE_TOKENS: Record<Name, string[] | undefined> = {
+  "trilogy-mac": [...EVERYWHERE, ...ON_TWO],
+  "personal-mac": [],
+  "foundry-w1": EVERYWHERE,
+  "foundry-w2": EVERYWHERE,
+  "foundry-w3": EVERYWHERE,
+  "foundry-w4": [...EVERYWHERE, ...ON_TWO],
+  "foundry-w5": undefined,
+};
+
 const fleet = JSON.parse(readFileSync(path.join(import.meta.dirname, "fixtures/ai-accounts.json"), "utf8")) as { now: number; api: Api; snapshot: Snapshot };
 const snapshot = fleet.snapshot as Snapshot & {
   settings: Record<string, unknown>;
@@ -39,8 +53,9 @@ const me = (fleet.api["GET /api/machine"] as { id: string }).id;
 
 const idOf = (name: Name) => (name === "trilogy-mac" ? me : `${String(NAMES.indexOf(name) + 1).padStart(8, "0")}-0000-4000-8000-00000000000a`);
 const nameOf = (id: string) => NAMES.find((name) => idOf(name) === id)!;
-const held = (logins: string[]): Held => ({
+const held = (logins: string[], service_tokens?: string[]): Held => ({
   logins,
+  ...(service_tokens && { service_tokens }),
   skill: true,
   default: DEFAULT,
   gateway: null,
@@ -83,12 +98,12 @@ const drawn = {
       machine_settings: name !== "foundry-w5",
       hosts: true,
     })),
-    held: perMachine(NAMES, (name) => held(LOGINS[name])),
+    held: perMachine(NAMES, (name) => held(LOGINS[name], SERVICE_TOKENS[name])),
   },
 } as unknown as { now: number; api: Api; snapshot: Snapshot };
 
 const test = settingsTest({
-  frames: ["credentials", "credentials-token", "credentials-add", "credentials-saved", "credentials-failed"],
+  frames: ["credentials", "credentials-token", "credentials-add", "credentials-saved", "credentials-failed", "credentials-services", "credentials-gitlab", "credentials-bitbucket", "credentials-other", "credentials-add-service"],
   ...drawn,
 });
 
@@ -114,7 +129,7 @@ async function takeTokens(page: Page, refusing?: Name) {
       JSON.stringify({
         type: "held",
         machine: id,
-        held: held([...LOGINS[name], LOGIN]),
+        held: held([...LOGINS[name], LOGIN], SERVICE_TOKENS[name]),
       }),
     );
   });
@@ -150,7 +165,7 @@ async function save(page: Page, guard: Guard, theme: Theme, refusing?: Name) {
   return pane;
 }
 
-const selectorArrow = "Service selector/chevron-down";
+test.use({ launchOptions: { args: ["--disable-webgl", "--disable-lcd-text"] } });
 
 for (const theme of themes) {
   test(`${theme}: an account that three machines still need matches its frame`, async ({ page, guard }) => {
@@ -159,7 +174,7 @@ for (const theme of themes) {
       frame: "credentials",
       name: "credentials",
       open: choose,
-      reference: { remove: [selectorArrow, "Fleet maintenance  →"] },
+      reference: { remove: ["Fleet maintenance  →"] },
       app: (pane) => ({ blank: openMachine(pane, "trilogy-mac") }),
     });
   });
@@ -170,7 +185,6 @@ for (const theme of themes) {
       frame: "credentials-token",
       name: "credentials-token",
       open: enterToken,
-      reference: { remove: [selectorArrow] },
     });
   });
 
@@ -187,7 +201,6 @@ for (const theme of themes) {
         await page.getByLabel("Personal access token").blur();
         return pane;
       },
-      reference: { remove: [selectorArrow] },
     });
   });
 
@@ -197,7 +210,7 @@ for (const theme of themes) {
       frame: "credentials-saved",
       name: "credentials-saved",
       open: (page, guard, theme) => save(page, guard, theme),
-      reference: { remove: [selectorArrow, "Fleet maintenance  →"] },
+      reference: { remove: ["Fleet maintenance  →"] },
       app: (pane) => ({
         blank: openMachine(pane, "trilogy-mac", "foundry-w1", "foundry-w2", "foundry-w3"),
       }),
@@ -210,11 +223,106 @@ for (const theme of themes) {
       frame: "credentials-failed",
       name: "credentials-failed",
       open: (page, guard, theme) => save(page, guard, theme, "foundry-w3"),
-      reference: { remove: [selectorArrow, "Fleet maintenance  →"] },
+      reference: { remove: ["Fleet maintenance  →"] },
       app: (pane) => ({
         remove: [row(pane, "foundry-w3").getByText("the disk is full")],
         blank: openMachine(pane, "trilogy-mac", "foundry-w1", "foundry-w2"),
       }),
+    });
+  });
+}
+
+interface Drawn {
+  service: string;
+  frame: string;
+  list: string;
+  chosen: string;
+  preview: string;
+  intro: string;
+  notes: string[];
+}
+
+const SELECT = "Select an account to see which machines have its token.";
+const BY_HOSTNAME = "Store a token for a service by hostname.";
+
+const SERVICES: Drawn[] = [
+  { service: "GitLab", frame: "credentials-gitlab", list: "GitLab accounts", chosen: "packages", preview: "GitLab preview · Select an account to see wh", intro: SELECT, notes: ["Build automation", "Package publishing"] },
+  { service: "Bitbucket", frame: "credentials-bitbucket", list: "Bitbucket accounts", chosen: "team-ci", preview: "Bitbucket preview · Select an account to see ", intro: SELECT, notes: ["Build automation", "Continuous integration"] },
+  { service: "Other services", frame: "credentials-other", list: "Other services", chosen: "npm.example.org", preview: "Custom services preview · Store a token for a", intro: BY_HOSTNAME, notes: ["Build server", "Package registry"] },
+];
+
+const serviceMenu = (page: Page) => page.getByRole("menu", { name: "Choose a service" });
+
+async function openMenu(page: Page) {
+  await page.getByRole("heading", { name: /^(GitHub|GitLab|Bitbucket|Other services)$/ }).getByRole("button").click();
+  await expect(serviceMenu(page)).toBeVisible();
+}
+
+async function openService(page: Page, guard: Guard, theme: Theme, service: string) {
+  const pane = await openSettings(page, guard, theme, "/settings/credentials");
+  await openMenu(page);
+  await serviceMenu(page).getByRole("menuitemradio", { name: service }).click();
+  await expect(page.getByRole("heading", { name: service, exact: true })).toBeVisible();
+  return pane;
+}
+
+for (const theme of themes) {
+  test(`${theme}: the menu of services matches its frame`, async ({ page, guard }) => {
+    await compareSettings(page, guard, {
+      theme,
+      frame: "credentials-services",
+      name: "credentials-services",
+      open: async (page, guard, theme) => {
+        const pane = await choose(page, guard, theme);
+        await openMenu(page);
+        return pane;
+      },
+      reference: { remove: ["Fleet maintenance  →"], blank: ["GitLab", "Bitbucket", "Other services"].map((service) => `Choose a service/${service}/Preview`) },
+      app: (pane) => ({
+        blank: [
+          pane.locator('li[aria-label="trilogy-mac"] [data-open-machine]'),
+          ...["GitLab", "Bitbucket", "Other services"].map((service) => serviceMenu(pane.page()).getByRole("menuitemradio", { name: service }).getByText("2 accounts")),
+        ],
+      }),
+    });
+  });
+
+  for (const { service, frame, list, chosen, preview, intro, notes } of SERVICES) {
+    test(`${theme}: an account under ${service} that three machines still need matches its frame`, async ({ page, guard }) => {
+      await compareSettings(page, guard, {
+        theme,
+        frame,
+        name: frame,
+        open: async (page, guard, theme) => {
+          const pane = await openService(page, guard, theme, service);
+          await pane.getByRole("list", { name: list }).getByRole("button", { name: new RegExp(`^${chosen}`) }).click();
+          await expect(page.getByRole("heading", { name: chosen })).toBeVisible();
+          return pane;
+        },
+        reference: { remove: ["Fleet maintenance  →"], blank: [preview, ...notes] },
+        app: (pane) => ({
+          remove: (["trilogy-mac", "foundry-w4"] as const).map((name) => row(pane, name).locator("[data-remove-token]")),
+          blank: [...openMachine(pane, "trilogy-mac"), pane.getByText(intro, { exact: true })],
+        }),
+      });
+    });
+  }
+
+  test(`${theme}: the form that adds a service matches its frame`, async ({ page, guard }) => {
+    await compareSettings(page, guard, {
+      theme,
+      frame: "credentials-add-service",
+      name: "credentials-add-service",
+      open: async (page, guard, theme) => {
+        const pane = await openService(page, guard, theme, "Other services");
+        await pane.getByRole("button", { name: "Add service" }).click();
+        await page.getByLabel("Service hostname").fill("git.example.org");
+        await page.getByLabel("Access token").fill(TOKEN);
+        await page.getByLabel("Access token").blur();
+        return pane;
+      },
+      reference: { blank: ["Custom services preview · Store a token for a", "Build server", "Package registry"] },
+      app: (pane) => ({ blank: [pane.getByText(BY_HOSTNAME, { exact: true })] }),
     });
   });
 }

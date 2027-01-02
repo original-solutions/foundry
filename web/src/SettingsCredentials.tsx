@@ -1,22 +1,21 @@
 import { Link } from "@tanstack/react-router";
+import { DropdownMenu } from "radix-ui";
 import { useEffect, useId, useRef, useState, type FC, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { CheckIcon, XIcon } from "./accountIcons";
 import { KeyIcon, MinusIcon } from "./credentialIcons";
-import { LucideChevronRight, LucideLock } from "./flow/icons";
+import { addedTo, GITHUB, lockedFor, newBook, onAnswer, onRemoved, onRemoving, onReport, onStart, removalOf, removingAny, SERVICES, viewOf, type Removal, type Service } from "./credentialServices";
+import { LucideChevronDown, LucideChevronRight, LucideLock } from "./flow/icons";
 import { useFactoryOverview } from "./factory";
-import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
-import { accountsOf, afterReport, begin, copies, heldBack, holds, settle, storing, targetsOf, type Account, type Answer, type Held, type Login, type Outcome, type Target, type Transfer, type Transfers, type Unsaved } from "./githubAccounts";
+import { accountsOf, copies, heldBack, holds, storing, targetsOf, type Account, type Answer, type Held, type Login, type Outcome, type Target, type Transfer, type Unsaved } from "./githubAccounts";
 import { listed, plural } from "./labels";
-import { failure, storeSecret } from "./machineSecrets";
+import { clearSecret, failure, storeSecret } from "./machineSecrets";
 import { MD, SETTINGS_MENU, useMediaQuery } from "./media";
 import { largeFilledLinkButton, largeLinkButton, lostFocus } from "./Modal";
 import { loginKey } from "./projectApi";
 import { SettingInput } from "./SettingSelect";
 import { BackTo, backLook } from "./SettingsMap";
 import { largePageAction, Page, type PageProps } from "./SettingsRow";
-
-const LOGIN = new RegExp(LOGIN_PATTERN);
 
 const edge = "outline-1 outline-offset-[-0.5px] outline-(--set-border) outline-solid";
 const box = "rounded-lg border border-(--set-border) bg-(--set-card)";
@@ -56,55 +55,58 @@ const SEGMENT: Record<Segment, string> = {
 
 const saved = (outcome: Outcome | undefined) => outcome?.kind === "saved";
 
-function useTransfers(held: Held) {
-  const [transfers, setTransfers] = useState<Transfers>(new Map());
-  const [seen, setSeen] = useState(held);
-  if (seen !== held) {
-    setSeen(held);
-    setTransfers((now) => afterReport(now, seen, held));
-  }
-  return [transfers, setTransfers] as const;
+function useBook(service: Service, held: Held) {
+  const [kept, setBook] = useState(() => newBook(held));
+  const book = kept.held === held ? kept : onReport(service, kept, held);
+  if (book !== kept) setBook(book);
+  return { service, book, setBook, view: viewOf(service, book) };
 }
 
 export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) => {
   const overview = useFactoryOverview(state.factory, state.settings.seq);
-  const [failure, setFailure] = useState<string>();
-  if (overview.error && overview.error.message !== failure) setFailure(overview.error.message);
-  const [transfers, setTransfers] = useTransfers(state.held);
-  const [added, setAdded] = useState<ReadonlyMap<string, string>>(new Map());
-  const [selected, setSelected] = useState<string>();
+  const [unreadable, setUnreadable] = useState<string>();
+  if (overview.error && overview.error.message !== unreadable) setUnreadable(overview.error.message);
+  const books = [useBook(SERVICES[0], state.held), useBook(SERVICES[1], state.held), useBook(SERVICES[2], state.held), useBook(SERVICES[3], state.held)];
+  const [current, setCurrent] = useState<Service>(GITHUB);
   const [seq, setSeq] = useState(0);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [sending, setSending] = useState(false);
+  const [removed, setRemoved] = useState(0);
   const title = useRef<HTMLHeadingElement>(null);
   const closed = useRef(false);
-  const latest = useRef(state.held);
+  const { service, book, setBook, view } = books.find((one) => one.service === current) ?? books[0];
+  const { transfers, added } = book;
+  const latest = useRef(view);
   useEffect(() => {
-    latest.current = state.held;
-  }, [state.held]);
+    latest.current = view;
+  }, [view]);
   useEffect(() => {
     if (closed.current && lostFocus()) title.current?.focus();
     closed.current = false;
-  }, [seq]);
+  }, [seq, removed]);
 
-  const targets = targetsOf(machines, state.capabilities, here);
-  const accounts = accountsOf(targets, state.held, overview.data?.settings.project_defaults?.login ?? "", added);
-  const unread = overview.data === undefined ? failure : undefined;
-  const waiting = !state.synced || (!overview.data && unread === undefined && accounts.length === 0 && draft === null);
-  const auto = state.synced && overview.data !== undefined && accounts.length === 0;
+  const machinesNow = targetsOf(machines, state.capabilities, here);
+  const targets = lockedFor(service, machinesNow, state.held);
+  const fallback = overview.data?.settings.project_defaults?.login ?? "";
+  const accountsIn = (one: (typeof books)[number]) => accountsOf(machinesNow, one.view, one.service.projects ? fallback : "", addedTo(one.service, one.book));
+  const accounts = accountsIn({ service, book, setBook, view });
+  const read = !service.projects || overview.data !== undefined;
+  const unread = read ? undefined : unreadable;
+  const waiting = !state.synced || (!read && unread === undefined && accounts.length === 0 && draft === null);
+  const auto = state.synced && read && accounts.length === 0;
   const open: Draft | null = draft ?? (auto ? { id: seq, kind: "new", login: "", pick: "missing", chosen: {}, focus: false } : null);
 
   const phone = !useMediaQuery(MD, true);
   const backRow = !useMediaQuery(SETTINGS_MENU, true);
   const draftKey = open ? loginKey(open.login) : undefined;
-  const chosen = open ? accounts.find((account) => account.key === draftKey) : (accounts.find((account) => account.key === selected) ?? accounts[0]);
+  const chosen = open ? accounts.find((account) => account.key === draftKey) : (accounts.find((account) => account.key === book.selected) ?? accounts[0]);
   const key = open ? draftKey! : (chosen?.key ?? "");
   const transfer = transfers.get(key);
 
-  const confirmed = (target: Target, account: Login) => !target.lock && holds(state.held[target.id], account);
-  const has = (target: Target, account: Login) => holds(state.held[target.id], account) || saved(transfers.get(loginKey(account.login))?.outcomes[target.id]);
-  const named: Login = chosen ?? { login: open?.login.trim() ?? "", isDefault: false };
-  const already = (target: Target) => LOGIN.test(named.login) && has(target, named);
+  const confirmed = (target: Target, account: Login) => !target.lock && holds(view[target.id], account);
+  const has = (target: Target, account: Login) => holds(view[target.id], account) || saved(transfers.get(loginKey(account.login))?.outcomes[target.id]);
+  const named: Login = chosen ?? { login: service.send(open?.login ?? ""), isDefault: false };
+  const already = (target: Target) => service.accepts(named.login) && has(target, named);
   const picked = (target: Target) => {
     if (!open || target.lock) return false;
     if (sending) return transfer?.run.includes(target.id) ?? false;
@@ -121,6 +123,24 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
     setSeq(seq + 1);
     setDraft(null);
   };
+  const choose = (next: Service) => {
+    setCurrent(next);
+    setSeq(seq + 1);
+    setDraft(null);
+  };
+  async function remove(target: Target, account: Account) {
+    setBook((now) => onRemoving(now, account.key, target.id));
+    let failed: string | undefined;
+    try {
+      await clearSecret(target.id, `${service.prefix}${account.login}`);
+    } catch (error) {
+      failed = failure(error, target.name, "clear").text;
+    }
+    setBook((now) => onRemoved(service, now, account.key, target.id, failed));
+    if (failed !== undefined) return;
+    closed.current = true;
+    setRemoved((now) => now + 1);
+  }
   const segments = (account: Login, inForm: boolean) =>
     targets.map((target): Segment => {
       if (inForm && picked(target)) return "checked";
@@ -129,8 +149,9 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
     });
   const note = (account: Account) => {
     if (account.isDefault) return DEFAULT;
-    if (!added.has(account.key)) return OVERRIDES;
     const reached = targets.some((target) => has(target, account));
+    if (!service.projects) return reached ? "" : service.fresh;
+    if (!added.has(account.key)) return OVERRIDES;
     return reached ? "Added to the fleet" : "New account";
   };
   const entry = (account: Account) => ({
@@ -141,7 +162,7 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
     count: targets.filter((target) => confirmed(target, account)).length,
     current: chosen?.key === account.key,
     onOpen: () => {
-      setSelected(account.key);
+      setBook((now) => ({ ...now, selected: account.key }));
       if (draft) close();
     },
   });
@@ -153,10 +174,10 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
       look="large"
       headless={alone}
       title="Credentials"
-      intro="Choose a service and account, then select the machines that can use its token."
+      intro={service.intro}
       action={
-        <button type="button" aria-label="Add account" className={`${largePageAction} md:w-[168px]`} disabled={sending} onClick={() => open?.kind !== "new" && start("new", "", "missing")}>
-          ＋ Add account
+        <button type="button" aria-label={service.action} className={`${largePageAction} md:w-[168px]`} disabled={sending} onClick={() => open?.kind !== "new" && start("new", "", "missing")}>
+          ＋ {service.action}
         </button>
       }
     >
@@ -166,6 +187,8 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
           {!alone && (
             <div className="contents min-w-0 flex-col gap-[23px] md:flex">
               <Accounts
+                service={service}
+                menu={<ServiceMenu service={service} counts={books.map((one) => accountsIn(one).length)} disabled={sending} onChoose={choose} />}
                 entries={accounts.map(entry)}
                 unread={open ? undefined : unread}
                 disabled={sending}
@@ -183,13 +206,16 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
           {open ? (
             <TokenForm
               key={open.id}
+              service={service}
+              name={named.login}
+              busy={removingAny(book, key, targets)}
               titleRef={title}
               phone={phone}
               alone={alone}
               draft={open}
               rows={targets.map((target) => ({ ...target, has: already(target), picked: picked(target), outcome: sending ? transfer?.outcomes[target.id] : undefined }))}
               sending={sending}
-              defaultRead={overview.data !== undefined}
+              defaultRead={read}
               unread={unread}
               onTouch={() => setDraft(open)}
               onLogin={(login) => setDraft({ ...open, login })}
@@ -198,16 +224,14 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
               onStart={(run) => {
                 setDraft(open);
                 setSending(true);
-                setSelected(key);
-                if (!chosen) setAdded((now) => new Map(now).set(key, named.login));
-                setTransfers((now) => begin(now, named, run, targets.some((target) => target.lock)));
+                setBook((now) => onStart(now, named, !chosen, run, targets.some((target) => target.lock)));
               }}
               onStoring={(id) => {
                 const held = latest.current;
-                setTransfers((now) => storing(now, key, id, held));
+                setBook((now) => ({ ...now, transfers: storing(now.transfers, key, id, held) }));
                 return { logins: copies(held[id], named), held: held[id]?.logins ?? [] };
               }}
-              onAnswer={(id, answer) => setTransfers((now) => settle(now, key, id, answer))}
+              onAnswer={(id, answer) => setBook((now) => onAnswer(now, key, id, answer))}
               onDone={() => {
                 setSending(false);
                 close();
@@ -216,12 +240,14 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
           ) : (
             chosen && (
               <Chosen
+                service={service}
                 titleRef={title}
                 phone={phone}
                 account={chosen}
-                rows={targets.map((target) => ({ ...target, holds: confirmed(target, chosen), linked: has(target, chosen), missing: !target.lock && !has(target, chosen), outcome: transfer?.outcomes[target.id] }))}
+                rows={targets.map((target) => ({ ...target, holds: confirmed(target, chosen), linked: has(target, chosen), missing: !target.lock && !has(target, chosen), outcome: transfer?.outcomes[target.id], removal: removalOf(book, target.id, chosen.key) }))}
                 transfer={transfer}
                 onOpen={(pick) => start("token", chosen.login, pick)}
+                onRemove={service.projects ? undefined : (row) => void remove(row, chosen)}
               />
             )
           )}
@@ -249,24 +275,53 @@ interface Entry {
   onOpen: () => void;
 }
 
-function Accounts({ entries, unread, adding, disabled, phone, projects }: { entries: Entry[]; unread?: string; adding?: { login: string; segments: Segment[] }; disabled: boolean; phone: boolean; projects: boolean }) {
+function ServiceMenu({ service, counts, disabled, onChoose }: { service: Service; counts: number[]; disabled: boolean; onChoose: (service: Service) => void }) {
+  return (
+    <DropdownMenu.Root modal={false}>
+      <DropdownMenu.Trigger asChild>
+        <button type="button" disabled={disabled} className="relative flex h-full w-full cursor-pointer rounded-[inherit] px-3 pt-2.5 pr-9 text-left disabled:cursor-default">
+          <span className="truncate">{service.label}</span>
+          <LucideChevronDown className="absolute top-[11px] right-3 size-[17px] text-(--set-muted) [&_path]:fill-current" />
+        </button>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content align="start" alignOffset={-1} sideOffset={5} collisionPadding={8} style={{ outline: undefined }} aria-labelledby={undefined} aria-label="Choose a service" className={`z-50 flex w-[317px] font-flow max-w-[calc(100vw-16px)] flex-col gap-px rounded-[10px] bg-(--set-card) p-1.5 pb-[7px] shadow-[0_6px_18px_#00000025] ${edge}`}>
+          <DropdownMenu.RadioGroup value={service.id} onValueChange={(id) => onChoose(SERVICES.find((one) => one.id === id) ?? service)} className="contents">
+            {SERVICES.map((one, at) => (
+              <DropdownMenu.RadioItem
+                key={one.id}
+                value={one.id}
+                className={`flex h-[49px] cursor-pointer items-start rounded-md px-3 pt-[15px] text-(--set-text) outline-none data-highlighted:outline-1 data-highlighted:outline-(--set-border) data-[state=checked]:bg-[color-mix(in_srgb,var(--set-accent)_var(--set-menu-new),transparent)] data-[state=unchecked]:data-highlighted:bg-(--set-raised)`}
+              >
+                <span className="w-[186px] shrink-0 text-[15px] leading-[normal] font-medium">{one.label}</span>
+                <span className={small}>{plural(counts[at], "account")}</span>
+              </DropdownMenu.RadioItem>
+            ))}
+          </DropdownMenu.RadioGroup>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}
+
+function Accounts({ service, menu, entries, unread, adding, disabled, phone, projects }: { service: Service; menu: ReactNode; entries: Entry[]; unread?: string; adding?: { login: string; segments: Segment[] }; disabled: boolean; phone: boolean; projects: boolean }) {
   const id = useId();
   return (
     <section aria-labelledby={id} className="flex min-w-0 flex-col md:rounded-[11px] md:bg-(--set-card) md:pt-[9px] md:outline-1 md:outline-offset-[-0.5px] md:outline-(--set-border) md:outline-solid xl:min-h-[445px]">
-      <h3 id={id} className={`${box} h-[42px] px-3 pt-2.5 text-[15px] leading-[normal] font-semibold text-(--set-text) max-md:w-[min(182px,calc(100%-126px))] md:mx-2.5`}>
-        GitHub
+      <h3 id={id} className={`${box} h-[42px] text-[15px] leading-[normal] font-semibold text-(--set-text) max-md:w-[min(182px,calc(100%-126px))] md:mx-2.5`}>
+        {menu}
       </h3>
-      <ul aria-label="GitHub accounts" className="mt-[7px] flex flex-col gap-[9px] md:mx-[9px] md:mt-1.5 md:gap-2">
+      <ul aria-label={service.list} className="mt-[7px] flex flex-col gap-[9px] md:mx-[9px] md:mt-1.5 md:gap-2">
         {entries.map((entry) => (
           <AccountRow {...entry} key={entry.key} disabled={disabled} phone={phone} />
         ))}
-        {adding && <AccountRow login={adding.login} note="New account" segments={adding.segments} count={0} current disabled={disabled} phone={phone} onOpen={() => {}} />}
+        {adding && <AccountRow login={adding.login} note={service.fresh} segments={adding.segments} count={0} current disabled={disabled} phone={phone} onOpen={() => {}} />}
       </ul>
       {unread !== undefined && <Unread reason={unread} className="py-3 md:px-4" />}
       {projects && (
         <div className="max-md:mt-3 md:mt-auto md:px-4 md:pt-[3px] md:pb-[17px]">
-          <Link to="/settings/$category" params={{ category: "projects" }} className={largeLinkButton}>
-            Project login settings →
+          <Link to="/settings/$category" params={{ category: service.projects ? "projects" : "machines" }} className={largeLinkButton}>
+            {service.projects ? "Project login settings →" : "Machine settings →"}
           </Link>
         </div>
       )}
@@ -287,7 +342,7 @@ function AccountRow({ login, note, segments, count, current, disabled, phone, on
         className={`relative grid w-full grid-cols-[minmax(0,197px)_minmax(44px,1fr)] rounded-[inherit] pr-12 pb-[21px] pl-3.5 text-left max-md:pt-3 md:grid-cols-[minmax(0,191px)_minmax(0,1fr)] md:pt-[13px] md:pb-[19px] ${shade}`}
       >
         {login !== "" && <span className="min-w-0 pr-3 break-words font-flow-mono text-[15px] leading-5 font-semibold text-(--set-text) md:col-span-2 md:pr-0 md:text-[16px] md:leading-[21px]">{login}</span>}
-        <span className={login === "" ? "col-span-2 text-[15px] leading-5 font-semibold text-(--set-text) md:text-[16px] md:leading-[21px]" : phone ? "mt-px truncate text-[12px] leading-[normal] font-medium text-(--set-muted)" : `col-span-2 mt-[7px] ${small}`}>
+        <span className={login === "" ? "col-span-2 text-[15px] leading-5 font-semibold text-(--set-text) md:text-[16px] md:leading-[21px]" : phone ? "mt-px truncate text-[12px] leading-[normal] font-medium text-(--set-muted)" : `col-span-2 mt-[7px] empty:before:inline-block empty:before:content-[''] ${small}`}>
           {phone && note === DEFAULT ? "Default" : phone && note === OVERRIDES ? <span className="sr-only">{note}</span> : note}
         </span>
         <span aria-hidden="true" className="mt-[19px] flex h-[9px] w-[174px] max-w-full min-w-0 gap-1 md:mt-[17px]">
@@ -304,17 +359,30 @@ function AccountRow({ login, note, segments, count, current, disabled, phone, on
   );
 }
 
-type StatusRow = Target & { holds: boolean; linked: boolean; missing: boolean; outcome: Outcome | undefined };
+type StatusRow = Target & { holds: boolean; linked: boolean; missing: boolean; outcome: Outcome | undefined; removal: Removal | undefined };
 
-function statusOf({ lock, holds, outcome }: StatusRow): { word: string; mark: MarkKind; reason?: string } {
+function statusOf({ lock, holds, outcome, removal }: StatusRow): { word: string; mark: MarkKind; reason?: string } {
   if (lock) return { word: lock, mark: "locked" };
+  if (removal?.kind === "removing") return { word: "Removing…", mark: "stored" };
+  if (removal?.kind === "failed") return { word: "Remove failed", mark: "failed", reason: removal.text };
   if (outcome?.kind === "failed") return { word: "Save failed", mark: "failed", reason: outcome.text };
   if (outcome?.kind === "unconfirmed") return { word: "Not confirmed", mark: "unsure", reason: outcome.text };
   if (outcome?.kind === "saved") return { word: "Token saved", mark: "stored" };
   return holds ? { word: "Token stored", mark: "stored" } : { word: "No token", mark: "none" };
 }
 
-function Chosen({ titleRef, phone, account, rows, transfer, onOpen }: { titleRef: Ref<HTMLHeadingElement>; phone: boolean; account: Account; rows: StatusRow[]; transfer: Transfer | undefined; onOpen: (pick: Pick) => void }) {
+function Chosen({
+  service,
+  titleRef,
+  phone,
+  account,
+  rows,
+  transfer,
+  onOpen,
+  onRemove,
+}: {
+  service: Service;
+  titleRef: Ref<HTMLHeadingElement>; phone: boolean; account: Account; rows: StatusRow[]; transfer: Transfer | undefined; onOpen: (pick: Pick) => void; onRemove?: (row: StatusRow) => void }) {
   const id = useId();
   const missing = rows.filter((row) => row.missing);
   const retry = rows.filter((row) => !row.lock && row.outcome?.kind === "failed").map((row) => row.id);
@@ -371,40 +439,9 @@ function Chosen({ titleRef, phone, account, rows, transfer, onOpen }: { titleRef
         )}
       </div>
       <ul aria-label="Machine access" className={machineRows}>
-        {rows.map((row) => {
-          const { word, mark, reason } = statusOf(row);
-          return (
-            <li key={row.id} aria-label={row.name} className={`${line} flex-wrap pr-2 pl-[3px]`}>
-              <Mark kind={mark} />
-              <div className="flex min-w-0 flex-1 max-md:flex-col md:gap-2">
-                {row.linked ? (
-                  <Link to="/settings/machines/$machine" params={{ machine: row.id }} className={`${machineName} text-(--set-text) after:absolute after:inset-0 hover:underline`}>
-                    {row.name}
-                  </Link>
-                ) : (
-                  <span className={`${machineName} ${row.lock ? "text-(--set-muted)" : "text-(--set-text)"}`}>{row.name}</span>
-                )}
-                <span className={`${machineWord} ${WORD[mark]}`}>{word}</span>
-              </div>
-              {row.lock && <LucideLock className="mt-[21px] size-4 shrink-0 [&_path]:fill-current text-(--set-muted)" />}
-              {!row.lock && mark !== "failed" && row.linked && (
-                <span data-open-machine="" className="mt-[19px]">
-                  <LucideChevronRight className="size-[18px] [&_path]:fill-current shrink-0 text-(--set-muted)" />
-                </span>
-              )}
-              {mark === "failed" && (
-                <button type="button" aria-label={`Retry ${row.name}`} className={`${textLink} relative z-10 mt-5 md:w-[41px] md:text-left`} onClick={() => onOpen([row.id])}>
-                  Retry
-                </button>
-              )}
-              {reason && (
-                <p role={mark === "unsure" ? "alert" : undefined} className={`basis-full pb-3 pl-[37px] break-words ${small}`}>
-                  {reason}
-                </p>
-              )}
-            </li>
-          );
-        })}
+        {rows.map((row) => (
+          <AccessRow key={`${account.key} ${row.id}`} row={row} onRetry={() => onOpen([row.id])} onRemove={onRemove && (() => onRemove(row))} />
+        ))}
       </ul>
       <footer className="max-md:mt-5 md:mt-[7px]">
         <p className={`md:mr-[26px] md:ml-[25px] md:border-t md:border-(--set-border) md:pt-6 ${quiet}`}>
@@ -415,9 +452,11 @@ function Chosen({ titleRef, phone, account, rows, transfer, onOpen }: { titleRef
             <Link to="/settings/$category" params={{ category: "machines" }} className={`${largeLinkButton} min-w-0 flex-[157_1_0]`}>
               Machine settings
             </Link>
-            <Link to="/settings/$category" params={{ category: "projects" }} className={`${largeLinkButton} min-w-0 flex-[191_1_0]`}>
-              Project logins
-            </Link>
+            {service.projects && (
+              <Link to="/settings/$category" params={{ category: "projects" }} className={`${largeLinkButton} min-w-0 flex-[191_1_0]`}>
+                Project logins
+              </Link>
+            )}
           </div>
         ) : (
           <div className="flex justify-end pt-[29px] pr-[25px] pb-[33px]">
@@ -428,6 +467,89 @@ function Chosen({ titleRef, phone, account, rows, transfer, onOpen }: { titleRef
         )}
       </footer>
     </section>
+  );
+}
+
+function AccessRow({ row, onRetry, onRemove }: { row: StatusRow; onRetry: () => void; onRemove?: () => void }) {
+  const [asking, setAsking] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+  const question = useId();
+  const { word, mark, reason } = statusOf(row);
+  const removing = row.removal?.kind === "removing";
+  const removable = onRemove !== undefined && row.holds && !row.lock;
+  const asked = asking && removable && !removing;
+  const cancel = () => {
+    setAsking(false);
+    opener.current?.focus();
+  };
+  return (
+    <li aria-label={row.name} className={`${line} flex-wrap pr-2 pl-[3px]`}>
+      <Mark kind={mark} />
+      <div className="flex min-w-0 flex-1 max-md:flex-col md:gap-2">
+        {row.linked ? (
+          <Link to="/settings/machines/$machine" params={{ machine: row.id }} className={`${machineName} text-(--set-text) after:absolute after:inset-0 hover:underline`}>
+            {row.name}
+          </Link>
+        ) : (
+          <span className={`${machineName} ${row.lock ? "text-(--set-muted)" : "text-(--set-text)"}`}>{row.name}</span>
+        )}
+        <span role={removing ? "status" : undefined} className={`${machineWord} ${WORD[mark]}`}>
+          {word}
+        </span>
+      </div>
+      {row.lock && <LucideLock data-lock="" className="mt-[21px] size-4 shrink-0 [&_path]:fill-current text-(--set-muted)" />}
+      {removable && (
+        <button
+          type="button"
+          ref={opener}
+          data-remove-token=""
+          aria-label={`Remove token from ${row.name}`}
+          aria-expanded={asked}
+          aria-disabled={removing || undefined}
+          className={`${textLink} relative z-10 mt-5 mr-3 aria-disabled:cursor-default aria-disabled:opacity-50`}
+          onClick={() => !removing && setAsking(!asking)}
+        >
+          Remove token
+        </button>
+      )}
+      {!row.lock && mark !== "failed" && row.linked && (
+        <span data-open-machine="" className="mt-[19px]">
+          <LucideChevronRight className="size-[18px] [&_path]:fill-current shrink-0 text-(--set-muted)" />
+        </span>
+      )}
+      {mark === "failed" && row.removal === undefined && (
+        <button type="button" aria-label={`Retry ${row.name}`} className={`${textLink} relative z-10 mt-5 md:w-[41px] md:text-left`} onClick={onRetry}>
+          Retry
+        </button>
+      )}
+      {reason && (
+        <p role={mark === "unsure" || row.removal ? "alert" : undefined} className={`basis-full pb-3 pl-[37px] break-words ${small}`}>
+          {reason}
+        </p>
+      )}
+      {asked && (
+        <div role="group" aria-labelledby={question} className="relative z-10 flex basis-full flex-wrap items-center gap-x-3 gap-y-2 pb-4 pl-[37px]" onKeyDown={(e) => e.key === "Escape" && cancel()}>
+          <p id={question} className="min-w-0 text-[14px] leading-[normal] font-medium break-words text-(--set-text)">
+            Remove this token from {row.name}?
+          </p>
+          <span className="flex gap-2.5">
+            <button
+              type="button"
+              className={`${largeLinkButton} text-(--set-err)`}
+              onClick={() => {
+                cancel();
+                onRemove?.();
+              }}
+            >
+              Remove
+            </button>
+            <button type="button" autoFocus className={largeLinkButton} onClick={cancel}>
+              Cancel
+            </button>
+          </span>
+        </div>
+      )}
+    </li>
   );
 }
 
@@ -518,6 +640,9 @@ function Back({ disabled, onBack }: { disabled: boolean; onBack: () => void }) {
 }
 
 function TokenForm({
+  service,
+  name,
+  busy,
   titleRef,
   phone,
   alone,
@@ -535,6 +660,9 @@ function TokenForm({
   onAnswer,
   onDone,
 }: {
+  service: Service;
+  name: string;
+  busy: boolean;
   titleRef: Ref<HTMLHeadingElement>;
   phone: boolean;
   alone: boolean;
@@ -561,11 +689,10 @@ function TokenForm({
     },
     [],
   );
-  const name = draft.login.trim();
-  const bad = name !== "" && !LOGIN.test(name);
+  const bad = name !== "" && !service.accepts(name);
   const picked = rows.filter((row) => row.picked);
-  const ready = defaultRead && name !== "" && !bad && token !== "" && picked.length > 0 && !sending;
-  const title = phone ? "Share a token" : draft.kind === "new" ? "Add GitHub account" : draft.login;
+  const ready = defaultRead && !busy && name !== "" && !bad && token !== "" && picked.length > 0 && !sending;
+  const title = phone ? "Share a token" : draft.kind === "new" ? service.adding : draft.login;
 
   async function send() {
     value.current = token;
@@ -582,7 +709,7 @@ function TokenForm({
         }
         if (value.current === null) return;
         try {
-          await storeSecret(target.id, `github:${login}`, value.current);
+          await storeSecret(target.id, `${service.prefix}${login}`, value.current);
         } catch (error) {
           const { text, tone } = failure(error, target.name, "save");
           unsaved.push({ kind: tone === "refused" ? "failed" : "unconfirmed", text, login });
@@ -623,18 +750,18 @@ function TokenForm({
         <div className="grid gap-x-4 max-md:mt-[26px] max-md:rounded-[11px] max-md:bg-(--set-card) max-md:p-[15px] max-md:pb-6 max-md:outline-1 max-md:outline-offset-[-0.5px] max-md:outline-(--set-border) max-md:outline-solid md:mt-[25px] md:grid-cols-[minmax(0,262fr)_minmax(0,416fr)] md:pr-[25px] md:pl-6">
           <div className="min-w-0">
             <label htmlFor={`${id}-login`} className={`block h-[22px] ${small}`}>
-              GitHub login
+              {service.account}
             </label>
             <SettingInput large="plain" id={`${id}-login`} readOnly={draft.kind === "token" || sending} autoFocus={draft.focus && draft.kind === "new"} value={draft.login} onChange={(e) => onLogin(e.target.value)} />
             {bad && (
               <p role="alert" className="mt-1.5 text-[13px] text-(--set-err)">
-                A GitHub login is {LOGIN_RULE}.
+                {service.rule}
               </p>
             )}
           </div>
           <div className="min-w-0 max-md:mt-[21px]">
             <label htmlFor={`${id}-token`} className={`block h-[22px] ${small}`}>
-              Personal access token
+              {service.token}
             </label>
             <div className="relative">
               <SettingInput
