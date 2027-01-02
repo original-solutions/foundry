@@ -16,7 +16,7 @@ import type { CouncilSeat, CouncilSettings } from "./generated/wire";
 import { plural } from "./labels";
 import { MD, useMediaQuery, useWidth } from "./media";
 import { memberMissing, memberSent, memberTexts, NEW_MEMBER, offeredModels, ordinal, type MemberTexts } from "./memberFields";
-import { accentLink, AgentField, Alert, card, EffortField, gateWords, heading, ModelField, narrowHeading, providerBar, RunsOn, small, type Fleet } from "./memberParts";
+import { accentLink, AgentField, Alert, card, EffortField, gateWords, heading, ModelField, narrowHeading, providerBar, small, type Fleet } from "./memberParts";
 import { useReturnFocus } from "./Modal";
 import { BOARD_BUSY_EVERY } from "./poll";
 import type { Access } from "./settingAccess";
@@ -50,8 +50,7 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
     setTexts(next);
   };
   const { factoryModel, factoryEffort, ...on } = fleet;
-  const agentPart = { texts, onChange: change, disabled: pending, member: "dialog" as const };
-  const part = { ...on, ...agentPart };
+  const part = { ...on, texts, onChange: change, disabled: pending, member: "dialog" as const };
   const label = "text-[13px] leading-4 font-semibold text-(--set-text) max-md:ml-0.5 max-md:font-normal max-md:text-(--set-muted)";
   const agent = providerLabel(texts.provider);
   const listed = offeredModels(texts, fleet.state, fleet.machines).length > 0;
@@ -76,8 +75,7 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
                   {roomy && accounts}
                 </div>
                 <div className="mt-2.5 max-md:mt-[7px]">
-                  <AgentField {...agentPart} aria-labelledby={`${id}-agent`} />
-                  <RunsOn {...on} texts={texts} className="mt-1.5 text-[12px] leading-4 max-md:ml-0.5" />
+                  <AgentField {...part} aria-labelledby={`${id}-agent`} lineLook="mt-1.5 text-[12px] leading-4 max-md:ml-0.5" />
                 </div>
                 <div className="mt-2.5 grid grid-cols-1 gap-5 max-md:mt-4 max-md:gap-4 md:grid-cols-2">
                   <div className="flex min-w-0 flex-col gap-2.5 max-md:gap-[7px]">
@@ -135,14 +133,12 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
 
 function MemberRow({ at, fleet, texts, disabled, note, problem, onChange, onRemove }: { at: number; fleet: Fleet; texts: MemberTexts; disabled: boolean; note?: string; problem?: string; onChange: (next: MemberTexts) => void; onRemove: () => void }) {
   const { factoryModel, factoryEffort, ...on } = fleet;
-  const agentPart = { texts, onChange, disabled, member: "row" as const };
-  const part = { ...on, ...agentPart };
+  const part = { ...on, texts, onChange, disabled, member: "row" as const };
   return (
-    <li aria-label={`Member ${ordinal(at)}`} className={`${columns} min-h-[74px] border-t border-(--set-border) pt-[19px] pb-5`}>
+    <li aria-label={`Member ${ordinal(at)}`} className={`${columns} min-h-[74px] border-t border-(--set-border) pt-[19px] ${note || problem ? "pb-5" : "pb-[3px]"}`}>
       <span className="ml-[22px] flex size-[34px] items-center rounded-full pl-[9px] bg-(--set-raised) text-[12px] font-semibold text-(--set-text)">{ordinal(at)}</span>
       <div className="min-w-0 pr-[37px]">
-        <AgentField {...agentPart} aria-label="Agent" />
-        <RunsOn {...on} texts={texts} className="-mb-[17px] mt-[3px] text-[11.5px] leading-[14px]" />
+        <AgentField {...part} aria-label="Agent" lineLook="mt-[3px] text-[11.5px] leading-[14px]" />
       </div>
       <div className="min-w-0 pr-[37px]">
         <ModelField {...part} factoryModel={factoryModel} aria-label="Model" />

@@ -524,6 +524,14 @@ describe("the Council Review Gate page", () => {
       expect(dialog().getByText("No machine can run Codex now.")).toBeDefined();
     });
 
+    it("gives each agent field the line under it as its description", async () => {
+      await show({ council, machines, more });
+      const described = (select: HTMLElement) => document.getElementById(select.getAttribute("aria-describedby")!);
+      expect(described(control("Intent agent"))).toBe(within(rows()[0]!).getByTestId("runs-on"));
+      await press("Add seat");
+      expect(described(dialog().getByLabelText("Agent"))).toBe(dialog().getByTestId("runs-on"));
+    });
+
     it("adds and saves a seat on an agent no machine can run", async () => {
       const { posts } = await show({ council, machines, more: { accounts: [], held: {} } });
       await press("Add seat");

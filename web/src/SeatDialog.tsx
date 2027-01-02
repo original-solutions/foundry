@@ -9,7 +9,7 @@ import { backToClaude, nextSeat, seatMissing, type SeatDraft } from "./gateSeats
 import type { AddedLens, CouncilSeat } from "./generated/wire";
 import { MD, useMediaQuery } from "./media";
 import { NEW_MEMBER, offeredModels, withModel, ordinal, type MemberTexts } from "./memberFields";
-import { AgentField, Alert, card, EffortField, ModelField, RunsOn, type Fleet } from "./memberParts";
+import { AgentField, Alert, card, EffortField, ModelField, type Fleet } from "./memberParts";
 import { useReturnFocus } from "./Modal";
 import { CHOOSE_MODEL } from "./SettingsFactory";
 import { allLenses, councilLenses, lensNamed } from "./settingSpots";
@@ -176,8 +176,7 @@ export function SeatDialog({ fleet, seats, lenses, at, seat, stored, disabled, p
                   {roomy && accounts}
                 </div>
                 <div className="mt-1.5 max-md:mt-[7px]">
-                  <AgentField texts={texts} disabled={disabled} onChange={change} member="dialog" aria-labelledby={`${id}-agent`} />
-                  <RunsOn {...{ texts, state, machines }} className="mt-[5px] text-[12px] leading-[15px] max-md:ml-0.5" />
+                  <AgentField {...{ texts, state, machines, disabled }} onChange={change} member="dialog" aria-labelledby={`${id}-agent`} lineLook="mt-[5px] text-[12px] leading-[15px] max-md:ml-0.5" />
                 </div>
                 <div className="mt-[7px] grid grid-cols-1 gap-5 max-md:mt-4 max-md:gap-4 md:grid-cols-2">
                   <div className="flex min-w-0 flex-col gap-[9px] max-md:gap-[7px]">

@@ -1,5 +1,5 @@
 import { Popover } from "radix-ui";
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { outlined } from "./AccountDialog";
 import type { SessionProvider } from "./accounts";
 import type { CouncilGate } from "./generated/wire";
@@ -41,15 +41,15 @@ interface Part extends Fleet, Labelled {
   member: MemberLook;
 }
 
-export function AgentField({ texts, onChange, ...control }: Omit<Part, keyof Fleet>) {
-  return <SettingSelect {...control} value={texts.provider} options={agentChoices(texts)} onChange={(event) => onChange(withAgent(texts, event.target.value as SessionProvider))} />;
-}
-
-export function RunsOn({ texts, state, machines, className }: Pick<Part, "texts" | "state" | "machines"> & { className: string }) {
+export function AgentField({ texts, onChange, state, machines, lineLook, ...control }: Omit<Part, "factoryModel" | "factoryEffort"> & { lineLook: string }) {
+  const line = useId();
   return (
-    <p data-testid="runs-on" className={`break-words text-(--set-muted) ${className}`}>
-      {runsOn(texts.provider, state, machines)}
-    </p>
+    <>
+      <SettingSelect {...control} aria-describedby={line} value={texts.provider} options={agentChoices(texts)} onChange={(event) => onChange(withAgent(texts, event.target.value as SessionProvider))} />
+      <p id={line} data-testid="runs-on" className={`break-words text-(--set-muted) ${lineLook}`}>
+        {runsOn(texts.provider, state, machines)}
+      </p>
+    </>
   );
 }
 

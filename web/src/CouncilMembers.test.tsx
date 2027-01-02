@@ -529,6 +529,15 @@ describe("a member's agent, with no account", () => {
     expect(dialog.getByText("No machine can run Codex now.")).toBeDefined();
   });
 
+  it("gives each agent field the line under it as its description", async () => {
+    await show({ members: [member0, member0] }, {}, fleet, machines);
+    const described = (within: ReturnType<typeof member>) => document.getElementById(pick(within, "Agent").getAttribute("aria-describedby")!);
+    expect(described(member(1))).toBe(member(1).getByTestId("runs-on"));
+    expect(described(member(2))).toBe(member(2).getByTestId("runs-on"));
+    const dialog = await openAdd();
+    expect(described(dialog)).toBe(dialog.getByTestId("runs-on"));
+  });
+
   it("saves a member on an agent no machine can run", async () => {
     const { posts } = await show({}, {}, { accounts: [], held: {} }, machines);
     const dialog = await openAdd();

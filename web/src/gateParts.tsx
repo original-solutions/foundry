@@ -7,7 +7,7 @@ import type { AddedLens, CouncilLens } from "./generated/wire";
 import { plural } from "./labels";
 import type { SeatDraft } from "./gateSeats";
 import { ordinal } from "./memberFields";
-import { AgentField, Alert, card, EffortField, factorys, ModelField, narrowHeading, RunsOn, small, type Fleet } from "./memberParts";
+import { AgentField, Alert, card, EffortField, factorys, ModelField, narrowHeading, small, type Fleet } from "./memberParts";
 import { allLenses, councilLenses, lensNamed, type Lens } from "./settingSpots";
 import { SettingSelect } from "./SettingSelect";
 import { PowerSwitch } from "./Switch";
@@ -152,9 +152,8 @@ export function SeatTableRow({ view, fleet, lenses, disabled, onChange, onRemove
   const shown = allLenses(lenses);
   const lens = lensNamed(draft.lens, lenses);
   const choices = shown.some((l) => l.lens === draft.lens) ? shown : [lens, ...shown];
-  const { factoryModel, factoryEffort, ...reported } = fleet;
-  const agent = { texts, disabled, member: "row" as const, onChange: (next: SeatDraft["texts"]) => onChange({ ...draft, texts: next }) };
-  const on = { ...reported, ...agent };
+  const part = { ...fleet, texts, disabled, member: "row" as const, onChange: (next: SeatDraft["texts"]) => onChange({ ...draft, texts: next }) };
+  const { factoryModel, factoryEffort, ...on } = part;
   return (
     <li data-row className={`relative min-h-[104px] content-start border-t border-(--set-border) pt-[17px] pb-4 ${seatColumns} ${added ? "bg-(--set-accent-wash)" : ""}`}>
       <span className={`mt-0.5 flex size-8 items-center rounded-full pl-2 text-[12px] font-semibold ${added ? "bg-(--set-accent) text-(--set-on-accent)" : "bg-(--set-raised) text-(--set-muted)"}`}>{ordinal(at)}</span>
@@ -162,8 +161,7 @@ export function SeatTableRow({ view, fleet, lenses, disabled, onChange, onRemove
         <SettingSelect member="row" aria-label={`${label} lens`} value={draft.lens} disabled={disabled} options={choices.map((l) => ({ value: l.lens, label: l.label }))} onChange={(event) => onChange({ ...draft, lens: event.target.value as CouncilLens })} />
       </div>
       <div className="pr-[19px]">
-        <AgentField {...agent} aria-label={`${label} agent`} data-land={spotOf(view, "agent")} />
-        <RunsOn {...reported} texts={texts} className="-mb-[13px] mt-px text-[11px] leading-3" />
+        <AgentField {...on} aria-label={`${label} agent`} data-land={spotOf(view, "agent")} lineLook="mt-px text-[11px] leading-3" />
       </div>
       <div className="pr-[21px]">
         <ModelField {...on} factoryModel={factoryModel} aria-label={`${label} model`} data-land={spotOf(view, "model")} />
@@ -174,7 +172,7 @@ export function SeatTableRow({ view, fleet, lenses, disabled, onChange, onRemove
       <button type="button" aria-label={`Remove ${label}`} disabled={disabled || !onRemove} onClick={onRemove} className={`mt-px -ml-2 size-8 rounded-md p-2 text-(--set-muted) hover:text-(--set-text) disabled:opacity-50 ${focusRing}`}>
         <TrashIcon size={16} />
       </button>
-      <div className={`col-start-2 col-end-7 mt-[13px] ${added ? "pr-[126px]" : "pr-6"}`}>
+      <div className={`col-start-2 col-end-7 ${added ? "pr-[126px]" : "pr-6"}`}>
         <p className="text-[13px] leading-4 break-words text-(--set-muted)">{lens.help}</p>
         {view.missing && <p className="mt-1.5 text-[13px] leading-[18px] text-(--set-warn)">{view.missing}</p>}
         {view.problem && <Alert className="mt-1.5">{view.problem}</Alert>}
