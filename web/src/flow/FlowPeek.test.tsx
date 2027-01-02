@@ -727,6 +727,22 @@ describe("factory build session", () => {
       await waitFor(() => expect(box(shown.drawer())).toBeNull());
     });
 
+    it("says why a resume failed while the peek was closed, however long ago, and takes changes again", async () => {
+      const resuming = unanswered();
+      const daemon = fakeDaemon({ [RESUME]: resuming.route });
+      const shown = await besideItsCard(resumable());
+      type(shown.drawer());
+      fireEvent.click(within(shown.drawer()).getByRole("button", { name: "Resume now" }));
+      await waitFor(() => expect(daemon.reads.filter((r) => r.url.endsWith("/resume"))).toHaveLength(1));
+      await failsLongBeforeReopening(shown, resuming);
+      expect(await within(shown.drawer()).findByText("the write failed")).toBeDefined();
+      expect([box(shown.drawer())?.value, box(shown.drawer())?.readOnly]).toEqual(["go on", false]);
+      for (const name of ["Resume now", "Cancel"]) expect(within(shown.drawer()).getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(false);
+      fireEvent.click(within(shown.drawer()).getByRole("button", { name: "Resume now" }));
+      await waitFor(() => expect(daemon.reads.filter((r) => r.url.endsWith("/resume"))).toHaveLength(2));
+      expect(shown.calls(["run-resume"])).toHaveLength(1);
+    });
+
     it("is gone once the run was resumed from its card", async () => {
       fakeDaemon({ [RESUME]: () => json(200, { asked: true }) });
       const shown = await besideItsCard(resumable());
@@ -794,6 +810,22 @@ const unanswered = () => {
   let answer: (reply: Response) => void = () => {};
   return { route: () => new Promise<Response>((done) => (answer = done)), answer: (reply: Response) => act(async () => answer(reply)) };
 };
+
+type Beside = Awaited<ReturnType<typeof besideItsCard>>;
+
+const tenMinutes = () => act(async () => void (await vi.advanceTimersByTimeAsync(600_000)));
+
+async function failsLongBeforeReopening(shown: Beside, sent: ReturnType<typeof unanswered>) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    shown.close();
+    await sent.answer(json(500, { error: "the write failed" }));
+    await tenMinutes();
+  } finally {
+    vi.useRealTimers();
+  }
+  shown.open();
+}
 
 async function peekLive(start: Placed) {
   function Live() {
@@ -940,6 +972,48 @@ describe("settle_from_foundry", () => {
     expect([reason.value, reason.disabled]).toEqual(["known", false]);
     expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /c1/ }).checked).toBe(true);
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Settle" }).disabled).toBe(false);
+  });
+
+  it("says why a settle failed however long ago, and keeps nothing of it once a settle succeeds", async () => {
+    const settle = unanswered();
+    const daemon = fakeDaemon({ [FINDINGS]: says(finding("c1"), finding("c2")), [`POST ${SETTLE}`]: settle.route });
+    const posts = (count: number) => waitFor(() => expect(daemon.reads.filter((r) => r.method === "POST")).toHaveLength(count));
+    const shown = await besideItsCard(stuck());
+    await block();
+    pick(/c1/);
+    because("known");
+    press();
+    await posts(1);
+    await failsLongBeforeReopening(shown, settle);
+    expect(await within(await block()).findByText("the write failed")).toBeDefined();
+    press();
+    await posts(2);
+    expect(shown.calls(["run-settle"])).toHaveLength(1);
+    await settle.answer(json(200, { findings: [settled("c1"), finding("c2")] } satisfies RunFindings));
+    await waitFor(() => expect(shown.calls(["run-settle"])).toEqual([]));
+    expect(within(await block()).queryByRole("alert")).toBeNull();
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reason" }).disabled).toBe(false);
+  });
+
+  it("keeps the reason a settle failed on show in an open peek that did not send it", async () => {
+    const settle = unanswered();
+    const daemon = fakeDaemon({ [FINDINGS]: says(finding("c1"), finding("c2")), [`POST ${SETTLE}`]: settle.route });
+    const shown = await besideItsCard(stuck());
+    await block();
+    pick(/c1/);
+    because("known");
+    press();
+    await waitFor(() => expect(daemon.reads.filter((r) => r.method === "POST")).toHaveLength(1));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      shown.close();
+      shown.open();
+      await settle.answer(json(500, { error: "the write failed" }));
+      await tenMinutes();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(within(await block()).getByRole("alert").textContent).toBe("the write failed");
   });
 
   it("says every finding is settled once none is open, with no list, reason or button", async () => {
@@ -2805,7 +2879,23 @@ describe("flow peek director", () => {
       expect(learningOf(shown.drawer())).toBeNull();
     });
 
-    it("says why a learning was not added when its add failed while the peek was closed, until Skip", async () => {
+    it("says why an edited send failed while the peek was closed, however long ago, until Cancel", async () => {
+      const shown = await sendingEdited();
+      await failsLongBeforeReopening(shown, shown.sending);
+      expect(await within(shown.drawer()).findByText("the write failed")).toBeDefined();
+      expect(field(shown.drawer()).value).toBe(EDITED);
+      expect(locks(shown.drawer())).toEqual([false, false, false]);
+      fireEvent.click(sendEdited(shown.drawer()));
+      await waitFor(() => expect(locks(shown.drawer())).toEqual([true, true, true]));
+      expect(shown.calls(["flow-need"])).toHaveLength(1);
+      await shown.sending.answer(json(500, { error: "the write failed again" }));
+      expect(await within(shown.drawer()).findByText("the write failed again")).toBeDefined();
+      fireEvent.click(within(shown.drawer()).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByText("the write failed again")).toBeNull());
+      expect(shown.calls(["flow-need"])).toEqual([]);
+    });
+
+    it("says why a learning was not added when its add failed while the peek was closed, however long ago, until Skip", async () => {
       const adding = unanswered();
       const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok, "POST /api/director/learnings": adding.route });
       const shown = await besideItsCard(card(drafted()));
@@ -2819,9 +2909,7 @@ describe("flow peek director", () => {
       fireEvent.change(within(learningOf(shown.drawer())!).getByRole("textbox", { name: "Learning" }), { target: { value: LEARNING } });
       fireEvent.click(within(learningOf(shown.drawer())!).getByRole("button", { name: "Add learning" }));
       await waitFor(() => expect(learned(daemon)).toHaveLength(1));
-      shown.close();
-      await adding.answer(json(500, { error: "the write failed" }));
-      shown.open();
+      await failsLongBeforeReopening(shown, adding);
       expect(within(learningOf(shown.drawer())!).getByRole("alert").textContent).toBe("the write failed");
       fireEvent.click(within(learningOf(shown.drawer())!).getByRole("button", { name: "Skip" }));
       expect(shown.calls(["director-learning"])).toEqual([]);
@@ -2856,6 +2944,34 @@ describe("flow peek director", () => {
       for (const name of ["Add learning", "Skip"]) expect(within(learningOf(shown.drawer())!).getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(true);
       await adding.answer(json(200, { number: 12 }));
       expect(await within(shown.drawer()).findByText("Learning 12 added")).toBeDefined();
+    });
+
+    it.each([
+      ["was closed", false],
+      ["showed it", true],
+    ])("keeps nothing of a learning added while the peek %s, once the peek is closed", async (_, open) => {
+      const adding = unanswered();
+      const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok, "POST /api/director/learnings": adding.route });
+      const shown = await besideItsCard(card(drafted()));
+      fireEvent.click(within(footOf(shown.drawer())).getByRole("button", { name: "Edit" }));
+      fireEvent.change(field(shown.drawer()), { target: { value: EDITED } });
+      fireEvent.click(sendEdited(shown.drawer()));
+      await waitFor(() => expect(learningOf(shown.drawer())).not.toBeNull());
+      const add = () => fireEvent.click(within(learningOf(shown.drawer())!).getByRole("button", { name: "Add learning" }));
+      fireEvent.change(within(learningOf(shown.drawer())!).getByRole("textbox", { name: "Learning" }), { target: { value: LEARNING } });
+      add();
+      await waitFor(() => expect(learned(daemon)).toHaveLength(1));
+      await adding.answer(json(500, { error: "the write failed" }));
+      await within(shown.drawer()).findByText("the write failed");
+      add();
+      await waitFor(() => expect(learned(daemon)).toHaveLength(2));
+      if (!open) shown.close();
+      await adding.answer(json(200, { number: 12 }));
+      if (open) {
+        expect(await within(shown.drawer()).findByText("Learning 12 added")).toBeDefined();
+        shown.close();
+      }
+      await waitFor(() => expect(shown.calls(["director-learning"])).toEqual([]));
     });
 
     it("keeps no learning after Skip", async () => {
