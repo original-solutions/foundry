@@ -1,0 +1,223 @@
+import { describe, expect, it } from "vitest";
+import { advancing, AT_MOST, FactoryClock, PACE, type PassState, PER_PASS, STEP, stateOf, twoFurtherPasses } from "../e2e/factory-clock";
+
+const PROJECT = "the-project";
+const START: PassState = { project: PROJECT, writer: "me", holds: true, generation: 4, pass: 10, titles: ["left from an earlier check"] };
+
+type Turn = (world: World) => void;
+
+interface World {
+  title: string;
+  state: PassState | null;
+}
+
+const passes: Turn = (world) => {
+  world.state = { ...world.state!, pass: world.state!.pass + 1, titles: [world.title] };
+};
+const fails: Turn = (world) => {
+  world.state = { ...world.state!, pass: world.state!.pass + 1 };
+};
+const stays: Turn = () => {};
+const becomes = (change: Partial<PassState>): Turn => (world) => {
+  world.state = { ...world.state!, ...change };
+};
+
+async function watched(turns: Turn[], between?: () => void) {
+  const world: World = { title: "", state: { ...START } };
+  const left = [...turns];
+  const changes: string[] = [];
+  let time = 0;
+  const outcome = await twoFurtherPasses({
+    project: PROJECT,
+    within: 5_000,
+    read: async () => world.state,
+    change: (title) => {
+      changes.push(title);
+      world.title = title;
+    },
+    between,
+    now: () => time,
+    sleep: async (ms) => {
+      time += ms;
+      (left.shift() ?? stays)(world);
+    },
+  }).then(
+    (state) => ({ state, error: "" }),
+    (error: Error) => ({ state: null, error: error.message }),
+  );
+  return { ...outcome, changes, unused: left.length, time };
+}
+
+describe("two further factory passes", () => {
+  it("are seen when two passes of one holder each read a new change", async () => {
+    const { state, changes } = await watched([passes, passes]);
+    expect(state?.pass).toBe(12);
+    expect(new Set(changes).size).toBe(2);
+  });
+
+  it("are seen when passes that read nothing new come between", async () => {
+    const { state } = await watched([fails, stays, passes, fails, fails, stays, passes]);
+    expect(state?.pass).toBe(15);
+  });
+
+  it.each<[string, Turn[]]>([
+    ["the same status read again and again", [stays, stays, stays]],
+    ["passes 10, 10 and 11", [stays, passes]],
+    ["pass 12 with no change read", [becomes({ pass: 12 })]],
+    ["two failed passes that repeat the first good state", [fails, fails]],
+    ["two failed passes that repeat the state of a good one", [passes, fails, fails]],
+    ["a change read twice by the same pass", [passes, (world) => void (world.state = { ...world.state!, titles: [world.title] })]],
+    ["a pass without the lease", [passes, becomes({ holds: false }), passes]],
+    ["a good pass on each side of a lost lease", [passes, becomes({ holds: false }), becomes({ holds: true }), passes]],
+    ["passes of another project", [becomes({ project: "another" }), passes, passes]],
+    ["a good pass on each side of a change of writer", [passes, becomes({ writer: "another" }), passes]],
+    ["a good pass on each side of a change of generation", [passes, becomes({ generation: 5 }), passes]],
+    ["a good pass on each side of a pass count that went back", [passes, becomes({ pass: 3 }), passes]],
+    ["a project with no writer", [becomes({ writer: null }), passes, passes]],
+  ])("are not seen in %s", async (_, turns) => {
+    const { state, error, unused } = await watched(turns);
+    expect(unused).toBe(0);
+    expect(state).toBeNull();
+    expect(error).toContain("two further factory passes");
+  });
+
+  it("are counted again from the start under a new holder", async () => {
+    const { state } = await watched([passes, becomes({ writer: "another", generation: 5 }), passes, passes]);
+    expect(state).toMatchObject({ writer: "another", generation: 5, pass: 13 });
+  });
+
+  it("never use the same change twice, in one check or in the next", async () => {
+    const first = await watched([passes, passes]);
+    const second = await watched([passes, passes]);
+    expect(new Set([...first.changes, ...second.changes]).size).toBe(4);
+  });
+
+  it("leave room for an action that comes one pass late", async () => {
+    let builds = 1;
+    const { state } = await watched([passes, passes], () => {
+      builds += 1;
+    });
+    expect(state).not.toBeNull();
+    expect(builds).toBe(2);
+  });
+
+  it("stop being waited for at the limit, with the last state in the error", async () => {
+    const { error, time } = await watched([passes, fails, becomes({ holds: false })]);
+    expect(time).toBeLessThanOrEqual(5_000 + PACE);
+    expect(error).toContain("5000 ms");
+    expect(error).toContain('"pass":12');
+    expect(error).toContain('"holds":false');
+  });
+
+  it("stop being waited for when the daemon never answers", async () => {
+    const waiting = twoFurtherPasses({
+      project: PROJECT,
+      within: 60,
+      read: (signal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("no answer")))),
+      change: () => {},
+      now: () => performance.now(),
+      sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+    });
+    await expect(waiting).rejects.toThrow(/no answer/);
+  });
+});
+
+describe("the state read from /api/factory", () => {
+  const status = { holds: true, generation: 4, pass: 10, foreign: [{ issue: "a/b#9000", title: "seen", state: "building" }] };
+
+  it("is the named project's own", () => {
+    const answer = { projects: [{ id: "another", writer: "you", status: { ...status, pass: 99 } }, { id: PROJECT, writer: "me", status }] };
+    expect(stateOf(answer, PROJECT)).toEqual({ project: PROJECT, writer: "me", holds: true, generation: 4, pass: 10, titles: ["seen"] });
+  });
+
+  it("is nothing for a project with no status or not listed", () => {
+    expect(stateOf({ projects: [{ id: PROJECT, writer: null, status: null }] }, PROJECT)).toBeNull();
+    expect(stateOf({ projects: [] }, PROJECT)).toBeNull();
+  });
+});
+
+describe("a factory's clock", () => {
+  it("is written as the total, and only for its own factory", () => {
+    const [one, other]: string[][] = [[], []];
+    const clock = new FactoryClock((text) => one.push(text));
+    const untouched = new FactoryClock((text) => other.push(text));
+    clock.advance(2);
+    clock.advance(5);
+    expect(one).toEqual(["2", "7"]);
+    expect(clock.ahead).toBe(7);
+    expect(other).toEqual([]);
+    expect(untouched.ahead).toBe(0);
+  });
+
+  it.each([0, -1, 1.5, Number.NaN, PER_PASS + 1])("refuses to go %s seconds at once", (seconds) => {
+    const written: string[] = [];
+    expect(() => new FactoryClock((text) => written.push(text)).advance(seconds)).toThrow(/seconds/);
+    expect(written).toEqual([]);
+  });
+});
+
+describe("a wait the clock is driven through", () => {
+  function driven(answer: (at: number, ahead: number) => string | null | Error) {
+    let time = 0;
+    const clock = new FactoryClock(() => {});
+    const until = async (real: number) => {
+      while (time < real) await Promise.resolve();
+      return "done";
+    };
+    const run = <T>(wait: () => Promise<T>) =>
+      advancing(wait, {
+        clock,
+        passes: async () => {
+          const told = answer(time, clock.ahead);
+          if (told instanceof Error) throw told;
+          return told;
+        },
+        sleep: async (ms) => {
+          time += ms;
+          for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+        },
+      });
+    return { clock, run, until };
+  }
+
+  it("goes one step at a time while passes keep coming", async () => {
+    const { clock, run, until } = driven((_, ahead) => String(Math.floor(ahead / 10)));
+    await expect(run(() => until(20 * PACE))).resolves.toBe("done");
+    expect(clock.ahead).toBeGreaterThanOrEqual(18 * STEP);
+    expect(clock.ahead).toBeLessThanOrEqual(22 * STEP);
+  });
+
+  it("waits for the next pass after the time one pass needs", async () => {
+    const { clock, run, until } = driven(() => "10");
+    await run(() => until(100 * PACE));
+    expect(clock.ahead).toBe(PER_PASS);
+  });
+
+  it("does not move while the daemon does not answer", async () => {
+    const { clock, run, until } = driven((at) => (at % 2 ? null : new Error("restarting")));
+    await run(() => until(50 * PACE));
+    expect(clock.ahead).toBe(0);
+  });
+
+  it("stops at the most one wait may take", async () => {
+    const { clock, run, until } = driven((at) => String(at));
+    await run(() => until((AT_MOST / STEP + 50) * PACE));
+    expect(clock.ahead).toBe(AT_MOST);
+  });
+
+  it("stops when the wait ends, and gives the wait's own failure", async () => {
+    const { clock, run, until } = driven((at) => String(at));
+    await expect(run(() => until(3 * PACE).then(() => Promise.reject(new Error("the wait failed"))))).rejects.toThrow("the wait failed");
+    const { ahead } = clock;
+    await new Promise((done) => setTimeout(done, 20));
+    expect(clock.ahead).toBe(ahead);
+  });
+
+  it("fails when the clock cannot be written", async () => {
+    const clock = new FactoryClock(() => {
+      throw new Error("no room on the disk");
+    });
+    const wait = () => new Promise((done) => setTimeout(done, 20));
+    await expect(advancing(wait, { clock, passes: async () => "1", sleep: async () => {} })).rejects.toThrow("no room on the disk");
+  });
+});
