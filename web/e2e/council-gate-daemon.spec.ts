@@ -1,16 +1,22 @@
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
-import { BUILDER, type FactoryDaemon, type GitHere, OWNER, type Played, type Reviewed, type ReviewStep, startFactory, type Turn } from "./factory-daemon";
+import { PER_PASS } from "./factory-clock";
+import { BUILDER, type FactoryDaemon, type GitHere, OWNER, type Played, type Reviewed, type ReviewStep, type Started, startFactory, type Turn, TWO_PASSES_WITHIN } from "./factory-daemon";
 import type { FakeGithub } from "./fake-github";
+import type { FactoryOverview } from "../src/generated/rest";
 
 const REPO = "original-solutions/foundry";
 const CRITERION = "The change does what the issue says.";
 const REVIEW = "<!-- review-gate-v2:comment -->";
 const STATE = /<!-- review-gate-v2:state (\S+) -->/;
 const SHADOW = "<!-- foundry-council-shadow ";
+const REVIEWED_WITHIN = 150_000;
+const SHADOW_WITHIN = 120_000;
+const SET_UP_WITHIN = 300_000;
 const FOUND = "The change drops the last line of the file.";
-const TWO_PASSES = 25_000;
 
 interface Asked {
   issue: number;
@@ -85,10 +91,10 @@ const played = (github: FakeGithub): Played => ({
 
 let factory: FactoryDaemon;
 
-test.describe.configure({ mode: "serial" });
+test.describe.configure({ mode: "serial", timeout: REVIEWED_WITHIN + SHADOW_WITHIN + TWO_PASSES_WITHIN + 60_000 });
 
 test.beforeAll(async () => {
-  test.setTimeout(300_000);
+  test.setTimeout(SET_UP_WITHIN);
   factory = await startFactory([REPO], { "README.md": "The first text.\n" }, played);
 });
 
@@ -100,7 +106,7 @@ async function reviewed(run: Asked) {
   const { github } = factory;
   github.addIssue(REPO, run.issue, run.title, `## Outcome\n\n${run.title}\n\n## Acceptance criteria\n\n- [ ] ${CRITERION}\n`, OWNER);
   github.label(REPO, run.issue, "factory:ready", OWNER);
-  await expect.poll(() => github.labels(REPO, run.issue), { timeout: 150_000 }).toContain("factory:pr-open");
+  await factory.advancing(() => expect.poll(() => github.labels(REPO, run.issue), { timeout: REVIEWED_WITHIN }).toContain("factory:pr-open"));
 }
 
 function onlyReviewGateDecided(run: Asked) {
@@ -122,21 +128,107 @@ test("a council that advises comments on a pull request and blocks nothing", asy
     gate: "advises",
   });
   await reviewed(advised);
-  await expect.poll(() => ofPull(factory.github, advised, SHADOW), { timeout: 120_000 }).toHaveLength(1);
+  await factory.advancing(() => expect.poll(() => ofPull(factory.github, advised, SHADOW), { timeout: SHADOW_WITHIN }).toHaveLength(1));
   const [comment] = ofPull(factory.github, advised, SHADOW);
   expect(comment.body).toContain("Shadow council: decides nothing");
   expect(comment.body).toContain(FOUND);
-  expect(advised.seats).toBeGreaterThan(0);
-  await new Promise((done) => setTimeout(done, TWO_PASSES));
+  const { seats } = advised;
+  expect(seats).toBeGreaterThan(0);
+  await factory.twoPasses(REPO);
   onlyReviewGateDecided(advised);
+  expect(advised.seats).toBe(seats);
+  expect(ofPull(factory.github, advised, SHADOW)).toHaveLength(1);
 });
 
 test("a council that is off leaves the pull request to review-gate", async () => {
   await factory.api("/api/council/settings", { gate: "off" });
   await reviewed(alone);
-  await new Promise((done) => setTimeout(done, TWO_PASSES));
+  await factory.twoPasses(REPO);
   onlyReviewGateDecided(alone);
   expect(alone.seats).toBe(0);
   expect(ofPull(factory.github, alone, SHADOW)).toEqual([]);
   expect(factory.github.unknown).toEqual([]);
+});
+
+test("a shadow review that the daemon starts one pass late is caught, with its seat and its comment", async () => {
+  await factory.twoPasses(REPO, async () => {
+    expect(alone.seats).toBe(0);
+    await factory.api("/api/council/settings", { gate: "advises" });
+  });
+  expect(alone.seats).toBeGreaterThan(0);
+  expect(ofPull(factory.github, alone, SHADOW)).toHaveLength(1);
+  onlyReviewGateDecided(alone);
+  await factory.api("/api/council/settings", { gate: "off" });
+});
+
+test("a second build that the daemon starts one pass late is caught, after the daemon starts again", async () => {
+  const { github } = factory;
+  await factory.restart();
+  let late = 0;
+  await factory.twoPasses(REPO, () => {
+    late += 1;
+    onlyReviewGateDecided(alone);
+    github.label(REPO, alone.issue, "factory:pr-open", OWNER, false);
+    void github.answer(["issue", "edit", String(alone.issue), "--repo", REPO, "--remove-assignee", BUILDER], "");
+    github.label(REPO, alone.issue, "factory:ready", OWNER);
+  });
+  expect(late).toBe(1);
+  expect(alone.builds).toBe(2);
+  expect(() => onlyReviewGateDecided(alone)).toThrow();
+});
+
+test("a factory whose clock is left alone goes on in real time, whatever another one does", async () => {
+  test.setTimeout(SET_UP_WITHIN + TWO_PASSES_WITHIN + 120_000);
+  const other = await startFactory([REPO], { "README.md": "The first text.\n" }, played);
+  try {
+    const passes = async () => {
+      const { projects } = (await other.api("/api/factory")) as FactoryOverview;
+      return projects[0].status?.holds ? projects[0].status.pass : 0;
+    };
+    await expect.poll(passes).toBeGreaterThan(0);
+    const before = await passes();
+    const began = performance.now();
+    await factory.twoPasses(REPO);
+    await expect.poll(passes).toBeGreaterThan(before);
+    expect((await passes()) - before).toBeLessThanOrEqual(Math.ceil((performance.now() - began) / (PER_PASS * 1000)));
+    expect(other.clock.ahead).toBe(0);
+  } finally {
+    await other.stop();
+  }
+});
+
+test("a setup that fails leaves nothing behind, before and after its daemon starts", async () => {
+  const temp = mkdtempSync(path.join(process.platform === "darwin" ? "/tmp" : tmpdir(), "fds"));
+  const began: Started[] = [];
+  const watched = { temp, started: (what: Started) => void began.push(what) };
+  const refused = (port: number) =>
+    new Promise<string>((resolve) => {
+      const socket = connect(port, "127.0.0.1", () => {
+        socket.destroy();
+        resolve("connected");
+      });
+      socket.on("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? error.message));
+    });
+  try {
+    const unplayed = startFactory(
+      [REPO],
+      {},
+      () => {
+        throw new Error("this part cannot be played");
+      },
+      watched,
+    );
+    await expect(unplayed).rejects.toThrow("this part cannot be played");
+    expect(began).toEqual([]);
+    expect(readdirSync(temp)).toEqual([]);
+
+    await expect(startFactory([`original-solutions/${"a".repeat(101)}`], {}, played, watched)).rejects.toThrow("/api/projects answered");
+    expect(began).toEqual([{ port: expect.any(Number) }, { port: expect.any(Number), pid: expect.any(Number) }]);
+    const [server, daemon] = began;
+    expect(() => process.kill(daemon.pid!, 0)).toThrow("ESRCH");
+    expect(await Promise.all([server, daemon].map(({ port }) => refused(port)))).toEqual(["ECONNREFUSED", "ECONNREFUSED"]);
+    expect(readdirSync(temp)).toEqual([]);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
 });

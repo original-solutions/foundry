@@ -12,7 +12,7 @@ import { letters } from "../face";
 import { heldUp, ME, settings, waitingIssue } from "../test-fixtures";
 import { fakeDaemon, json, renderApp, withBoard, withFleet } from "../test-utils";
 import { FlowCard } from "./FlowCard";
-import { needOf } from "./needText";
+import { kindWord, needOf } from "./needText";
 import { FlowRoute } from "./FlowPage";
 import { FlowTopBar, useFlowNeeds } from "./FlowTopBar";
 import { ATTENTION_EVERY, flowAttentionKey } from "./attention";
@@ -225,6 +225,18 @@ describe("need you table rows", () => {
     const card = await showCard(sessionCard("working", [item("keyboard_held", { terminal: "t1", what: "You hold the keyboard: in login-fix" })]));
     expectReason(card, "in login-fix", "warn");
     expect(actionsOf(card)).toEqual(["Open"]);
+  });
+
+  it("app_lacks_actions: the App and the repo in warn on the project's card, with no button", async () => {
+    fakeDaemon({});
+    const title = "GitHub App cannot stop CI runs";
+    const detail = "original-solutions-foundry may not write to Actions on original-solutions/foundry";
+    const one = item("app_lacks_actions", { project: "p0", title, detail, what: `${title}: ${detail}` });
+    const card = await showCard(alertCard(one));
+    expect(within(card).getByRole("heading", { name: title })).toBeDefined();
+    expectReason(card, detail, "warn");
+    expect(kindWord(one)).toBe("project");
+    expect(actionsOf(card)).toEqual([]);
   });
 
   it("director_token_missing: the machine with no token in warn, with Open Settings to Settings · Machines", async () => {

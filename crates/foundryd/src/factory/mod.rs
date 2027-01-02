@@ -548,6 +548,7 @@ pub trait Host: Send + Sync + 'static {
     /// when it has none.
     fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)>;
     fn app_to_install(&self, watched: &Watched) -> Option<String>;
+    fn app_lacks_actions(&self, watched: &Watched) -> bool;
     /// The first of `logins` this machine holds a usable token for, which is the login a run
     /// acts as; `None` when it holds none; an error when the secret store cannot be read.
     fn acting_login(&self, logins: &[String]) -> Result<Option<String>, String>;
@@ -1393,6 +1394,7 @@ fn one_pass<H: Host>(
     let world = pass::World {
         director: &watched.director,
         app_to_install: app_to_install(shared, watched, credential.as_ref()),
+        app_lacks_actions: app_lacks_actions(shared, watched, credential.as_ref()),
         credential,
         project: &project,
         lease: &lease_state,
@@ -1533,6 +1535,17 @@ fn app_to_install<H: Host>(
     }
 }
 
+fn app_lacks_actions<H: Host>(
+    shared: &Shared<H>,
+    watched: &Watched,
+    credential: Option<&ActingAs>,
+) -> bool {
+    match credential {
+        Some(ActingAs::App { .. }) => shared.host.app_lacks_actions(watched),
+        Some(ActingAs::Login { .. }) | None => false,
+    }
+}
+
 /// Counts and writes a pass of `watched` that could not begin, or died outside [`pass::run`],
 /// as [`pass::fail`] does. It reads no fleet and calls no worker.
 fn not_begun<H: Host>(
@@ -1555,6 +1568,7 @@ fn not_begun<H: Host>(
     let world = pass::World {
         director: &watched.director,
         app_to_install: app_to_install(shared, watched, credential.as_ref()),
+        app_lacks_actions: app_lacks_actions(shared, watched, credential.as_ref()),
         credential,
         project: &project,
         lease: &lease_state,
@@ -1807,6 +1821,10 @@ impl Host for Daemon {
 
     fn app_to_install(&self, watched: &Watched) -> Option<String> {
         self.trackers.app_to_install(&watched.repo)
+    }
+
+    fn app_lacks_actions(&self, watched: &Watched) -> bool {
+        self.trackers.app_lacks_actions(&watched.repo)
     }
 
     fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
