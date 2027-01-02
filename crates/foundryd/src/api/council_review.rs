@@ -4744,6 +4744,24 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_workspace_is_at_work_while_its_council_runs_and_not_before_or_after() {
+            let repo = repo();
+            let host = Scripted::new(&repo, vec![Script::default(); 3]);
+            let councils = councils(&host);
+            let ws = WorkspaceId(uuid::Uuid::from_u128(7));
+            assert!(!councils.at_work(ws));
+
+            councils.begin(ws, start(&repo));
+            until("three seats start", || host.started().len() == 3).await;
+            assert!(councils.at_work(ws));
+            assert!(!councils.at_work(WorkspaceId(uuid::Uuid::from_u128(8))));
+
+            councils.stop(ws);
+            until("three seats end", || host.ended().len() == 3).await;
+            assert!(!councils.at_work(ws));
+        }
+
+        #[tokio::test]
         async fn a_waiting_review_is_forgotten_so_a_repeat_start_tries_again() {
             let repo = repo();
             let refused_first = Script {

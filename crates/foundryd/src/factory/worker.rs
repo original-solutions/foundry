@@ -6359,6 +6359,43 @@ mod tests {
         }
     }
 
+    mod resumed_gate_session {
+        use super::*;
+        use foundry_proto::record::{GatePart, GateSession};
+
+        fn judge(seed: u128, state: SessionState, from: Option<u128>) -> Record<Session> {
+            session_record(machine(1), SessionId(id(seed)), WorkspaceId(id(10)), state).with(|s| {
+                s.resumed_from = from.map(|from| SessionId(id(from)));
+                s.gate = Some(GateSession {
+                    run: "acme__widgets__3001__1".parse().unwrap(),
+                    k: 1,
+                    part: GatePart::Criteria,
+                    head: "a".repeat(40),
+                });
+            })
+        }
+
+        #[test]
+        fn is_never_read_as_the_session_of_its_workspace() {
+            let resumed = judge(21, SessionState::Working, Some(20));
+            let alone = StoreView::builder()
+                .online(machine(1))
+                .session(resumed.clone())
+                .turn(turn_of(21, 10))
+                .build();
+            assert!(alone.session_of(WorkspaceId(id(10))).is_none());
+
+            let beside = StoreView::builder()
+                .online(machine(1))
+                .session(judge(20, SessionState::Finished, None))
+                .session(resumed)
+                .turn(turn_of(21, 10))
+                .build();
+            let found = beside.session_of(WorkspaceId(id(10))).unwrap();
+            assert_eq!(found.body.id, SessionId(id(20)));
+        }
+    }
+
     mod held_from_the_machine {
         use super::*;
 
