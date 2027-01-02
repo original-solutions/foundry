@@ -3,7 +3,7 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryOverview } from "./api";
 import { emptyState, type FleetState, type MachineView } from "./fleet";
-import { COUNCIL_GATE_SINCE } from "./generated/limits";
+import { COUNCIL_GATE_SINCE, EFFORTS } from "./generated/limits";
 import type { AccountRecord, CouncilSeat, CouncilSettings, LensSeat, ProjectFactory } from "./generated/wire";
 import { SettingsCouncilGate } from "./SettingsCouncilGate";
 import { settingsToFind } from "./settingSpots";
@@ -338,6 +338,33 @@ describe("the Council Review Gate page", () => {
       await choose(control("Intent effort"), "high");
       await save();
       expect(posts()).toEqual([{ seats: [{ lens: "intent", agent: { provider: "grok", model: "grok-5", effort: "high" }, account: "" }] }]);
+    });
+
+    describe("on Grok while machines report its models", () => {
+      const reporting = (...models: string[]) => ({ agents: [{ provider: "grok", models: models.map((model) => ({ model })) }] });
+      const more = { held: { [ME]: reporting("grok-4.7"), other: reporting("grok-4.7", "grok-4.6") } as unknown as FleetState["held"] };
+      const listed = (name: string) => [...control(name).options].map((o) => o.textContent);
+
+      it("offers every reported model with every effort, and posts the one picked", async () => {
+        const { posts } = await show({ council: { ...ON, seats: [{ lens: "intent" }] }, more });
+        await choose(control("Intent agent and account"), "grok|");
+        expect(listed("Intent model")).toEqual(["Choose a model", "grok-4.7", "grok-4.6"]);
+        expect([...control("Intent effort").options].map((o) => o.value).filter(Boolean)).toEqual([...EFFORTS]);
+        await choose(control("Intent model"), "grok-4.6");
+        await choose(control("Intent effort"), "max");
+        await save();
+        expect(posts()).toEqual([{ seats: [{ lens: "intent", agent: { provider: "grok", model: "grok-4.6", effort: "max" }, account: "" }] }]);
+      });
+
+      it("keeps a stored model no machine reports, also on save", async () => {
+        const agent = { provider: "grok", model: "grok-4.5", effort: "high" } as const;
+        const { posts } = await show({ council: { ...ON, seats: [{ lens: "intent", agent }] }, more });
+        expect(control("Intent model").value).toBe("grok-4.5");
+        expect(listed("Intent model")).toEqual(["Choose a model", "grok-4.7", "grok-4.6", "grok-4.5"]);
+        await choose(control("Intent effort"), "low");
+        await save();
+        expect((posts()[0] as CouncilSettings).seats).toEqual([expect.objectContaining({ lens: "intent", agent: { ...agent, effort: "low" } })]);
+      });
     });
 
     it("asks an Antigravity seat for a model alone once those seats are open", async () => {
