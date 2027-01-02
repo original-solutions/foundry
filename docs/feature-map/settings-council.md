@@ -2,7 +2,7 @@
 
 A user sets who votes on a question put to the council, and sees what is missing before it can answer, at `/settings/council`.
 
-Source: web/src/CouncilMembers.tsx, web/src/councilVote.ts, web/src/memberFields.ts, web/src/settingSpots.ts, crates/foundryd/src/api/council_settings.rs, crates/foundryd/src/factory/council/ready.rs
+Source: web/src/CouncilMembers.tsx, web/src/CouncilPastVotes.tsx, web/src/councilVote.ts, web/src/memberFields.ts, web/src/settingSpots.ts, crates/foundryd/src/api/council_settings.rs, crates/foundryd/src/factory/council/ready.rs
 
 ## Sub-features
 
@@ -12,6 +12,7 @@ Source: web/src/CouncilMembers.tsx, web/src/councilVote.ts, web/src/memberFields
 - **What is missing**: the line under the page's head comes from `GET /api/council/members`, such as `The council cannot answer questions: it needs at least two members on different models.`, and names the account or agent that is not ready. With nothing missing it reads `Ready for questions`. It reads `Checking the members…` until the first answer, and `Foundry could not check the members.` when the read fails.
 - **Example vote**: shows while no question has been asked. After a member is added or changed, `<member> will vote on the next question sent to Council.` stands in its place until a member is removed or the page is opened again.
 - **Newest decision**: stands in place of the example vote once a question has been asked. It shows the newest question the council decided, or the newest asked when it has decided none, with each member's model, choice and reason.
+- **Past votes**: section `Past votes`, under the newest decision, lists every question at least one member voted on, the newest first, from `GET /api/council/votes`. Each entry shows the day and time the question was asked in the viewer's time zone, such as `2 Jan 2027, 11:04`, the question, and one line per member with its agent, its model as it was at the vote, and the text of its choice, or `The person`. It shows no reasons. With no votes the section does not show.
 - **Council Review Gate**: says whether the gate is off, advises or decides. When a project's own value differs, it reads `Council Review Gate is off by default` and names the project, such as `On shop it advises.` On a phone it is under heading `Shadow review` and reads `Off`, `Advises` or `Decides`, with `by default` after it in the same case. Link `Shadow review settings` opens [the gate's own page](settings-council-gate.md), where it is set.
 - **On a phone**: each member is one button, `Edit <member>`, that opens `Edit member` over the whole screen, with `Remove member`, `Cancel` and `Save member`. When the members change while it is open, both post nothing and it shows `This member changed elsewhere. Close this and open it again.`, or, when the change was to another member, the words `Add member` shows.
 - **Members locked by an older coordinator**: when the acting coordinator speaks a protocol older than `COUNCIL_MEMBERS_SINCE`, the members are disabled with `A council member can be edited once the acting coordinator speaks protocol <n>`.
