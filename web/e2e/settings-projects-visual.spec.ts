@@ -5,8 +5,9 @@ import { compareSettings, openSettings, settingsTest, themes } from "./settings-
 const test = settingsTest({ frames: ["projects", "project"], ...drawnProjects });
 
 const FACELESS = ["replymate", "tc-llm-bridge", "mesoprep"];
-const UNBUILT = ["Check access Button", ...FACELESS.map((name) => `${name} Row/Project Chip`)];
-const MISCOLOURED = "foundry Row/Project Chip";
+const UNBUILT = ["Check access Button"];
+const DOTTED = FACELESS.map((name) => `${name} Row/Project Chip`);
+const MISCOLOURED = ["foundry Row/Project Chip", ...DOTTED];
 const SCHEMA = "mypick Row/building the schema · 25 iss";
 
 const row = (page: Page, name: string) => page.getByRole("button", { name: `Edit ${name}`, exact: true });
@@ -25,9 +26,9 @@ for (const theme of themes) {
         await expect(page.getByRole("heading", { name: "8 projects", exact: true })).toBeVisible();
         return pane;
       },
-      reference: { remove: UNBUILT, blank: [SCHEMA], uncolour: [MISCOLOURED] },
+      reference: { remove: UNBUILT, blank: [SCHEMA], unlabel: DOTTED.map((chip) => `${chip}/··`), uncolour: MISCOLOURED },
       hover: () => row(page, "mypick"),
-      app: () => ({ remove: lettered(page), blank: [schema(page)], uncolour: [chip(page, "foundry")] }),
+      app: () => ({ blank: [schema(page)], unlabel: lettered(page), uncolour: [chip(page, "foundry"), ...lettered(page)] }),
     });
   });
 
@@ -41,8 +42,8 @@ for (const theme of themes) {
         await expect(pane.getByRole("region", { name: "mypick", exact: true })).toBeVisible();
         return pane;
       },
-      reference: { remove: [...UNBUILT, "Factory config & Vims  →", "Run settings  →"], blank: [SCHEMA], uncolour: [MISCOLOURED] },
-      app: (pane) => ({ remove: [...lettered(page), pane.getByTestId("login-notes"), pane.getByRole("row", { name: /Council review/ }), pane.getByRole("row", { name: /Build workflow/ }), pane.getByTestId("project-sections")], blank: [schema(page)], uncolour: [chip(page, "foundry")] }),
+      reference: { remove: [...UNBUILT, "Factory config & Vims  →", "Run settings  →"], blank: [SCHEMA], unlabel: DOTTED.map((chip) => `${chip}/··`), uncolour: MISCOLOURED },
+      app: (pane) => ({ remove: [pane.getByTestId("login-notes"), pane.getByRole("row", { name: /Council review/ }), pane.getByRole("row", { name: /Build workflow/ }), pane.getByTestId("project-sections")], blank: [schema(page)], unlabel: lettered(page), uncolour: [chip(page, "foundry"), ...lettered(page)] }),
     });
   });
 }
