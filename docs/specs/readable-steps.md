@@ -2,7 +2,7 @@
 
 Product: Foundry. A person opens any session, running or ended, and reads what it did, what failed and what the agent said, without reading its terminal.
 
-Status: draft, version 4, 2027-01-02. The council reviewed it in four rounds: four of five seats ready, one ready with a change that is under Risks, none blocking. Awaiting Tom's approval. See [docs/specs/README.md](README.md) for build status.
+Status: version 5, 2027-01-02. Tom approves it by merging [#3027](https://github.com/original-solutions/foundry/pull/3027), so the copy on `main` is approved. The council reviewed version 4 in four rounds: four of five seats ready, one ready with a change that is under Risks, none blocking. Version 5 fixes what the pull request's review found. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
@@ -42,14 +42,14 @@ Exit criterion: pick five builds that ended in the last 7 days, one of them stuc
 | # | Question | Decision |
 |---|---|---|
 | RS1 | Where steps come from | What the trail is fed today: the events each agent's own code hands to `Brief::note`. Never the screen |
-| RS2 | How Claude's failures arrive | `PostToolUseFailure` is registered for every Claude session, with the tool matcher `PostToolUse` has. While a turn runs, it counts as `PostToolUse` for the session's state and for everything else that reads hooks, and only the trail tells them apart. After the turn ended it marks its step and does nothing else |
+| RS2 | How Claude's failures arrive | `PostToolUseFailure` is registered for every Claude session, with the tool matcher `PostToolUse` has. While a turn runs, it counts as `PostToolUse` for the session's state and for everything else that reads hooks, and only the trail tells them apart. Two kinds only mark their step and do nothing else: one that comes after the turn ended, and one a person's interrupt caused (`is_interrupt: true`) |
 | RS3 | How a failure finds its step | By `tool_use_id`. A step keeps a hash of it that is the same on every build, in memory and in its file, and the API never sends it |
 | RS4 | What is kept of a failure | The exit code, and for a command (`Bash`, and Grok's `run_terminal_command`) the last 1,000 characters of its error. For any other tool only that it failed: an edit's error can quote the file |
 | RS5 | Where history is kept | One small file for each session, on the machine that ran it, replaced whole. Not in the store, not in a record, and never synced |
 | RS6 | Which sessions have one | A person's, a scheduled one and a factory build. Gates, reviews, seats, rulings and the Director's keep their steps in memory only, as today. A review's session that a person resumes is a person's from then on, and starts with only `Resumed` |
 | RS7 | How long | As long as the session's record |
 | RS8 | Resume | The new session starts with a copy of the old one's steps, on the same machine. On another machine it starts empty |
-| RS9 | Where a finished build's steps are opened | In the Jump palette, on a search. Its card has left the board by then |
+| RS9 | Where a finished build's steps are opened | In the Jump palette, on a search, from the moment the web lets its terminal page go. That is when its session has ended and its run is not stuck, so also while its pull request waits to merge |
 
 ## What a step gains
 
@@ -78,6 +78,7 @@ A step that is not marked looks as it does today, and is never called a success.
 - A failure whose step is not in the trail is dropped. So is one without an id.
 - The first failure of a step counts. A second changes nothing.
 - A failure that comes after its turn ended marks its step, and the turn's count follows. It starts no turn, and the session's state, its activity and what the factory decides stay as they are.
+- A failure from an interrupt marks its step `stopped` and leaves the session's state as it was. Claude sends no `Stop` after Esc ([claude-code-contract.md](../claude-code-contract.md)), so a session read as working because of it would turn stuck after 10 minutes at an empty prompt.
 - A second start with an id the trail already has adds no step.
 - When a turn ends is not changed by this spec.
 
@@ -97,20 +98,21 @@ The UI shows all of it as plain text.
 
 - **Writing.** A change is in the file within 5 seconds: the whole file is written beside itself and renamed, at most once in that time. It is also written when the session ends, and when the daemon stops in an orderly way, as for an update. A hook never waits for it. So a crash can lose the last 5 seconds, and an update loses nothing. An older copy never replaces a newer one, and no write brings back a deleted file.
 - **Failure.** When a write fails, one line is logged, without content. The steps stay in memory and are tried again, also after the session ended, until they are saved, the record is deleted or the daemon stops. Until then they are answered from memory. The session, its hooks and the daemon go on.
-- **Start.** A session the daemon takes up again gets its trail from its file before its first hook is taken. Only the trail: its title and the rest of the peek come from where they come today. A file that cannot be read counts as none.
+- **Start.** A session the daemon takes up again gets its trail from its file before its first hook is taken. Only the trail: its title and the rest of the peek come from where they come today. Only a missing file counts as none.
+- **A file that is there and cannot be read**, or whose content does not parse, is never taken for an empty one, written over or deleted before its record is. One line is logged, without content, and the read is tried again before each write. Until it succeeds, the session's new steps stay in memory and Steps shows those. Then the file's steps go before them, the newest 200 are kept, and writing goes on. A Resume from such a file works the same way: the new session's file is not written until the old one is read, so its copy is not saved and the old file stays. A field this build does not know is ignored, and a step of a kind it does not know is kept and answered as it is, so a file from a later build still reads after a rollback.
 - **Antigravity.** The daemon reads such a session's journal from the beginning when it takes the session up. So the first complete read replaces everything after the file's last `Resumed`, or everything when there is none. A journal that is missing or empty, or a read that stopped part of the way, is not a complete read. Until there is one, the file's steps stand and the file is not written. The journal is Foundry's own, and a Resume gets a new one ([antigravity.md](antigravity.md), AG6), so it never holds the steps from before the last `Resumed`. Steps read again from a journal carry the time of that reading, as today.
 - **Resume.** Before the new session's terminal opens, its trail is filled with the old one's steps and a `Resumed` step, and its file is written. The steps come from memory when they are there, else from the old file. Only the steps of a session that has a file by RS6 are copied: a review's stay out, and its Resume starts with `Resumed` alone. A write that fails does not stop the start, and a start that fails leaves the old file as it was. This is in the start itself, so a Resume by a person and by the factory both do it. A run resumed on another machine starts empty.
 - **Until the copy is saved, the old file stays**, also when its record is deleted. That is as long as the new session's record names the old one (`resumed_from`) and the new one has no file. A daemon that starts in that time takes the steps from the old file again. So neither a crash in the middle of a Resume nor a disk that refuses a write loses what was saved before.
 - **Deletion.** But for that case, the file goes wherever the session's record is deleted. At start the daemon deletes every file that belongs to no session of its own, half-written ones included, where a record marked deleted counts as none. It keeps the file of a record it cannot read, of a start under way and of a Resume whose copy is not saved. When it cannot read the store, it deletes nothing.
 - **Other sessions.** The folder joins what the file tools of every agent kind are refused, for reading and for writing. The commands' sandbox already hides all of `<data>` but for a list this folder is not on.
 
-**How long a build's file lasts.** 7 days after the build ended, for every agent. Foundry records the conversation of any session that got a prompt, whichever agent runs it, and a session with one keeps its record that long, also after its workspace is archived ([settled-sessions.md](settled-sessions.md), S4 and S6).
+**How long a build's file lasts.** 7 days after the build ended, for every agent. Foundry records the conversation of a factory build that got a prompt, whichever agent runs it, and a session with one keeps its record that long, also after its workspace is archived ([settled-sessions.md](settled-sessions.md), S4 and S6).
 
 **How big.** The median session has 20 steps. Each is at most 120 characters, a failed command adds at most 1,000 and a turn's end at most 4,000. 2% of steps fail.
 
 ## Reading it
 
-The trail's route stays one route, `GET` here and `POST` when carried, with the same answer. For a session of this machine that is not running, it answers from what is not saved yet, else from the file. No file is `404`, as today.
+The trail's route stays one route, `GET` here and `POST` when carried, with the same answer. For a session of this machine that is not running, it answers from what is not saved yet, else from the file. No file is `404`, as today. A file that cannot be read is `500`, with words that say so and nothing of its content.
 
 ## What a person sees
 
@@ -119,8 +121,9 @@ The trail's route stays one route, `GET` here and `POST` when carried, with the 
 - **A turn's line.** `12 commands · 3 edits · 2 failed`. A stopped step is not counted as failed. The counts are of the steps the panel has.
 - **The oldest steps are gone.** When the panel has 200 steps, its top reads `Only the newest 200 steps are kept.`
 - **Resumed.** A line across the panel. It is no turn and is in no count.
-- **An ended session.** Its page has `Steps` too. Without a file, the panel reads `No steps were kept for this session.`, for every reason there can be.
-- **A finished build.** A search in the Jump palette finds the builds whose run is over, under `Finished builds`, by issue number, title and project. There is one entry for each build session that still has its record, the newest first. It reads `<project> #<issue> <title>`, and how long ago it ended, without the title when the factory's status no longer lists the run. Choosing it opens the Steps panel over the page the person is on. The browser already has what this needs: each build session's record names its run. With an empty query nothing is added. No terminal page comes back for it and no Resume is offered. When its machine is unreachable, the entry says so, as an ended session's does. This amends settled-sessions.md, by which the palette lists a build only while its run is stuck. A stuck build keeps its card, its page and its place under `Ended sessions`, and its page has `Steps` as any ended session's.
+- **Resumed, wherever else steps are read**: the Flow card's peek, the Peek and its bars, and what the board says changed while you were away. All of them read turns from `web/src/trail.ts` or the trail itself, and one rule holds in each. `Resumed` ends a turn that is still open, at that turn's last step, and the step before it gets no duration. It is never a step, a lane, a wait or a count, and what follows it is a new turn.
+- **An ended session.** Its page has `Steps` too. Without a file, the panel reads `No steps were kept for this session.`, for every reason there can be. When the file is there and cannot be read, it shows the words of the `500`.
+- **A finished build.** A search in the Jump palette finds them under `Finished builds`, by issue number, title and project. There is one entry for each build session that has ended, still has its record and has had its terminal page let go (`buildSessionLetGo` in `web/src/fleet.ts`). So an ended build session with a record is under `Ended sessions` or under `Finished builds`, never both. Each machine's entries are ordered by that owner's record version, newest first, as under `Ended sessions`. An entry reads `<project> #<issue> <title>`, and how long ago it ended, without the title when the factory's status no longer lists the run. Choosing it opens the Steps panel over the page the person is on. The browser already has what this needs: each build session's record names its run. With an empty query nothing is added. No terminal page comes back for it and no Resume is offered. When its machine is unreachable, the entry says so, as an ended session's does. This amends settled-sessions.md, by which the palette lists a build only while its run is stuck. A stuck build keeps its card, its page and its place under `Ended sessions`, and its page has `Steps` as any ended session's.
 
 A failure is not always a problem: a test that should fail first is one. So nothing alerts, and no state changes.
 
@@ -138,13 +141,14 @@ On 2027-01-02:
 | The last message, in characters | 1,272 | 3,251 | 6,440 |
 | A failure's error, in characters | 541 | 10,040 | 11,012 |
 
-Not measured: how much the new hook slows a session. It runs only after a failure, and is the command the other hooks run.
+Not measured: whether Claude Code sends `PostToolUseFailure` when a person presses Esc during a command. Issue 1's contract test looks. If it sends nothing, such a step looks as it does today. Nor how much the new hook slows a session. It runs only after a failure, and is the command the other hooks run.
 
 ## Risks
 
 - **Secrets by shape.** A short password the daemon does not know, printed by a command that then fails, would pass. So can one in an agent's message, which the daemon already keeps and shows. The file holds far less than the agent's own transcript in the same user's home.
 - **The daemon's API.** A factory session that reaches it can read any session's trail, as it can today ([session-permissions.md](session-permissions.md), H8). With this spec that includes the ends of errors and messages. This spec does not close it. Nor does it hide the folder from the commands of a factory session that runs without the sandbox, which can read transcripts today.
 - **Two Resumes on a disk that refuses writes.** When neither new session can save its file and the daemon then restarts, the steps from before the first Resume are lost. One Resume is covered. Covering a chain would need a second link between records for a case that needs three failures in a row.
+- **A file that never reads again.** A damaged one stops its own session's history: new steps are in memory only, and a restart loses them. Files are replaced whole by a rename, so a half-written one should not occur. Losing the new steps of one session is better than writing over up to 200 old ones.
 - **The exit code is read from text.** Claude Code has no field for it. When its wording changes, steps read `Failed` without a number.
 
 ## Acceptance
@@ -152,10 +156,10 @@ Not measured: how much the new hook slows a session. It runs only after a failur
 With the fake agent, unless it says otherwise:
 
 1. Two commands run side by side. One passes and one exits 3 after 10,000 characters of output. Only the second is marked, with `Exit 3` and the end of its error, whichever result arrives first. An ignored contract test shows the same with Claude Code.
-2. Each of the cases under "When events misbehave" gives what is written there. In particular, a failure after the end of the turn marks its step while the session stays idle.
-3. An update restarts the daemon between a command's start and its failure. Steps has every step from before, the failure marks the right one, and no step from the file has become the session's title.
-4. A build finishes, its pull request merges and its workspace is archived. The Jump palette finds it by its issue number, on another machine too, and its steps and last message open. Its terminal page stays gone.
-5. A session is resumed on its machine, and then again. Steps shows all its turns, within 200 steps, with two `Resumed` lines. The same holds when the daemon is killed after the new session started and before the old record was deleted.
+2. Each of the cases under "When events misbehave" gives what is written there. In particular, a failure after the end of the turn marks its step while the session stays idle. A failure from an interrupt, in a session that reads `waiting for you` during a command a person approved, marks the step `Stopped`, and the session still reads `waiting for you` and is not stuck 10 minutes later.
+3. An update restarts the daemon between a command's start and its failure. Steps has every step from before, the failure marks the right one, and no step from the file has become the session's title. When the file cannot be read at that start, it is unchanged after the next steps arrive, and once it can be read Steps has the old ones and then the new ones. A file with a step of an unknown kind and an unknown field loads, and keeps that step when it is next written.
+4. A build finishes and its pull request waits to merge. The Jump palette finds it by its issue number, on another machine too, and its steps and last message open. The same holds after the pull request merged and the workspace was archived. Its terminal page stays gone. With one machine's clock an hour fast, each machine's entries keep the order of their record versions.
+5. A session is resumed on its machine, and then again. Steps shows all its turns, within 200 steps, with two `Resumed` lines. When the first session stopped in the middle of a command and was resumed 6 hours later, the Flow peek names no step of 6 hours and draws no step for `Resumed`, and no count anywhere includes it. The same holds when the daemon is killed after the new session started and before the old record was deleted.
 6. A failing command prints a stored secret with a colour code in the middle of it. It is not in the file, nor in any answer. With a secret store that cannot be read, a command that holds a stored secret is in neither, and the route answers `503`.
 7. The steps folder cannot be written. The session works as before. Its steps show until the daemon stops, also after it ended, and a session resumed from it has them. When the daemon then restarts, the resumed session still has what was saved before the folder stopped taking writes.
 8. A record is deleted by age, by Forget, and with the daemon killed in between. The file is gone after the next start at the latest. A store that cannot be read deletes no file.
@@ -170,4 +174,4 @@ Two issues:
 1. **What was said and what failed.** RS1 to RS4, "What a step gains" but for `resumed`, "What is hidden" and how the panel shows them, `Show all` included. In memory, so a restart still clears it. A session already running at the update sends no failures, since its hooks were registered when it started.
 2. **History.** RS5 to RS9: the file, ended sessions, `Finished builds`, Resume and `resumed`, deletion and what other sessions are refused. It waits for the first, whose steps it keeps.
 
-Each changes `docs/claude-code-contract.md`, the Steps part of [P1-core.md](P1-core.md), [settled-sessions.md](settled-sessions.md), the guide and `docs/feature-map/` where it makes them untrue. The second adds an ADR: steps are kept in files beside the store, and not in it.
+Each changes the documents it makes untrue: `docs/claude-code-contract.md`, the Steps part of [P1-core.md](P1-core.md), [settled-sessions.md](settled-sessions.md), [session-permissions.md](session-permissions.md) (today's trail, SP7, what "Detects" means, and H9), [flow-board.md](flow-board.md) (where the peek's steps come from), the guide and `docs/feature-map/`. The second adds an ADR: steps are kept in files beside the store, and not in it.
