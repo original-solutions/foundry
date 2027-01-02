@@ -28,28 +28,29 @@ You need `gh`, signed in with read access to the repo, and `jq`. Save the files 
 ```bash
 collect() {
   repo=$1 out=$2/$3 run=$3
+  [ -n "$run" ] || { echo "collect needs a run id" >&2; return 1; }
+  save() {
+    file=$out/$1
+    shift
+    if gh api "$@" > "$file.tmp"; then mv -f "$file.tmp" "$file"; else rm -f "$file.tmp"; return 1; fi
+  }
   mkdir -p "$out/logs"
-  gh api "repos/$repo/actions/runs/$run" > "$out/run.json" || {
-    rm -rf "$out"
+  save run.json "repos/$repo/actions/runs/$run" || {
+    rmdir "$out/logs" "$out" 2> /dev/null
     echo "run $run was not collected: GitHub did not send it" >&2
     return 1
   }
   sha=$(jq -r .head_sha "$out/run.json")
-  gh api -H 'Accept: application/vnd.github.raw' \
-    "repos/$repo/contents/.github/workflows/check.yml?ref=$sha" > "$out/check.yml" ||
-    rm -f "$out/check.yml"
-  gh api -H 'Accept: application/vnd.github.raw' \
-    "repos/$repo/contents/.dw/config.yml?ref=$sha" > "$out/config.yml" ||
-    rm -f "$out/config.yml"
+  save check.yml -H 'Accept: application/vnd.github.raw' \
+    "repos/$repo/contents/.github/workflows/check.yml?ref=$sha"
+  save config.yml -H 'Accept: application/vnd.github.raw' \
+    "repos/$repo/contents/.dw/config.yml?ref=$sha"
   for n in $(seq "$(jq .run_attempt "$out/run.json")"); do
-    gh api "repos/$repo/actions/runs/$run/attempts/$n" > "$out/attempt-$n.json" ||
-      rm -f "$out/attempt-$n.json"
-    gh api "repos/$repo/actions/runs/$run/attempts/$n/jobs?per_page=100" > "$out/attempt-$n-jobs.json" ||
-      rm -f "$out/attempt-$n-jobs.json"
+    save "attempt-$n.json" "repos/$repo/actions/runs/$run/attempts/$n"
+    save "attempt-$n-jobs.json" "repos/$repo/actions/runs/$run/attempts/$n/jobs?per_page=100"
   done
   for job in $(jq -r '.jobs[] | select(.status == "completed") | .id' "$out/attempt-1-jobs.json"); do
-    gh api --allow-escape-sequences "repos/$repo/actions/jobs/$job/logs" > "$out/logs/$job.log" ||
-      rm -f "$out/logs/$job.log"
+    save "logs/$job.log" --allow-escape-sequences "repos/$repo/actions/jobs/$job/logs"
   done
 }
 
@@ -59,7 +60,7 @@ collect original-solutions/foundry "$evidence/candidate" 53241690478
 node perf/ci-timing.mjs --base "$evidence/base" --candidate "$evidence/candidate"
 ```
 
-If GitHub does not send the run itself, `collect` removes that run's folder, says so and returns 1. Collect the run again, because the command cannot know it is missing. Any other file GitHub does not send is removed, so the report calls it unavailable rather than reading the error as evidence.
+If GitHub does not send the run itself, `collect` says so and returns 1. Collect the run again, because the command cannot know it is missing. Any other file GitHub does not send is left out, so the report calls it unavailable rather than reading the error as evidence. Collecting a run again never removes what its folder already holds: a file GitHub does not send the second time stays as it was first saved.
 
 To find run ids, including the cancelled and failed ones:
 
@@ -94,7 +95,7 @@ Each side is a folder with one folder per run, named by run id:
 | waited, for each job | From the end of its last prerequisite (`needs`) to its start |
 | ran, for each job | From its start to its end |
 | runner time | The sum of every required job's run time |
-| test-build path | `changes`, then `test-build`, then the `test` partition that ended last, with the wait before each |
+| test-build path | `changes`, then `test-build` (the part that ended last, when it is split), then the `test` partition that ended last, with the wait before each |
 | last required | The check that ended last, and how long after that path it ended |
 
 The summary lines give the sample size, the median, the nearest-rank p90 and the share strictly under 300 seconds. Pull request, queue and main runs are never pooled.
@@ -121,6 +122,8 @@ Only `full` runs can meet the goal.
 | `cargo fmt`, `clippy`, `check` and `build`, `tsc`, `eslint` | No tests to name. The command checks that the same steps passed and that the same commands are in the log |
 
 A job may be split into parts named `lint (1)`, `lint (2)` and so on, as `test` is. When the two sides split a job differently, its parts are compared together: every step, command and test of the base must be in one of them. A `--shard` or `--partition` option is not a change.
+
+`test`, `release-cfg` and `macos-check` may keep their lint or build steps in one part and their tests in another. Only the parts that run nextest count as partitions, in the order of their numbers, and a single one of `release-cfg` or `macos-check` needs no `--partition`. `test-build` may be split when exactly one of its parts builds the nextest archive. With two archives the command cannot tell which partition ran which, so the run is unverified.
 
 New tests are accepted. These make a run `unverified`, even when the totals match:
 

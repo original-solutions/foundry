@@ -17,12 +17,15 @@ const FLAG_NEEDS = [
   ["release_cfg", "rust"],
   ["macos", "rust"],
 ];
+const SHARE_OPTIONS = [
+  [/ --(partition|shard)[ =](["']?)[\w:/]+\2/g, ""],
+  [/ --(?= >|["']|$)/g, ""],
+];
 const SPEED_OPTIONS = [
-  [/ (--test-threads|-j|--jobs|--build-jobs|--archive-file|--workspace-remap|--extract-to|--partition)[ =]\S+/g, ""],
+  [/ (--test-threads|-j|--jobs|--build-jobs|--archive-file|--workspace-remap|--extract-to)[ =]\S+/g, ""],
   [/ --workers[ =][\w%]+/g, ""],
-  [/ --shard[ =][\d/]+/g, ""],
   [/ (--no-fail-fast|--extract-overwrite|--locked|--offline|--frozen)(?= |$)/g, ""],
-  [/ --(?= >|$)/g, ""],
+  ...SHARE_OPTIONS,
 ];
 
 export class EvidenceError extends Error {}
@@ -32,7 +35,8 @@ const withoutComment = (text) => text.replace(/\s+#.*$/, "");
 const PLAYWRIGHT_START = /^Running \d+ tests? using \d+ workers?/;
 const baseName = (check) => check.split(" (")[0];
 const partitionOf = (check) => Number(check.match(/ \((\d+)\)$/)?.[1] ?? 0);
-const withoutShare = (text) => text.replace(/ --(partition|shard)[ =][\w:/]+/g, "").replace(/ --$/, "");
+const without = (options, text) => options.reduce((rest, [from, to]) => rest.replace(from, to), text);
+const withoutShare = (text) => without(SHARE_OPTIONS, text);
 const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 const unique = (items) => [...new Set(items)];
 const seconds = (from, to) => (Date.parse(to) - Date.parse(from)) / 1000;
@@ -218,7 +222,6 @@ function judgeAttempt(item, number, required) {
 function timeRun(item, jobs, graph) {
   const problems = [];
   const created = item.run.created_at;
-  const byName = new Map(jobs.map((job) => [job.name, job]));
   const readyAt = (job) => {
     const needs = graph[baseName(job.name)]?.needs;
     if (!needs) {
@@ -247,10 +250,10 @@ function timeRun(item, jobs, graph) {
   for (const job of timed) if (job.wait < 0) problems.push(`${job.name}: it started before its prerequisites finished`);
   if (problems.length > 0) return { problems: unique(problems), timing: null };
   const last = timed.reduce((a, b) => (b.end > a.end ? b : a));
-  const partitions = timed.filter((job) => baseName(job.name) === "test");
-  const names = ["changes", "test-build"].filter((name) => byName.has(name));
-  const lastPartition = partitions.length > 0 ? partitions.reduce((a, b) => (b.end > a.end ? b : a)) : null;
-  const chain = [...names.map((name) => timed.find((job) => job.name === name)), lastPartition].filter(Boolean);
+  const lastPart = (name) =>
+    timed.filter((job) => baseName(job.name) === name).reduce((a, b) => (a && a.end >= b.end ? a : b), null);
+  const lastPartition = lastPart("test");
+  const chain = [lastPart("changes"), lastPart("test-build"), lastPartition].filter(Boolean);
   return {
     problems,
     timing: {
@@ -344,7 +347,7 @@ function mergeSuite(suites, part) {
 }
 
 function normalSelection({ command, env }) {
-  const plain = SPEED_OPTIONS.reduce((text, [from, to]) => text.replace(from, to), ` ${command}`).trim();
+  const plain = without(SPEED_OPTIONS, ` ${command}`).trim();
   const named = unique([...command.matchAll(/\$\{?(\w+)/g)].map((match) => match[1]));
   const used = ["RUSTFLAGS", ...named].filter((name) => name in env);
   return [plain, ...used.map((name) => `${name}=${env[name]}`)].join("; ");
@@ -386,12 +389,36 @@ function parseNextest(section, where) {
   return { problems, tests, total: expected + notRun, profile: profile ?? "unknown" };
 }
 
-function nextestSuites(jobs, logs, required, suites, gaps) {
+function findArchive(jobs, logs) {
+  const parts = jobs.filter((job) => baseName(job.name) === "test-build").map((job) => job.name);
+  const gaps = (parts.length > 0 ? parts : ["test-build"])
+    .filter((name) => !logs.get(name))
+    .map((name) => `${name}: no log, so the archive's profile is unknown`);
+  const builds = parts.flatMap((name) => logs.get(name)?.sections ?? []).filter(({ command }) => / nextest archive /.test(command));
+  if (gaps.length === 0 && builds.length !== 1) {
+    const effect = builds.length === 0 ? "the archive's profile is unknown" : "they cannot be matched to the partitions";
+    gaps.push(`test-build: ${plural(builds.length, "archive command")} in its logs, so ${effect}`);
+  }
+  return { archive: gaps.length === 0 ? builds[0] : null, gaps };
+}
+
+const runsNextest = (job, log) =>
+  workSteps(job).some((name) => /\bnextest run\b/.test(name)) ||
+  (log?.sections ?? []).some((section) => /\bcargo nextest run\b/.test(section.command));
+
+function testingParts(kind, jobs, logs) {
+  const testing = jobs.filter((job) => baseName(job.name) === kind && runsNextest(job, logs.get(job.name)));
+  return testing.map((job) => job.name).sort((a, b) => partitionOf(a) - partitionOf(b));
+}
+
+function nextestSuites(jobs, logs, suites, gaps) {
   const shares = new Map();
+  const built = findArchive(jobs, logs);
   for (const job of jobs) {
     const kind = baseName(job.name);
-    const partitions = required.filter((name) => baseName(name) === kind).length;
     if (!["test", "release-cfg", "macos-check"].includes(kind)) continue;
+    const testing = testingParts(kind, jobs, logs);
+    const partitions = testing.length;
     const log = logs.get(job.name);
     if (!log) {
       gaps.push(`${job.name}: no log`);
@@ -409,18 +436,9 @@ function nextestSuites(jobs, logs, required, suites, gaps) {
       let cargo = cargoProfile(section.command);
       let archive = null;
       if (/ --archive-file[ =]/.test(section.command)) {
-        const builds = logs.get("test-build")?.sections.filter((entry) => / nextest archive /.test(entry.command)) ?? [];
-        if (builds.length !== 1) {
-          gaps.push(
-            logs.has("test-build")
-              ? `test-build: ${plural(builds.length, "archive command")} in its log`
-              : "test-build: no log, so the archive's profile is unknown",
-          );
-          cargo = "unknown";
-        } else {
-          [archive] = builds;
-          cargo = cargoProfile(archive.command);
-        }
+        ({ archive } = built);
+        gaps.push(...built.gaps);
+        cargo = archive ? cargoProfile(archive.command) : "unknown";
       }
       const key = `nextest ${platform ?? "unknown"} ${cargo}/${run.profile}`;
       if (!suites.has(key)) suites.set(key, newSuite(key));
@@ -429,16 +447,18 @@ function nextestSuites(jobs, logs, required, suites, gaps) {
       for (const name of run.tests) addExecuted(suite, name, "PASS");
       const selection = [archive, section].filter(Boolean).map(normalSelection).join(" | ");
       if (!suite.selections.includes(selection)) suite.selections.push(selection);
-      const share = section.command.match(/ --partition[ =](\w+):(\d+)\/(\d+)/);
+      const share = section.command.match(/ --partition[ =]["']?(\w+):(\d+)\/(\d+)/);
       if (kind !== "test" && partitions === 1 && !share) continue;
       const [, method, index, of] = share ?? [];
-      if ((share || partitions > 1) && (Number(index) !== partitionOf(job.name) || Number(of) !== partitions)) {
+      if ((share || partitions > 1) && (Number(index) !== testing.indexOf(job.name) + 1 || Number(of) !== partitions)) {
         suite.problems.push(`${job.name} ran partition ${index ?? "none"} of ${of ?? "none"}`);
       }
       if (!shares.has(key)) shares.set(key, { kind, partitions, runs: [] });
       shares.get(key).runs.push({ total: run.total, ran: run.tests.length, method });
     }
-    if (!found) gaps.push(`${job.name}: no nextest run in its log`);
+    if (found) continue;
+    if (partitions === 0) gaps.push(`${kind}: no nextest run in its log`);
+    else if (testing.includes(job.name)) gaps.push(`${job.name}: no nextest run in its log`);
   }
   for (const [key, { kind, partitions, runs }] of shares) {
     const suite = suites.get(key);
@@ -596,7 +616,7 @@ function collectSuites(item, jobs, kinds, logs, required) {
   const suites = new Map();
   const gaps = [];
   const full = jobs.filter((job) => job.name !== "changes" && kinds[job.name] === "full");
-  nextestSuites(full, logs, required, suites, gaps);
+  nextestSuites(full, logs, suites, gaps);
   for (const job of full) {
     const log = logs.get(job.name);
     const name = baseName(job.name);
@@ -799,7 +819,7 @@ function compareWork(parts, baseRuns) {
 }
 
 function compareRun(run, base) {
-  const { result, suites, gaps, jobs, kinds, logs } = run;
+  const { result, suites, gaps, jobs, kinds } = run;
   const reasons = [...result.reasons, ...gaps];
   const keys = unique([...suites.keys(), ...base.flatMap((entry) => [...entry.suites.keys()])]);
   for (const key of keys) {

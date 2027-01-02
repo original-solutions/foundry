@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
@@ -1274,6 +1274,105 @@ describe("the tests that ran", () => {
     }
   });
 
+  const MAC = logLines("macos-check", SUITES, ALL);
+  const MAC_TESTS = MAC.findIndex((line) => line.startsWith("##[group]Run cargo nextest run"));
+  const [MAC_LINT, MAC_RUN] = STEPS["macos-check"];
+  const macLint = { steps: [MAC_LINT], lines: MAC.slice(0, MAC_TESTS) };
+  const macShare = (share, quote = "") => ({
+    steps: [MAC_RUN],
+    lines: nextest(MAC[MAC_TESTS + 1].replace(/\u001b\[[\d;]*m/g, "").replace("nextest run", `nextest run --partition ${quote}${share}${quote}`), [SUITES.macos[Number(share.at(5)) - 1]], 9, {
+      RUSTFLAGS: "--cfg macos_check",
+      MACOS_MODULES: "sessions|daemon",
+    }),
+  });
+  const onMac = (item) => {
+    for (const entry of jobsOf(item)) if (entry.name.startsWith("macos-check")) entry.labels = ["macos-15"];
+    return item;
+  };
+  const macs = (id, ...parts) => onMac(split(id, "macos-check", parts));
+
+  test("macOS checks split into a lint part and test parts are compared", () => {
+    const whole = { steps: [MAC_RUN], lines: MAC.slice(MAC_TESTS) };
+    const splits = [
+      [macLint, whole],
+      [whole, macLint],
+      [macLint, macShare("hash:1/2"), macShare("hash:2/2")],
+    ];
+    for (const parts of splits) {
+      for (const [candidate, base] of [
+        [macs("200", ...parts), evidence("100")],
+        [evidence("200"), macs("100", ...parts)],
+      ]) {
+        const run = only(judge(candidate, [base]));
+        assert.deepEqual(run.reasons, []);
+        assert.equal(run.verdict, "met");
+      }
+    }
+  });
+
+  test("a test part is known by its log, its number and a quoted partition too", () => {
+    const named = { steps: ["Test on macOS"], lines: MAC.slice(MAC_TESTS) };
+    assert.deepEqual(only(judge(macs("200", macLint, named), [macs("100", macLint, named)])).reasons, []);
+    const quoted = macs("200", macLint, macShare("hash:1/2", "'"), macShare("hash:2/2", '"'));
+    quoted.config = configOf(["macos-check (3)", "macos-check (2)", "macos-check (1)", ...REQUIRED.slice(0, -1)]);
+    assert.deepEqual(only(judge(quoted, [evidence("100")])).reasons, []);
+  });
+
+  test("a split that lost, hid or repeated its test part is unverified", () => {
+    const silent = { steps: [MAC_RUN], lines: group("cargo nextest run -p foundryd") };
+    const whole = { steps: [MAC_RUN], lines: MAC.slice(MAC_TESTS) };
+    unverified(macs("200", macLint, macLint), /macos-check: no nextest run in its log/);
+    unverified(macs("200", macLint, silent), /macos-check \(2\): no nextest run in its log/);
+    unverified(macs("200", whole, silent), /macos-check \(2\): no nextest run in its log/);
+    unverified(macs("200", whole, whole), /macos-check \(1\) ran partition none of none/);
+    unverified(macs("200", macLint, macShare("hash:1/2")), /macos-check \(2\) ran partition 1 of 2/);
+    unverified(macs("200", macLint, macShare("hash:2/2"), macShare("hash:1/2")), /macos-check \(2\) ran partition 2 of 2/);
+    const unsaved = macs("200", macLint, macShare("hash:1/2"), macShare("hash:2/2"));
+    delete unsaved.logs[job(unsaved, "macos-check (3)").id];
+    unverified(unsaved, /macos-check \(3\): no log[^]*1 of 2 partitions are in the logs/);
+  });
+
+  const ARCHIVE = { steps: STEPS["test-build"], lines: group(STEPS["test-build"][0]) };
+  const OTHER = { steps: ["cargo build --workspace"], lines: group("cargo build --workspace") };
+
+  test("a test-build split into parts gives its archive and its time", () => {
+    for (const parts of [
+      [ARCHIVE, OTHER],
+      [OTHER, ARCHIVE],
+    ]) {
+      const item = split("200", "test-build", parts);
+      job(item, "test-build (2)").completed_at = at(60);
+      const run = only(judge(item));
+      assert.deepEqual(run.reasons, []);
+      assert.equal(run.verdict, "met");
+      assert.deepEqual(run.timing.path.segments.map(({ name }) => name), ["changes", "test-build (1)", "test (4)"]);
+    }
+  });
+
+  test("a split test-build with two archives or an unsaved log says so", () => {
+    unverified(split("200", "test-build", [ARCHIVE, ARCHIVE]), /test-build: 2 archive commands in its logs, so .* cannot be matched/);
+    unverified(split("200", "test-build", [OTHER, OTHER]), /test-build: 0 archive commands in its logs/);
+    for (const name of ["test-build (1)", "test-build (2)"]) {
+      const item = split("200", "test-build", [ARCHIVE, OTHER]);
+      delete item.logs[job(item, name).id];
+      const { reasons } = only(judge(item));
+      assert.ok(reasons.some((reason) => reason.startsWith(`${name}: no log`)), reasons.join("\n"));
+    }
+  });
+
+  test("a share is ignored however it is written, in steps, commands and selections", () => {
+    for (const share of ["--shard 1/2", "--shard='1/2'", '--partition "hash:1/2"', "--partition=slice:1/2"]) {
+      const item = evidence("200");
+      step(item, "web", STEPS.web[1]).name = `${STEPS.web[1]} -- ${share}`;
+      editLog(item, "web", `${STEPS.web[1]}\u001b`, `${STEPS.web[1]} -- ${share}\u001b`);
+      editLog(item, "web", "&& vitest run", `&& vitest run ${share}`);
+      editLog(item, "e2e", "playwright.fresh.config.ts'", `playwright.fresh.config.ts ${share}'`);
+      assert.deepEqual(only(judge(item)).reasons, [], share);
+      editLog(item, "e2e", `playwright.fresh.config.ts ${share}'`, `playwright.fresh.config.ts -- ${share}'`);
+      assert.deepEqual(only(judge(item)).reasons, [], `-- ${share}`);
+    }
+  });
+
   test("a required job the base does not have is unverified", () => {
     const required = [...REQUIRED, "lint-docs"];
     const item = evidence("200", { required: REQUIRED, config: configOf(required) });
@@ -1469,6 +1568,85 @@ describe("results supplied beside the logs", () => {
     unverified(supply(evidence("200"), vitest("a", "a")), /vitest: a ran twice/);
     const fresh = { "playwright fresh": { complete: true, selection: "", executed: ["nope"], ignored: [] } };
     unverified(supply(evidence("200"), fresh), /playwright fresh: the supplied results and the log differ/);
+  });
+});
+
+describe("the documented collect function", () => {
+  const tools = ["bash", "jq"].every((tool) => spawnSync(tool, ["--version"]).status === 0);
+  const files = {
+    "run.json": '{"id":7,"head_sha":"abc","run_attempt":1}',
+    "check.yml": "jobs:",
+    "config.yml": "factory:",
+    "attempt-1.json": '{"id":7}',
+    "attempt-1-jobs.json": '{"jobs":[{"id":5,"status":"completed"}]}',
+    "logs/5.log": "passed",
+  };
+  const FAKE = `#!/bin/bash
+for a; do case $a in repos/*) url=$a;; esac; done
+case $url in
+  */runs/7) name=run.json;;
+  *check.yml*) name=check.yml;;
+  *config.yml*) name=config.yml;;
+  */attempts/1) name=attempt-1.json;;
+  */attempts/1/jobs*) name=attempt-1-jobs.json;;
+  */jobs/5/logs) name=logs/5.log;;
+esac
+if [ -n "$name" ] && [[ " $FAIL " != *" $name "* ]]; then cat "$SENT/$name"; else echo '{"message":"Bad gateway"}'; exit 1; fi
+`;
+
+  function collecting(body) {
+    const root = mkdtempSync(path.join(tmpdir(), "ci collect-"));
+    try {
+      const [source] = readFileSync(path.join(ROOT, "perf/ci-timing.md"), "utf8").match(/^collect\(\) \{[^]*?^\}/m);
+      for (const folder of ["bin", "sent/logs", "base"]) mkdirSync(path.join(root, folder), { recursive: true });
+      writeFileSync(path.join(root, "bin/gh"), FAKE, { mode: 0o755 });
+      for (const [name, text] of Object.entries(files)) writeFileSync(path.join(root, "sent", name), text);
+      const collect = (fail, id = "7") =>
+        spawnSync("bash", ["-c", `${source}\ncollect o/r "$1" "$2"`, "bash", path.join(root, "base"), id], {
+          encoding: "utf8",
+          env: { ...process.env, PATH: `${path.join(root, "bin")}:${process.env.PATH}`, SENT: path.join(root, "sent"), FAIL: fail.join(" ") },
+        });
+      const saved = () =>
+        Object.fromEntries(
+          readdirSync(path.join(root, "base"), { recursive: true, withFileTypes: true })
+            .filter((entry) => entry.isFile())
+            .map((entry) => path.join(entry.parentPath, entry.name))
+            .map((file) => [path.relative(path.join(root, "base"), file), readFileSync(file, "utf8")]),
+        );
+      body({ root, collect, saved });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  const inRun = (entries) => Object.fromEntries(Object.entries(entries).map(([name, text]) => [`7/${name}`, text]));
+
+  test("a file GitHub does not send is absent, and a run it does not send leaves no folder", { skip: !tools }, () => {
+    collecting(({ root, collect, saved }) => {
+      const failed = collect(["run.json"]);
+      assert.equal(failed.status, 1);
+      assert.match(failed.stderr, /run 7 was not collected/);
+      assert.deepEqual(readdirSync(path.join(root, "base")), []);
+      collect(["check.yml", "logs/5.log"]);
+      const { "check.yml": workflow, "logs/5.log": log, ...rest } = files;
+      assert.deepEqual(saved(), inRun(rest));
+      assert.ok(workflow && log);
+      collect([]);
+      assert.deepEqual(saved(), inRun(files));
+    });
+  });
+
+  test("collecting again never loses what was saved", { skip: !tools }, () => {
+    collecting(({ root, collect, saved }) => {
+      collect([]);
+      writeFileSync(path.join(root, "base/7/results.json"), "by hand");
+      const before = saved();
+      assert.equal(collect(["run.json"]).status, 1);
+      assert.deepEqual(saved(), before);
+      collect(Object.keys(files).filter((name) => name !== "run.json"));
+      assert.deepEqual(saved(), before);
+      assert.equal(collect([], "").status, 1);
+      assert.deepEqual(saved(), before);
+    });
   });
 });
 
