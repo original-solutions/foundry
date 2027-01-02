@@ -151,6 +151,8 @@ Click the card again, press `Esc` or use the close button to close the peek. The
 
 The peek follows its card as the card moves. It closes when the card goes back to **Up next**.
 
+When the session you are watching in the peek ends, its row stays open with its last screen, with **Resume** on the row when the session can be resumed. It stays until you open another row, close the peek or go to another card, even when Foundry has archived its workspace or the card has left the board. Archiving the workspace yourself from this page lets the row of a session that got no prompt go.
+
 ### Cards you viewed recently
 
 Once you have viewed a card, a row headed `RECENT` sits above the columns with the last eight you viewed, newest first. It stays hidden while the only card in it is the one you have open. Each shows its stage now and, when it has moved since you viewed it, where from, such as `from Building`.
