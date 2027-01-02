@@ -711,6 +711,18 @@ describe("factory build session", () => {
       expect(box(drawer)?.value).toBe("");
     });
 
+    it("is gone once the run was resumed from its card", async () => {
+      fakeDaemon({ [RESUME]: () => json(200, { asked: true }) });
+      const shown = await besideItsCard(resumable());
+      type(shown.drawer());
+      shown.close();
+      fireEvent.click(within(shown.board).getByTestId("resume-run"));
+      fireEvent.click(within(shown.board).getByRole("button", { name: "Resume now" }));
+      await within(shown.board).findByText("Resume asked. The factory takes it up on its next pass.");
+      cleanup();
+      expect(box((await peek(resumable())).drawer)).toBeNull();
+    });
+
     it("closes the box for good while the resume starts", async () => {
       fakeDaemon({});
       const live = await peekLive(resumable());
