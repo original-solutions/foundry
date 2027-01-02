@@ -265,6 +265,12 @@ body {
   --set-intelligence: #C5ACFF;
   --set-review-gates: #FFC376;
   --set-integrations: #6FE0BF;
+  --set-project-1: #E8618C;
+  --set-project-2: #3CC6B4;
+  --set-project-3: #9BD35A;
+  --set-project-4: #B49CFF;
+  --set-project-5: #5B8DEF;
+  --set-project-fill: 15%;
   --set-codex: #5B8DEF;
   --set-antigravity: #B98AF2;
   --set-grok: #E5A64B;
@@ -314,6 +320,12 @@ body {
   --set-intelligence: #6543A1;
   --set-review-gates: #905013;
   --set-integrations: #006955;
+  --set-project-1: #C2366A;
+  --set-project-2: #0D8A7C;
+  --set-project-3: #4A7319;
+  --set-project-4: #6A4FD0;
+  --set-project-5: #2D64CF;
+  --set-project-fill: 10%;
   --set-codex: #2D64CF;
   --set-antigravity: #7A4FC4;
   --set-grok: #B5771A;

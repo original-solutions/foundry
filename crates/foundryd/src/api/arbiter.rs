@@ -10,8 +10,8 @@ use foundry_proto::ids::{SessionId, WorkspaceId};
 
 pub(crate) use super::session_job::Look;
 use super::session_job::{
-    self, Kind, Running, SessionHost, first_lines, holds_result, names_head, plain_factory,
-    read_text, remove_stale, write_new, write_result,
+    self, Kind, Running, SessionHost, cleared_unless_held, first_lines, holds_result, names_head,
+    read_text, write_new, write_result,
 };
 use crate::factory::arbiter::{self as ruling, Finding, Request, Ruling, Verdict};
 use crate::factory::decision;
@@ -71,12 +71,10 @@ impl Kind for Arbiter {
 }
 
 pub(crate) async fn write_files(worktree: &Path, files: &Files) -> Result<(), String> {
-    plain_factory(worktree).await?;
-    if held(worktree, &files.head, &files.run).await {
+    let held = held(worktree, &files.head, &files.run);
+    if !cleared_unless_held::<Arbiter>(worktree, held).await? {
         return Ok(());
     }
-    remove_stale(worktree, RESULT_PATH).await?;
-    remove_stale(worktree, RESULT_WRITING).await?;
     let patch = diff(worktree, &files.base, &files.head).await?;
     write_new(worktree, ruling::PATCH_PATH, &patch).await?;
     write_new(worktree, ruling::BODY_PATH, files.body.as_bytes()).await

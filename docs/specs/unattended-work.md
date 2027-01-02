@@ -240,7 +240,7 @@ For any item in the digest, a person can follow this chain without asking anyone
   Beside the button that opens it, This browser shows "digest 07:30 · webhook on 2 of 3", or "digest 07:30 · no webhook". The menu gains no entry: This browser is marked open while the page shows.
 - A machine's page, under "Kept on this machine", gains **Notification webhook**, Set or Not set, with Set or Replace, through P3's secrets route. `storable` and `is_hidden_name` (`secrets.rs`) gain the name.
 - The New task dialog's Repeat block gains "Stop after", a number of minutes, default 120, and "Then", a select of "End it" (`stop`) and "Only tell me" (`notify`). While a repeat is chosen it also says "A run does not ask before it edits a file or runs a command, and it has no sandbox."
-- Each Settings → Schedules row shows its limit and action, "120 min, then end". Above the schedules the page says the same sentence about runs, so the owner of a schedule made before B7 changed is told too.
+- Each Settings → Schedules row shows its limit and action, "120 min, then end". Below the schedules the page says the same sentence about runs, so the owner of a schedule made before B7 changed is told too.
 
 ## Changes to other documents
 

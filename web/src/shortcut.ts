@@ -38,19 +38,29 @@ export function typing(target: EventTarget | null): boolean {
   return target.isContentEditable || target.closest("input:not([type=checkbox], [type=radio]), textarea, select, .xterm") !== null;
 }
 
-export function useSettingsKey(run: () => void) {
-  const latest = useRef(run);
+function usePageKey(pressed: (event: KeyboardEvent) => boolean, run: () => void) {
+  const latest = useRef({ pressed, run });
   useLayoutEffect(() => {
-    latest.current = run;
+    latest.current = { pressed, run };
   });
   useLayoutEffect(() => {
     const listener = (event: KeyboardEvent) => {
-      const [right, other] = onMac() ? [event.metaKey, event.ctrlKey] : [event.ctrlKey, event.metaKey];
-      if (event.key !== "," || event.altKey || event.shiftKey || !right || other || typing(event.target)) return;
+      if (!latest.current.pressed(event) || typing(event.target)) return;
       event.preventDefault();
-      latest.current();
+      latest.current.run();
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
   }, []);
+}
+
+export function useSettingsKey(run: () => void) {
+  usePageKey((event) => {
+    const [right, other] = onMac() ? [event.metaKey, event.ctrlKey] : [event.ctrlKey, event.metaKey];
+    return event.key === "," && !event.altKey && !event.shiftKey && right && !other;
+  }, run);
+}
+
+export function useHelpKey(run: () => void) {
+  usePageKey((event) => event.key === "?" && !event.metaKey && !event.ctrlKey && !event.altKey, run);
 }

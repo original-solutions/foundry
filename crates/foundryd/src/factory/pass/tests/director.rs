@@ -653,6 +653,44 @@ mod session {
     }
 
     #[test]
+    fn a_session_that_says_the_issue_is_on_hold_posts_nothing_and_starts_no_run() {
+        use crate::factory::director;
+
+        const HOLD: &str = "on hold until 5 January 2027, as the issue says";
+        let director::Outcome::Person { reason } = director::answer(&format!(
+            "Nothing lifts the hold.\n\nFACTORY-DIRECTOR: person: {HOLD}"
+        )) else {
+            panic!("the last message is not left for a person");
+        };
+        let mut rig = Rig::new();
+        let run = started(&mut rig);
+        let posted = posting(&mut rig);
+        show(&mut rig, &run, None);
+        script(&rig, done(DirectorResult::Person { reason }));
+        let written = rig.hub.writes();
+        let events = ledger_len(&rig, &run);
+        for _ in 0..3 {
+            directed(&mut rig, DIRECTOR);
+        }
+        assert_eq!(
+            state_of(&rig, &run),
+            Some(("left_for_person", Some(HOLD.into())))
+        );
+        let card = shown_draft(&rig, &run).expect("the card shows the record");
+        assert_eq!(card.state, "left_for_person");
+        assert_eq!(card.reason.as_deref(), Some(HOLD));
+        assert_eq!(card.answer, None);
+        assert_eq!(posted.load(Ordering::SeqCst), 0);
+        assert_eq!(rig.hub.writes(), written);
+        assert_eq!(rig.hub.labels(5), ["factory:needs-info"]);
+        assert_eq!(ledger_len(&rig, &run), events);
+        let next = RunId::new(REPO, 5, 2).unwrap();
+        assert!(rig.ledger.read(&next).unwrap().is_empty());
+        assert_eq!(rig.creates().len(), 1);
+        assert_eq!(sends(&rig).len(), 1);
+    }
+
+    #[test]
     fn a_timed_out_session_is_left_for_a_person_and_any_other_failure_says_no_answer() {
         let mut rig = Rig::new();
         let run = started(&mut rig);
@@ -6113,6 +6151,49 @@ mod sending {
             assert_eq!(hand.posts(), 1);
             assert_eq!(record(&rig, &run).unwrap().state, readied());
             assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+        }
+
+        #[test]
+        fn a_send_under_a_lost_lease_is_refused_and_leaves_the_draft() {
+            let mut rig = Rig::new();
+            let (run, hand) = counted(&mut rig);
+            let lost = At {
+                guard: Arc::new(crate::factory::worker::Lost),
+                ..At::default()
+            };
+
+            let sent = act(&rig, &hand, Asked::Send { name: "laptop" }, lost);
+
+            assert_eq!(
+                sent,
+                Err(Refused::Conflict(format!(
+                    "this machine does not hold the lease of {REPO}, so nothing was changed; try again"
+                )))
+            );
+            untouched(&rig, &run, &hand);
+        }
+
+        #[test]
+        fn a_send_after_the_factory_was_turned_off_is_refused_and_leaves_the_draft() {
+            let mut rig = Rig::new();
+            let (run, hand) = counted(&mut rig);
+            {
+                let mut store = rig.store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings.project_factory.get_mut(&project_id()).unwrap().on = false;
+                assert!(store.apply_settings(settings).unwrap());
+            }
+
+            let sent = act(&rig, &hand, Asked::Send { name: "laptop" }, At::default());
+
+            assert_eq!(
+                sent,
+                Err(Refused::Conflict(format!(
+                    "no project whose factory is on works {REPO}, so nothing was changed"
+                )))
+            );
+            untouched(&rig, &run, &hand);
         }
 
         mod a_projects_own_responses {

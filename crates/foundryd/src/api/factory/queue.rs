@@ -28,7 +28,7 @@ use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
 use crate::factory::runs::progress::{Seen, read_progress};
 use crate::factory::runs::{RunError, merging};
 use crate::factory::worker::{Guard, LeaseLost};
-use crate::factory::{Leased, github_repo};
+use crate::factory::{Holding, github_repo};
 use crate::lock::lock;
 use crate::store::{Store, StoreError};
 
@@ -74,10 +74,7 @@ pub(super) async fn merge_run(
 ) -> Result<Response, ApiError> {
     let run = run_named(&id)?;
     let settings = on_store(&view.store, |store| store.settings()).await?;
-    let held = view
-        .leases
-        .of_repo(run.repo())
-        .and_then(|(project, leased): (ProjectId, Leased)| leased.holding().map(|_| project));
+    let held = view.leases.held_on(run.repo()).map(|(project, _)| project);
     if merges_through_its_queue(&settings, run.repo(), held) {
         return Err(conflict(MERGES_THROUGH_ITS_QUEUE.to_owned()));
     }
@@ -107,10 +104,7 @@ pub(super) async fn pull_run(
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let run = run_named(&id)?;
-    let held = view
-        .leases
-        .of_repo(run.repo())
-        .and_then(|(project, leased): (ProjectId, Leased)| leased.holding().map(|_| project));
+    let held = view.leases.held_on(run.repo()).map(|(project, _)| project);
     if let Some(project) = held {
         view.readable().await?;
         return pull_here(&view, run, project).await;
@@ -194,12 +188,10 @@ async fn issue_route(
             known.name, post.not_done
         )));
     };
-    let held =
-        view.leases
-            .of_repo(&repo)
-            .is_some_and(|(leased_project, leased): (ProjectId, Leased)| {
-                leased_project == project && leased.holding().is_some()
-            });
+    let held = view
+        .leases
+        .held_on(&repo)
+        .is_some_and(|(leased, _)| leased == project);
     if !held {
         return to_lease_holder(
             view,
@@ -620,11 +612,7 @@ pub(super) async fn queue_run(
                 .to_owned(),
         )
     })?;
-    let held = view
-        .leases
-        .of_repo(run.repo())
-        .and_then(|(project, leased): (ProjectId, Leased)| Some((project, leased.holding()?)));
-    let Some((project, holding)) = held else {
+    let Some((project, holding)) = view.leases.held_on(run.repo()) else {
         return to_lease_holder(
             &view,
             &headers,
@@ -680,8 +668,6 @@ pub(super) async fn queue_try_again(
     view.answer_made(serde_json::json!({ "asked": true })).await
 }
 
-type Holding = (Arc<dyn Guard>, u64);
-
 async fn queue_held(
     view: &View,
     project: ProjectId,
@@ -699,9 +685,8 @@ async fn queue_held(
     };
     let held = view
         .leases
-        .of_repo(&repo)
-        .filter(|(leased_project, _): &(ProjectId, Leased)| *leased_project == project)
-        .and_then(|(_, leased)| leased.holding());
+        .held_on(&repo)
+        .and_then(|(leased, holding)| (leased == project).then_some(holding));
     Ok((repo, held))
 }
 
@@ -969,11 +954,7 @@ pub(super) async fn resolve_conflicts_run(
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let run = run_named(&id)?;
-    let held = view
-        .leases
-        .of_repo(run.repo())
-        .and_then(|(_, leased): (ProjectId, Leased)| leased.holding());
-    if let Some((guard, generation)) = held {
+    if let Some((_, (guard, generation))) = view.leases.held_on(run.repo()) {
         view.readable().await?;
         return resolve_conflicts_here(&view, run, guard, generation).await;
     }

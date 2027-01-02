@@ -9,7 +9,7 @@
 //!   generation then the writer's factory version. A run with none is `404`.
 //! - `POST /api/factory/runs/{id}/stop`: asks the lease holder to stop a building run. A machine
 //!   whose [`Leases`] holds the run's project under a lease it still holds
-//!   ([`Leased::holding`]) records it with [`stop::request`] at that lease's generation, `200
+//!   ([`Leases::held_on`]) records it with [`stop::request`] at that lease's generation, `200
 //!   {stopped, already, message}`, and the run goes stuck on the holder's next pass; a run that
 //!   is not building is `409` with the runner's words, and one with no ledger `404`. Any other
 //!   machine carries it to the machine whose believed status holds the lease, and answers as it
@@ -127,7 +127,7 @@ use crate::factory::vims::admission::{self, Asker, ROOM_PATH, RoomAsk};
 use crate::factory::vims::relay::Relay;
 use crate::factory::vims::relay::keyboard::{self, TakeOver};
 use crate::factory::worker::{CouncilFindingHeld, CouncilFindingState, Guard};
-use crate::factory::{ActingCoordinator, Leased, Leases, github_repo, status};
+use crate::factory::{ActingCoordinator, Leases, github_repo, status};
 use crate::lock::lock;
 use crate::secrets::{self, Secrets, redact};
 use crate::store::{Store, StoreError};
@@ -711,11 +711,7 @@ async fn stop_run(
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let run = run_named(&id)?;
-    let held = view
-        .leases
-        .of_repo(run.repo())
-        .and_then(|(_, leased): (ProjectId, Leased)| leased.holding());
-    if let Some((guard, generation)) = held {
+    if let Some((_, (guard, generation))) = view.leases.held_on(run.repo()) {
         view.readable().await?;
         return stop_here(&view, run, guard, generation).await;
     }
@@ -859,15 +855,7 @@ async fn settle_run(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let run = run_named(&id)?;
-    let held =
-        view.leases
-            .of_repo(run.repo())
-            .and_then(|(project, leased): (ProjectId, Leased)| {
-                leased
-                    .holding()
-                    .map(|(guard, generation)| (project, guard, generation))
-            });
-    if let Some((project, guard, generation)) = held {
+    if let Some((project, (guard, generation))) = view.leases.held_on(run.repo()) {
         view.readable().await?;
         let ask = read_fields(&body, "`ids` and `reason`")?;
         return settle_here(&view, run, project, guard, generation, ask).await;
@@ -960,12 +948,7 @@ async fn answer_run(
 }
 
 fn answer_desk(view: &View, run: &RunId) -> Result<Option<answering::Desk>, ApiError> {
-    if view
-        .leases
-        .of_repo(run.repo())
-        .and_then(|(_, leased)| leased.holding())
-        .is_none()
-    {
+    if view.leases.held_on(run.repo()).is_none() {
         return Ok(None);
     }
     let Some(answering) = view.answering.clone() else {
@@ -1195,10 +1178,8 @@ struct ResumeBody {
 }
 
 fn lease_of(leases: &Leases, repo: &str) -> Option<(ProjectId, u64)> {
-    let (project, leased) = leases.of_repo(repo)?;
-    leased
-        .holding()
-        .map(|(_, generation)| (project, generation))
+    let (project, (_, generation)) = leases.held_on(repo)?;
+    Some((project, generation))
 }
 
 async fn resume_run(

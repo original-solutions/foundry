@@ -2116,9 +2116,8 @@ impl Attention {
                 }
             });
         let Some(logins) = logins else {
-            return Err(Refusal::Conflict(format!(
-                "no project whose factory is on works {}, so nothing was changed",
-                run.repo()
+            return Err(Refusal::Conflict(crate::factory::acting::no_project(
+                run.repo(),
             )));
         };
         // The retry acts as the first login this machine can: the factory's acting login. With

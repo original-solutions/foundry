@@ -17,7 +17,7 @@ import { FleetSummary, ManageFleet, phoneCard, PhoneHeading, PhoneLimit, phoneLi
 import { limitColumn, MachineRow, providerColumn } from "./MachineRow";
 import { limitFields, limitTexts, savedTexts, shownLimit, type LimitKey } from "./machineLimits";
 import { LimitStepper } from "./LimitStepper";
-import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
+import { ReviewBar, useUnsaved, useReviewDraft } from "./ReviewBar";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { actingCoordinator, settingAccess } from "./settingAccess";
 import { LockedReason } from "./SettingsFactory";
@@ -63,8 +63,7 @@ function Fleet({ state, machines, here, adding }: Pick<PageProps, "state" | "mac
   const [refusals, setRefusals] = useState<Refusal[]>([]);
   const access = settingAccess("fleet_limits", actingCoordinator(machines, here), state.protocols, state.protocol);
   const changes = diff(now, draft.values, defs);
-  const stale = changes.map((c) => c.key).filter((key) => draft.moved.has(key));
-  useLeaveGuard(changes.length > 0);
+  const stale = useUnsaved(changes, (key) => draft.moved.has(key));
   const phone = usePhone();
   const root = useRef<HTMLDivElement>(null);
   useLanding(root, "machines");

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import type { Schedule, When } from "./api";
+import type { Project, Schedule, When } from "./api";
 import { emptyState, type MachineView } from "./fleet";
 import { AWAY_SINCE, MIN_PROTOCOL } from "./generated/limits";
 import type { ScheduleSlot, SlotEvent } from "./generated/rest";
@@ -10,7 +10,17 @@ import { SettingsSchedules } from "./SettingsSchedules";
 import { settings } from "./test-fixtures";
 import { fakeDaemon, json, mockFetch, pageProps, renderApp, type Call } from "./test-utils";
 
-afterEach(() => vi.unstubAllGlobals());
+const TODAY = Date.UTC(2026, 10, 30, 4, 20);
+
+beforeEach(() => {
+  vi.stubEnv("TZ", "Australia/Brisbane");
+  vi.useFakeTimers({ now: TODAY, toFake: ["Date"] });
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
 
 const TUE_9AM = Date.UTC(2026, 10, 30, 23, 0);
 const MON_9AM = Date.UTC(2026, 10, 29, 23, 0);
@@ -44,15 +54,17 @@ function Harness({
   accounts,
   capabilities = {},
   protocols,
+  projects,
 }: {
   machines?: MachineView[];
   onSchedule?: (when: When) => void;
   accounts?: AccountSettings;
   capabilities?: Record<string, Capabilities>;
   protocols?: Record<string, number>;
+  projects?: Project[];
 }) {
   const [seq, setSeq] = useState(1);
-  const state = { ...emptyState, synced: true, settings: settings({ seq, ...(accounts ? { accounts } : {}) }), capabilities, ...(protocols ? { protocols } : {}) };
+  const state = { ...emptyState, synced: true, settings: settings({ seq, ...(accounts ? { accounts } : {}), ...(projects ? { projects } : {}) }), capabilities, ...(protocols ? { protocols } : {}) };
   return (
     <>
       <button type="button" onClick={() => setSeq((s) => s + 1)}>
@@ -64,6 +76,23 @@ function Harness({
 }
 
 const row = (name: string) => screen.getByRole("listitem", { name });
+const line = (on: HTMLElement) => on.querySelectorAll("p")[2].textContent;
+const openWeek = async () => fireEvent.click(await screen.findByRole("button", { name: "The week" }));
+const openMenu = (on: HTMLElement) => fireEvent.keyDown(within(on).getByRole("button", { name: /^More actions for / }), { key: "Enter" });
+
+async function choose(on: HTMLElement, item: string) {
+  openMenu(on);
+  fireEvent.click(await screen.findByRole("menuitem", { name: item }));
+}
+
+async function menuOf(on: HTMLElement): Promise<Record<string, boolean>> {
+  openMenu(on);
+  const items = await screen.findAllByRole("menuitem");
+  const enabled = Object.fromEntries(items.map((item) => [item.textContent, item.getAttribute("aria-disabled") !== "true"]));
+  fireEvent.keyDown(items[0], { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  return enabled;
+}
 
 function held() {
   let release: (answer: Response) => void = () => {};
@@ -72,7 +101,7 @@ function held() {
 }
 
 describe("SettingsSchedules", () => {
-  it("lists each schedule in the order the API gives, with its project, its time in words and zone, its next run and when it last fired", async () => {
+  it("lists each schedule in the order the API gives, with its project, its time, its zone when it is not the browser's, its next run and when it last fired", async () => {
     const calls = mockFetch(listed(paused, active, orphan));
     await renderApp(<Harness />);
 
@@ -81,33 +110,24 @@ describe("SettingsSchedules", () => {
     expect(calls).toEqual([{ url: "/api/schedules", method: "GET", body: undefined }]);
 
     const on = row("Bump the deps");
-    expect(on.textContent).toContain("demo");
-    expect(on.textContent).toContain("Weekdays at 09:00 · Australia/Brisbane");
-    expect(on.querySelectorAll("p")[1].textContent).toBe("demo · Weekdays at 09:00 · Australia/Brisbane · opus · 120 min, then end");
-    expect(on.textContent).toContain("Next run Tue 1 Dec, 09:00");
-    expect(on.textContent).toContain("Last fired Mon 30 Nov, 09:00");
-    expect(on.textContent).not.toContain("and run the tests");
-    expect(within(on).getByRole("button", { name: /^Pause / })).toBeDefined();
-    expect(within(on).queryByRole("button", { name: /^Resume / })).toBeNull();
-    expect(within(on).getByRole("button", { name: /^Remove / })).toBeDefined();
+    expect(on.querySelectorAll("p")[0].textContent).toBe("demo");
+    expect(on.querySelectorAll("p")[1].textContent).toBe("09:00");
+    expect(line(on)).toBe("fired today 09:00 · next Tue 1 Dec 09:00 · opus · 120 min, then end");
+    expect(within(on).getByRole("switch", { checked: true })).toBeDefined();
+    expect(await menuOf(on)).toEqual({ Edit: true, History: true, Remove: true });
 
     const off = row("Triage the new issues");
-    expect(off.textContent).toContain("Every week on Mon at 08:30 · Australia/Brisbane");
-    expect(off.textContent).toContain("Paused");
-    expect(off.textContent).not.toContain("Next run");
-    expect(off.textContent).toContain("Never fired");
-    expect(within(off).getByRole("button", { name: /^Resume / })).toBeDefined();
-    expect(within(off).queryByRole("button", { name: /^Pause / })).toBeNull();
+    expect(off.querySelectorAll("p")[1].textContent).toBe("08:30");
+    expect(line(off)).toBe("never fired · paused · opus · 120 min, then end");
+    expect(within(off).getByRole("switch", { checked: false })).toBeDefined();
 
     const gone = row("Summarise the week");
-    expect(gone.textContent).toContain("project removed");
-    expect(gone.textContent).toContain("Every day at 18:00 · UTC");
-    expect(gone.textContent).toContain("—");
-    expect(gone.textContent).not.toContain("Next run");
-    expect(gone.textContent).toContain("Last fired Sun 29 Nov, 23:00");
-    expect(within(gone).queryByRole("button", { name: /^Pause / })).toBeNull();
-    expect(within(gone).queryByRole("button", { name: /^Resume / })).toBeNull();
-    expect(within(gone).getByRole("button", { name: /^Remove / })).toBeDefined();
+    expect(gone.querySelectorAll("p")[0].textContent).toBe("project removed");
+    expect(gone.querySelectorAll("p")[1].textContent).toBe("18:00");
+    expect(line(gone)).toBe("fired Sun 29 Nov 23:00 · — · UTC · opus · 120 min, then end");
+    expect(within(gone).queryByRole("switch")).toBeNull();
+    expect(within(gone).queryByRole("button", { name: /^Run now / })).toBeNull();
+    expect(await menuOf(gone)).toEqual({ History: true, Remove: true });
   });
 
   it("names the schedule on each row's buttons, so a screen reader says which one they act on", async () => {
@@ -116,18 +136,12 @@ describe("SettingsSchedules", () => {
     await screen.findByRole("listitem", { name: "Bump the deps" });
     expect(screen.getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual([
       "Settings change",
+      "The week →",
       "Run now Triage the new issues",
-      "Resume Triage the new issues",
-      "Edit Triage the new issues",
-      "History Triage the new issues",
-      "Remove Triage the new issues",
+      "More actions for Triage the new issues",
       "Run now Bump the deps",
-      "Pause Bump the deps",
-      "Edit Bump the deps",
-      "History Bump the deps",
-      "Remove Bump the deps",
-      "History Summarise the week",
-      "Remove Summarise the week",
+      "More actions for Bump the deps",
+      "More actions for Summarise the week",
     ]);
   });
 
@@ -135,11 +149,11 @@ describe("SettingsSchedules", () => {
     mockFetch(listed({ ...active, next: null }));
     await renderApp(<Harness />);
     const waiting = await screen.findByRole("listitem", { name: "Bump the deps" });
-    expect(waiting.querySelectorAll("p")[2].textContent).toBe("— · Last fired Mon 30 Nov, 09:00");
-    expect(within(waiting).getByRole("button", { name: "Pause Bump the deps" })).toBeDefined();
+    expect(line(waiting)).toBe("fired today 09:00 · — · opus · 120 min, then end");
+    expect(within(waiting).getByRole("switch")).toBeDefined();
   });
 
-  it("says above the schedules that a run does not ask and has no sandbox", async () => {
+  it("says below the schedules that a run does not ask and has no sandbox", async () => {
     mockFetch(listed(active));
     await renderApp(<Harness />);
     expect(await screen.findByText("A run does not ask before it edits a file or runs a command, and it has no sandbox.")).toBeDefined();
@@ -166,26 +180,26 @@ describe("SettingsSchedules", () => {
   it("pauses a schedule, then shows it paused", async () => {
     const calls = mockFetch(listed(active), noContent(), listed({ ...active, paused: true, next: null }));
     await renderApp(<Harness />);
-    fireEvent.click(within(await screen.findByRole("listitem", { name: "Bump the deps" })).getByRole("button", { name: /^Pause / }));
+    fireEvent.click(within(await screen.findByRole("listitem", { name: "Bump the deps" })).getByRole("switch"));
 
-    await waitFor(() => expect(within(row("Bump the deps")).getByRole("button", { name: /^Resume / })).toBeDefined());
-    expect(row("Bump the deps").textContent).toContain("Paused");
+    await waitFor(() => expect(within(row("Bump the deps")).getByRole("switch", { checked: false })).toBeDefined());
+    expect(line(row("Bump the deps"))).toContain(" · paused · ");
     expect(calls[1]).toEqual({ url: "/api/schedules/s1/pause", method: "POST", body: { paused: true } });
   });
 
   it("resumes a paused schedule", async () => {
     const calls = mockFetch(listed(paused), noContent(), listed({ ...paused, paused: false, next: TUE_9AM }));
     await renderApp(<Harness />);
-    fireEvent.click(within(await screen.findByRole("listitem", { name: "Triage the new issues" })).getByRole("button", { name: /^Resume / }));
+    fireEvent.click(within(await screen.findByRole("listitem", { name: "Triage the new issues" })).getByRole("switch"));
 
-    await waitFor(() => expect(row("Triage the new issues").textContent).toContain("Next run Tue 1 Dec, 09:00"));
+    await waitFor(() => expect(row("Triage the new issues").textContent).toContain("next Tue 1 Dec 09:00"));
     expect(calls[1]).toEqual({ url: "/api/schedules/s2/pause", method: "POST", body: { paused: false } });
   });
 
   it("says why a pause was refused, on its row", async () => {
     mockFetch(listed(active, paused), json(409, { error: "the coordinator is busy" }));
     await renderApp(<Harness />);
-    fireEvent.click(within(await screen.findByRole("listitem", { name: "Bump the deps" })).getByRole("button", { name: /^Pause / }));
+    fireEvent.click(within(await screen.findByRole("listitem", { name: "Bump the deps" })).getByRole("switch"));
 
     expect((await within(row("Bump the deps")).findByRole("alert")).textContent).toBe("the coordinator is busy");
     expect(within(row("Triage the new issues")).queryByRole("alert")).toBeNull();
@@ -196,12 +210,12 @@ describe("SettingsSchedules", () => {
     await renderApp(<Harness />);
     const on = await screen.findByRole("listitem", { name: "Bump the deps" });
 
-    fireEvent.click(within(on).getByRole("button", { name: /^Remove / }));
+    await choose(on, "Remove");
     expect(calls).toHaveLength(1);
     fireEvent.click(within(on).getByRole("button", { name: "Cancel" }));
     expect(within(on).queryByRole("button", { name: "Remove schedule" })).toBeNull();
 
-    fireEvent.click(within(on).getByRole("button", { name: /^Remove / }));
+    await choose(on, "Remove");
     fireEvent.click(within(on).getByRole("button", { name: "Remove schedule" }));
     await waitFor(() => expect(screen.queryByRole("listitem", { name: "Bump the deps" })).toBeNull());
     expect(calls[1]).toEqual({ url: "/api/schedules/s1/remove", method: "POST", body: undefined });
@@ -212,7 +226,7 @@ describe("SettingsSchedules", () => {
     const calls = mockFetch(listed(orphan), noContent(), listed());
     await renderApp(<Harness />);
     const gone = await screen.findByRole("listitem", { name: "Summarise the week" });
-    fireEvent.click(within(gone).getByRole("button", { name: /^Remove / }));
+    await choose(gone, "Remove");
     fireEvent.click(within(gone).getByRole("button", { name: "Remove schedule" }));
 
     expect(await screen.findByText("No schedules. Choose Repeat in New task to add one.")).toBeDefined();
@@ -231,15 +245,15 @@ describe("SettingsSchedules", () => {
     const gone = await screen.findByRole("listitem", { name: "Send the digest" });
     expect(gone.textContent).toContain("project removed");
     expect(gone.textContent).toContain("—");
-    expect(gone.textContent).not.toContain("Paused");
-    expect(within(gone).queryByRole("button", { name: /^Resume / })).toBeNull();
+    expect(gone.textContent).not.toContain("paused");
+    expect(within(gone).queryByRole("switch")).toBeNull();
   });
 
   it("says why a remove was refused, on its row, and keeps the row", async () => {
     mockFetch(listed(active, paused), json(409, { error: "not held" }));
     await renderApp(<Harness />);
     const on = await screen.findByRole("listitem", { name: "Bump the deps" });
-    fireEvent.click(within(on).getByRole("button", { name: /^Remove / }));
+    await choose(on, "Remove");
     fireEvent.click(within(on).getByRole("button", { name: "Remove schedule" }));
 
     expect((await within(row("Bump the deps")).findByRole("alert")).textContent).toBe("not held");
@@ -252,16 +266,218 @@ describe("SettingsSchedules", () => {
     const calls = mockFetch(listed(active, paused), remove.answer, noContent(), listed(active, resumed), listed(resumed));
     await renderApp(<Harness />);
     const on = await screen.findByRole("listitem", { name: "Bump the deps" });
-    fireEvent.click(within(on).getByRole("button", { name: /^Remove / }));
+    await choose(on, "Remove");
     fireEvent.click(within(on).getByRole("button", { name: "Remove schedule" }));
     await waitFor(() => expect(calls).toHaveLength(2));
 
-    fireEvent.click(within(row("Triage the new issues")).getByRole("button", { name: /^Resume / }));
+    fireEvent.click(within(row("Triage the new issues")).getByRole("switch"));
     await waitFor(() => expect(calls.some((c) => c.url === "/api/schedules/s2/pause")).toBe(true));
     expect((within(row("Bump the deps")).getByRole("button", { name: "Remove schedule" }) as HTMLButtonElement).disabled).toBe(true);
     remove.release(noContent());
     await waitFor(() => expect(screen.queryByRole("listitem", { name: "Bump the deps" })).toBeNull());
     expect(calls.filter((c) => c.url === "/api/schedules/s1/remove")).toHaveLength(1);
+  });
+});
+
+describe("SettingsSchedules today", () => {
+  const today = () => screen.getByRole("region", { name: /^Today · / });
+  const marks = () =>
+    within(today())
+      .queryAllByRole("img")
+      .map((m) => `${m.getAttribute("aria-label")} [${m.getAttribute("data-state")}]`);
+  const daily = (id: string, hour: number, over: Partial<Entry> = {}): Entry => ({ ...base, id, prompt: `Task ${id}`, when: { every: "day", hour, minute: 0 }, next: Date.UTC(2026, 11, 1, hour - 10), ...over });
+
+  it("heads the page with the browser's date and zone, a mark for each run time today, the time now and the next run with how long until it", async () => {
+    mockFetch(listed(daily("a", 9, { fired: MON_9AM }), daily("b", 12), daily("c", 18, { next: Date.UTC(2026, 10, 30, 8) })));
+    await renderApp(<Harness />);
+    await screen.findByRole("listitem", { name: "Task a" });
+    expect(within(today()).getByRole("heading").textContent).toBe("Today · Mon 30 Nov · Australia/Brisbane");
+    expect(marks()).toEqual(["09:00 demo, fired [fired]", "12:00 demo, not fired [missed]", "18:00 demo, due [due]"]);
+    expect(within(today()).getByText("now 14:20")).toBeDefined();
+    expect(within(today()).getByText("✓ 09:00")).toBeDefined();
+    expect(within(today()).getByText("next: demo today 18:00 · in 3h 40m")).toBeDefined();
+  });
+
+  it("moves the time and the wait on as time passes, with no reload", async () => {
+    vi.useFakeTimers({ now: TODAY, toFake: ["Date", "setInterval", "clearInterval"] });
+    mockFetch(listed(daily("c", 18, { next: Date.UTC(2026, 10, 30, 8) })));
+    await renderApp(<Harness />);
+    await screen.findByText("now 14:20");
+    act(() => void vi.advanceTimersByTime(2 * 60_000));
+    expect(within(today()).getByText("now 14:22")).toBeDefined();
+    expect(within(today()).getByText("next: demo today 18:00 · in 3h 38m")).toBeDefined();
+  });
+
+  it("shows the line with no mark, and the next run, on a day with no run", async () => {
+    mockFetch(listed({ ...paused, paused: false, when: { every: "week", day: "fri", hour: 8, minute: 30 }, next: Date.UTC(2026, 11, 3, 22, 30) }));
+    await renderApp(<Harness />);
+    await screen.findByText("now 14:20");
+    expect(marks()).toEqual([]);
+    expect(within(today()).getByText("next: demo Fri 08:30 · in 3d 18h")).toBeDefined();
+  });
+
+  it("says no run is due when every schedule is paused, and shows no Today card with no schedules", async () => {
+    mockFetch(listed(paused), listed());
+    await renderApp(<Harness />);
+    expect(await screen.findByText("no run due")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Settings change" }));
+    await screen.findByText("No schedules. Choose Repeat in New task to add one.");
+    expect(screen.queryByRole("region", { name: /^Today · / })).toBeNull();
+  });
+
+  it("stands a schedule of another zone at the browser's time for it, and shows its own zone in its row", async () => {
+    mockFetch(listed(daily("u", 10, { zone: "UTC", next: Date.UTC(2026, 10, 30, 10) })));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Task u" });
+    expect(marks()).toEqual(["20:00 demo, due [due]"]);
+    expect(on.querySelectorAll("p")[1].textContent).toBe("10:00");
+    expect(line(on)).toContain("UTC · ");
+  });
+
+  it("takes a schedule's mark off the rest of today once its switch is off", async () => {
+    const due = daily("c", 18, { next: Date.UTC(2026, 10, 30, 8) });
+    const calls = mockFetch(listed(due), noContent(), listed({ ...due, paused: true, next: null }));
+    await renderApp(<Harness />);
+    fireEvent.click(await screen.findByRole("switch", { name: "Schedule Task c" }));
+    await waitFor(() => expect(marks()).toEqual([]));
+    expect(calls[1]).toMatchObject({ url: "/api/schedules/c/pause", method: "POST" });
+  });
+});
+
+describe("SettingsSchedules groups", () => {
+  const two: Project[] = [
+    { id: "p1", name: "demo", repo: "/tmp/demo.git" },
+    { id: "p2", name: "mypick", repo: "/tmp/mypick.git" },
+  ];
+  const shared = [active, { ...active, id: "s9", project: "p2" }];
+
+  it("puts schedules with one task and one repeat under one head that says the repeat and how many projects, and any other alone in its own", async () => {
+    mockFetch(listed(active, paused, { ...active, id: "s9", project: "p2" }, { ...active, id: "s8", when: { every: "day", hour: 9, minute: 0 } }));
+    await renderApp(<Harness projects={two} />);
+    const first = (await screen.findAllByRole("region", { name: "Bump the deps" }))[0];
+    expect(within(first).getAllByRole("listitem").map((r) => r.querySelector("p")!.textContent)).toEqual(["demo", "mypick"]);
+    expect(first.querySelector("header p")!.textContent).toBe("weekdays · 2 projects");
+    expect(screen.getAllByRole("region").filter((r) => r.querySelector(":scope > header h3")).map((r) => r.querySelectorAll("li").length)).toEqual([2, 1, 1]);
+  });
+
+  it("names each row of a group by its project, so its switch and menu can be told apart", async () => {
+    mockFetch(listed(...shared));
+    await renderApp(<Harness projects={two} />);
+    const switches = await screen.findAllByRole("switch");
+    const names = screen.getAllByRole("listitem").map((r) => r.getAttribute("aria-label"));
+    expect(names).toEqual(["Bump the deps · demo · Weekdays at 09:00", "Bump the deps · mypick · Weekdays at 09:00"]);
+    expect(switches[0].getAttribute("aria-label")).toBe(`Schedule ${names[0]}`);
+  });
+
+  it("pauses once on Enter at the switch", async () => {
+    const calls = mockFetch(listed(active), noContent(), listed({ ...active, paused: true, next: null }));
+    await renderApp(<Harness />);
+    fireEvent.keyDown(await screen.findByRole("switch"), { key: "Enter" });
+    await waitFor(() => expect(screen.getByRole("switch", { checked: false })).toBeDefined());
+    expect(calls.filter((c) => c.method === "POST")).toEqual([{ url: "/api/schedules/s1/pause", method: "POST", body: { paused: true } }]);
+  });
+
+  it("links the two pages new sessions read their defaults from, and has no Run history", async () => {
+    mockFetch(listed(active));
+    await renderApp(<Harness />);
+    expect((await screen.findByRole("link", { name: "AI accounts" })).getAttribute("href")).toBe("/settings/accounts");
+    expect(screen.getByRole("link", { name: "Skills" }).getAttribute("href")).toBe("/settings/skills");
+    expect(screen.queryByText(/Run history/)).toBeNull();
+  });
+
+  it("opens the week from The week and closes it again", async () => {
+    mockFetch(listed(active));
+    await renderApp(<Harness />);
+    const toggle = await screen.findByRole("button", { name: "The week", expanded: false });
+    expect(screen.queryByRole("region", { name: "The week" })).toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.getByRole("region", { name: "The week" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "The week", expanded: true }));
+    expect(screen.queryByRole("region", { name: "The week" })).toBeNull();
+  });
+});
+
+describe("SettingsSchedules on a phone", () => {
+  beforeEach(() => void vi.stubGlobal("matchMedia", (media: string) => ({ matches: false, media, addEventListener: () => {}, removeEventListener: () => {} })));
+
+  it("says the day, how many tasks are scheduled and what is next up", async () => {
+    mockFetch(listed(active, paused));
+    await renderApp(<Harness onSchedule={() => {}} />);
+    const card = await screen.findByRole("region", { name: "Today · Mon 30 Nov, 14:20 · Australia/Brisbane" });
+    expect([...card.querySelectorAll("p")].map((p) => p.textContent)).toEqual(["2 scheduled tasks", "in 18h 40m", "Next up · demo tomorrow at 09:00"]);
+    expect(within(card).getAllByRole("img")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "The week" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Add schedule" })).toBeDefined();
+  });
+
+  it("keeps a lone schedule's switch, Run now and history in reach, and its zone in its row", async () => {
+    mockFetch(listed({ ...active, zone: "UTC" }), json(200, { slots: [] }));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    expect(within(on).getByRole("switch")).toBeDefined();
+    expect(within(on).getByRole("button", { name: /^Run now / })).toBeDefined();
+    expect(on.querySelectorAll("p")[1].textContent).toBe("Weekdays · View history · UTC");
+    fireEvent.click(within(on).getByRole("button", { name: "View history" }));
+    expect(await within(on).findByText("No runs yet.")).toBeDefined();
+    expect(within(on).getByRole("button", { name: "Hide history" })).toBeDefined();
+  });
+
+  it("opens a row of a group of several to its switch, Run now and menu, and closes it again", async () => {
+    mockFetch(listed(active, { ...active, id: "s9", paused: true, next: null }));
+    await renderApp(<Harness />);
+    const on = within(await screen.findByRole("region", { name: "Bump the deps" })).getAllByRole("listitem")[1];
+    expect(on.querySelectorAll("p")[1].textContent).toContain("paused");
+    expect(within(on).queryByRole("switch")).toBeNull();
+    const opener = within(on).getByRole("button", { expanded: false });
+    fireEvent.click(opener);
+    expect(within(on).getByRole("switch", { checked: false })).toBeDefined();
+    expect(await menuOf(on)).toEqual({ Edit: true, History: true, Remove: true });
+    fireEvent.click(opener);
+    expect(within(on).queryByRole("switch")).toBeNull();
+  });
+
+  const places = [
+    { place: "a lone row", others: [], open: () => {} },
+    { place: "an opened row of a group", others: [{ ...active, id: "s9", when: { ...active.when, hour: 10 } }], open: (on: HTMLElement) => void fireEvent.click(within(on).getByRole("button", { expanded: false })) },
+  ];
+  const opened = async (open: (on: HTMLElement) => void) => {
+    const on = within(await screen.findByRole("region", { name: "Bump the deps" })).getAllByRole("listitem")[0];
+    open(on);
+    return on;
+  };
+
+  it.each(places)("asks before it removes $place, and Cancel brings its controls back", async ({ others, open }) => {
+    const calls = mockFetch(listed(active, ...others), noContent(), listed(...others));
+    await renderApp(<Harness />);
+    const on = await opened(open);
+    await choose(on, "Remove");
+    expect(within(on).queryByRole("switch")).toBeNull();
+    fireEvent.click(within(on).getByRole("button", { name: "Cancel" }));
+    expect(within(on).getByRole("switch")).toBeDefined();
+    expect(within(on).getByRole("button", { name: /^Run now / })).toBeDefined();
+    expect(calls).toHaveLength(1);
+
+    await choose(on, "Remove");
+    fireEvent.click(within(on).getByRole("button", { name: "Remove schedule" }));
+    await waitFor(() => expect(calls[1]).toMatchObject({ url: "/api/schedules/s1/remove", method: "POST" }));
+  });
+
+  it.each(places)("opens the form of $place in place of its switch", async ({ others, open }) => {
+    mockFetch(listed(active, ...others));
+    await renderApp(<Harness />);
+    const on = await opened(open);
+    await choose(on, "Edit");
+    expect(within(on).getByRole("textbox", { name: "Task" })).toBeDefined();
+    expect(within(on).queryByRole("switch")).toBeNull();
+  });
+
+  it.each(places)("asks where to run $place", async ({ others, open }) => {
+    mockFetch(listed(active, ...others));
+    await renderApp(<Harness />);
+    const on = await opened(open);
+    fireEvent.click(within(on).getByRole("button", { name: /^Run now / }));
+    expect(within(on).getByText("Do you want to choose the machine to run on or let Foundry choose?")).toBeDefined();
+    expect(within(on).getByRole("button", { name: "Let Foundry choose" })).toBeDefined();
   });
 });
 
@@ -307,12 +523,23 @@ describe("SettingsSchedules run now", () => {
     const on = row("Bump the deps");
     fireEvent.click(runNow(on)!);
     expect(within(on).getByText(question)).toBeDefined();
-    fireEvent.click(within(on).getByRole("button", { name: /^Remove / }));
+    await choose(on, "Remove");
     expect(runNow(on)).toBeNull();
     expect(within(on).queryByText(question)).toBeNull();
     expect(within(on).getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
     fireEvent.click(within(on).getByRole("button", { name: "Cancel" }));
     expect(runNow(on)).not.toBeNull();
+    expect(within(on).queryByText(question)).toBeNull();
+  });
+
+  it("closes only the row's menu on Escape inside it, and keeps its open question", async () => {
+    mockFetch(listed(active));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(runNow(on)!);
+    await menuOf(on);
+    expect(within(on).getByText(question)).toBeDefined();
+    fireEvent.keyDown(within(on).getByRole("button", { name: "Cancel" }), { key: "Escape" });
     expect(within(on).queryByText(question)).toBeNull();
   });
 
@@ -535,8 +762,8 @@ describe("SettingsSchedules run now", () => {
     await waitFor(() => expect(calls).toHaveLength(2));
 
     expect(runNow(on)!.disabled).toBe(true);
-    expect((within(on).getByRole("button", { name: /^Pause / }) as HTMLButtonElement).disabled).toBe(true);
-    expect((within(on).getByRole("button", { name: /^Remove / }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(on).getByRole("switch") as HTMLButtonElement).disabled).toBe(true);
+    expect(await menuOf(on)).toEqual({ Edit: false, History: true, Remove: false });
     start.release(json(202, { request: "r1", reasons: [] }));
     expect(await within(row("Bump the deps")).findByText("Waiting for a machine with room")).toBeDefined();
     expect(runNow(row("Bump the deps"))!.disabled).toBe(false);
@@ -558,18 +785,18 @@ describe("SettingsSchedules run now", () => {
 });
 
 describe("SettingsSchedules add", () => {
-  it("opens New task set to repeat every day at 09:00 from Add a schedule, with or without schedules listed", async () => {
+  it("opens New task set to repeat every day at 09:00 from Add schedule, with or without schedules listed", async () => {
     mockFetch(listed(), listed(active));
     const onSchedule = vi.fn();
     await renderApp(<Harness onSchedule={onSchedule} />);
     await screen.findByText("No schedules. Choose Repeat in New task to add one.");
 
-    fireEvent.click(screen.getByRole("button", { name: "Add a schedule" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add schedule" }));
     expect(onSchedule).toHaveBeenCalledWith({ every: "day", hour: 9, minute: 0 });
 
     fireEvent.click(screen.getByRole("button", { name: "Settings change" }));
     await screen.findByRole("listitem", { name: "Bump the deps" });
-    expect(screen.getByRole("button", { name: "Add a schedule" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Add schedule" })).toBeDefined();
   });
 });
 
@@ -586,20 +813,19 @@ describe("SettingsSchedules setting access", () => {
     return calls;
   }
 
-  it("disables Pause, Edit and Remove on each row and Add a schedule, says why on each row, and a click sends nothing", async () => {
+  it("disables Pause, Edit and Remove on each row and Add schedule, says why on each row, and a click sends nothing", async () => {
     const onSchedule = vi.fn();
     const calls = await behind(MIN_PROTOCOL - 1, onSchedule);
     const on = row("Bump the deps");
-    const pauseIt = within(on).getByRole("button", { name: "Pause Bump the deps" }) as HTMLButtonElement;
+    const pauseIt = within(on).getByRole("switch") as HTMLButtonElement;
     expect(pauseIt.disabled).toBe(true);
-    expect((within(on).getByRole("button", { name: "Edit Bump the deps" }) as HTMLButtonElement).disabled).toBe(true);
-    expect((within(on).getByRole("button", { name: "Remove Bump the deps" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(await menuOf(on)).toEqual({ Edit: false, History: true, Remove: false });
     expect((within(on).getByRole("button", { name: "Run now Bump the deps" }) as HTMLButtonElement).disabled).toBe(false);
     expect(within(on).getByText(reason)).toBeDefined();
     const gone = row("Summarise the week");
-    expect((within(gone).getByRole("button", { name: "Remove Summarise the week" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(await menuOf(gone)).toEqual({ History: true, Remove: false });
     expect(within(gone).getByText(reason)).toBeDefined();
-    const add = screen.getByRole("button", { name: "Add a schedule" }) as HTMLButtonElement;
+    const add = screen.getByRole("button", { name: "Add schedule" }) as HTMLButtonElement;
     expect(add.disabled).toBe(true);
     expect(screen.queryByText("Pick a spot on a day to add a schedule there.")).toBeNull();
 
@@ -612,8 +838,8 @@ describe("SettingsSchedules setting access", () => {
   it("leaves the schedules editable when the acting coordinator speaks the schedules protocol", async () => {
     await behind(MIN_PROTOCOL);
     const on = row("Bump the deps");
-    expect((within(on).getByRole("button", { name: "Pause Bump the deps" }) as HTMLButtonElement).disabled).toBe(false);
-    expect((screen.getByRole("button", { name: "Add a schedule" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((within(on).getByRole("switch") as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Add schedule" }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByText(reason)).toBeNull();
   });
 
@@ -630,10 +856,10 @@ describe("SettingsSchedules setting access", () => {
     const calls = mockFetch(listed(active, orphan));
     await renderApp(<Shifting />);
     const on = await screen.findByRole("listitem", { name: "Bump the deps" });
-    fireEvent.click(within(on).getByRole("button", { name: "Edit Bump the deps" }));
+    await choose(on, "Edit");
     fireEvent.change(within(on).getByLabelText("Time"), { target: { value: "10:15" } });
     const gone = row("Summarise the week");
-    fireEvent.click(within(gone).getByRole("button", { name: "Remove Summarise the week" }));
+    await choose(gone, "Remove");
     expect((within(gone).getByRole("button", { name: "Remove schedule" }) as HTMLButtonElement).disabled).toBe(false);
 
     act(() => lower());
@@ -660,9 +886,10 @@ describe("SettingsSchedules week", () => {
     mockFetch(listed(paused, active, orphan));
     await renderApp(<Harness />);
     await screen.findByRole("listitem", { name: "Bump the deps" });
+    await openWeek();
 
     const shown = week();
-    expect(shown.compareDocumentPosition(screen.getByRole("list")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(shown.compareDocumentPosition(screen.getByRole("listitem", { name: "Triage the new issues" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(shown).getByRole("group", { name: "When each schedule runs, Monday to Sunday" })).toBeDefined();
     expect(marks().map((m) => m.title.split("\n")[0])).toEqual(["Mon 08:30", "Mon 09:00", "Tue 09:00", "Wed 09:00", "Thu 09:00", "Fri 09:00"]);
     expect(shown.textContent).toContain("5 runs a week · 1 paused");
@@ -675,6 +902,7 @@ describe("SettingsSchedules week", () => {
     mockFetch(listed(active, { ...active, id: "s9", prompt: "Rebuild the index" }));
     await renderApp(<Harness />);
     await screen.findByRole("listitem", { name: "Rebuild the index" });
+    await openWeek();
     expect(week().textContent).toContain("Busiest Mon 09:00 · 2 start together");
     expect(marks()[0]!.textContent).toBe("2");
   });
@@ -683,6 +911,7 @@ describe("SettingsSchedules week", () => {
     mockFetch(listed(paused, active));
     await renderApp(<Harness />);
     const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    await openWeek();
     expect(lit()).toEqual([]);
 
     fireEvent.mouseEnter(on);
@@ -690,9 +919,9 @@ describe("SettingsSchedules week", () => {
     fireEvent.mouseLeave(on);
     expect(lit()).toEqual([]);
 
-    fireEvent.focus(within(row("Triage the new issues")).getByRole("button", { name: "Resume Triage the new issues" }));
+    fireEvent.focus(within(row("Triage the new issues")).getByRole("switch"));
     expect(lit()).toEqual(["Mon 08:30"]);
-    fireEvent.blur(within(row("Triage the new issues")).getByRole("button", { name: "Resume Triage the new issues" }));
+    fireEvent.blur(within(row("Triage the new issues")).getByRole("switch"));
     expect(lit()).toEqual([]);
 
     fireEvent.mouseEnter(marks()[1]!);
@@ -707,6 +936,7 @@ describe("SettingsSchedules week", () => {
     await renderApp(<Harness />);
     await screen.findByRole("listitem", { name: "Summarise the week" });
     expect(screen.queryByRole("region", { name: "The week" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "The week" })).toBeNull();
   });
 
   it("opens New task set to repeat on the day and quarter hour picked on the week, and on that day at 09:00 from the keyboard", async () => {
@@ -714,6 +944,7 @@ describe("SettingsSchedules week", () => {
     const onSchedule = vi.fn();
     await renderApp(<Harness onSchedule={onSchedule} />);
     await screen.findByRole("listitem", { name: "Bump the deps" });
+    await openWeek();
 
     expect(week().textContent).toContain("Pick a spot on a day to add a schedule there");
     const days = within(week()).getAllByRole("button", { name: /^Add a schedule on / });
@@ -749,6 +980,7 @@ describe("SettingsSchedules week", () => {
     const onSchedule = vi.fn();
     await renderApp(<Harness onSchedule={onSchedule} />);
     await screen.findByRole("listitem", { name: "Bump the deps" });
+    await openWeek();
     fireEvent.click(marks()[0]!, { detail: 1 });
     expect(onSchedule).not.toHaveBeenCalled();
   });
@@ -757,12 +989,12 @@ describe("SettingsSchedules week", () => {
     mockFetch(listed(active, { ...paused, zone: "Europe/London" }));
     await renderApp(<Harness />);
     await screen.findByRole("listitem", { name: "Bump the deps" });
+    await openWeek();
     expect(week().textContent).toContain("Each at its own zone's time: Australia/Brisbane, Europe/London");
   });
 });
 
 describe("SettingsSchedules edit", () => {
-  const edit = (on: HTMLElement) => within(on).queryByRole("button", { name: /^Edit / }) as HTMLButtonElement | null;
   const task = (on: HTMLElement) => within(on).getByRole("textbox", { name: "Task" }) as HTMLTextAreaElement;
   const modelButton = (on: HTMLElement) => within(on).getByRole("button", { name: /^Model / }) as HTMLButtonElement;
   const model = (on: HTMLElement) => modelButton(on).getAttribute("aria-label")!.replace(/^Model /, "");
@@ -794,18 +1026,20 @@ describe("SettingsSchedules edit", () => {
     const calls = mockFetch(...answers);
     await renderApp(<Harness />);
     const on = await screen.findByRole("listitem", { name: "Bump the deps" });
-    fireEvent.click(edit(on)!);
+    await choose(on, "Edit");
     return { calls, on };
   }
 
-  it("shows Edit between Pause or Resume and Remove on a row whose project is listed, and none on a project removed row", async () => {
+  it("shows Edit, History and Remove in the menu of a row whose project is listed, and no Edit on a project removed row", async () => {
     mockFetch(listed(paused, active, orphan));
     await renderApp(<Harness />);
     const on = await screen.findByRole("listitem", { name: "Bump the deps" });
-    expect(within(on).getAllByRole("button").map((b) => b.textContent)).toEqual(["Run now", "Pause", "Edit", "History", "Remove"]);
-    expect(within(row("Triage the new issues")).getAllByRole("button").map((b) => b.textContent)).toEqual(["Run now", "Resume", "Edit", "History", "Remove"]);
-    expect(edit(on)!.getAttribute("aria-label")).toBe("Edit Bump the deps");
-    expect(edit(row("Summarise the week"))).toBeNull();
+    openMenu(on);
+    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Edit", "History", "Remove"]);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(await menuOf(row("Triage the new issues"))).toEqual({ Edit: true, History: true, Remove: true });
+    expect(await menuOf(row("Summarise the week"))).toEqual({ History: true, Remove: true });
   });
 
   it("keeps Edit off while the row is busy, as the others are", async () => {
@@ -813,25 +1047,26 @@ describe("SettingsSchedules edit", () => {
     mockFetch(listed(active), pausing.answer, listed({ ...active, paused: true, next: null }));
     await renderApp(<Harness />);
     const on = await screen.findByRole("listitem", { name: "Bump the deps" });
-    expect(edit(on)!.disabled).toBe(false);
-    fireEvent.click(within(on).getByRole("button", { name: /^Pause / }));
-    await waitFor(() => expect(edit(on)!.disabled).toBe(true));
+    fireEvent.click(within(on).getByRole("switch"));
+    await waitFor(() => expect((within(on).getByRole("switch") as HTMLInputElement).disabled).toBe(true));
+    expect(await menuOf(on)).toEqual({ Edit: false, History: true, Remove: false });
     pausing.release(noContent());
-    await waitFor(() => expect(edit(row("Bump the deps"))!.disabled).toBe(false));
+    await waitFor(() => expect((within(on).getByRole("switch") as HTMLInputElement).disabled).toBe(false));
+    expect(await menuOf(on)).toEqual({ Edit: true, History: true, Remove: true });
   });
 
-  it("replaces the row's text and buttons with a form holding a weekday schedule's whole task, repeat, time in its own zone and model, and closes an open Run now question", async () => {
+  it("opens, under the row and in place of its buttons, a form holding a weekday schedule's whole task, repeat, time in its own zone and model, and closes an open Run now question", async () => {
     mockFetch(listed(active));
     await renderApp(<Harness />);
     const on = await screen.findByRole("listitem", { name: "Bump the deps" });
     fireEvent.click(within(on).getByRole("button", { name: /^Run now / }));
     expect(within(on).getByText("Do you want to choose the machine to run on or let Foundry choose?")).toBeDefined();
 
-    fireEvent.click(edit(on)!);
+    await choose(on, "Edit");
     expect(within(on).queryByText("Do you want to choose the machine to run on or let Foundry choose?")).toBeNull();
-    expect(on.textContent).not.toContain("Next run");
-    expect(on.textContent).not.toContain("Last fired");
-    expect(on.textContent).not.toContain("Weekdays at 09:00");
+    expect(line(on)).toBe("fired today 09:00 · next Tue 1 Dec 09:00 · opus · 120 min, then end");
+    expect(on.querySelectorAll("p")[2].compareDocumentPosition(task(on)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(on).queryByRole("switch")).toBeNull();
     expect(within(on).getAllByRole("button").map((b) => b.textContent)).toEqual(["opus", "Cancel", "Save"]);
     expect(task(on).value).toBe("Bump the deps\nand run the tests");
     expect(repeat(on).value).toBe("weekday");
@@ -849,7 +1084,7 @@ describe("SettingsSchedules edit", () => {
     mockFetch(listed(thursday, daily));
     await renderApp(<Harness />);
     const weekly = await screen.findByRole("listitem", { name: "Triage the new issues" });
-    fireEvent.click(edit(weekly)!);
+    await choose(weekly, "Edit");
     expect(repeat(weekly).value).toBe("week");
     expect(day(weekly)!.value).toBe("thu");
     expect([...day(weekly)!.options].map((o) => o.textContent)).toEqual(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
@@ -857,7 +1092,7 @@ describe("SettingsSchedules edit", () => {
     expect(time(weekly).parentElement!.textContent).toContain("UTC");
 
     const on = row("Bump the deps");
-    fireEvent.click(edit(on)!);
+    await choose(on, "Edit");
     expect(repeat(on).value).toBe("day");
     expect(day(on)).toBeNull();
     expect(time(on).value).toBe("07:05");
@@ -870,7 +1105,7 @@ describe("SettingsSchedules edit", () => {
     const calls = mockFetch(listed(thursday), noContent(), listed(thursday));
     await renderApp(<Harness />);
     const weekly = await screen.findByRole("listitem", { name: "Triage the new issues" });
-    fireEvent.click(edit(weekly)!);
+    await choose(weekly, "Edit");
     expect(save(weekly).disabled).toBe(true);
     fireEvent.change(day(weekly)!, { target: { value: "fri" } });
     expect(save(weekly).disabled).toBe(false);
@@ -963,13 +1198,101 @@ describe("SettingsSchedules edit", () => {
     fireEvent.click(save(on));
 
     const shown = await screen.findByRole("listitem", { name: "Bump every dep" });
-    expect(shown).toBe(on);
     expect(within(shown).queryByRole("textbox", { name: "Task" })).toBeNull();
-    expect(shown.textContent).toContain("demo · Weekdays at 10:15 · Australia/Brisbane");
-    expect(shown.textContent).toContain("Next run Tue 1 Dec, 10:15");
-    expect(shown.textContent).toContain("Last fired Mon 30 Nov, 09:00");
+    expect(shown.querySelectorAll("p")[1].textContent).toBe("10:15");
+    expect(line(shown)).toBe("fired today 09:00 · next Tue 1 Dec 10:15 · opus · 120 min, then end");
     expect(within(shown).queryByRole("alert")).toBeNull();
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual(["GET /api/schedules", "POST /api/schedules/s1/change", "GET /api/schedules"]);
+  });
+
+  it("keeps the history open when a changed task moves the row to another group", async () => {
+    const changed: Entry = { ...active, prompt: "Bump every dep" };
+    mockFetch(listed(active), json(200, { slots: [] }), noContent(), listed(changed), json(200, { slots: [] }));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    await choose(on, "History");
+    await screen.findByText("No runs yet.");
+    await choose(on, "Edit");
+    fireEvent.change(task(on), { target: { value: "Bump every dep" } });
+    fireEvent.click(save(on));
+    expect(await within(await screen.findByRole("listitem", { name: "Bump every dep" })).findByText("No runs yet.")).toBeDefined();
+  });
+
+  describe("when the schedule changes elsewhere while its form is open", () => {
+    const mate: Entry = { ...active, id: "s9", when: { ...active.when, hour: 10 } };
+    const newTask: Entry = { ...active, prompt: "Bump every dep" };
+    const newRepeat: Entry = { ...active, when: { every: "day", hour: 9, minute: 0 } };
+    const heads = () => screen.getAllByRole("listitem").map((item) => item.closest("section")?.querySelector("h3")?.textContent);
+    const form = () => screen.getByRole("textbox", { name: "Task" });
+
+    async function typed(...lists: Response[]) {
+      const calls = mockFetch(...lists);
+      await renderApp(<Harness />);
+      const on = (await screen.findAllByRole("listitem"))[0];
+      await choose(on, "Edit");
+      fireEvent.change(task(on), { target: { value: "My half-written task" } });
+      fireEvent.change(time(on), { target: { value: "10:15" } });
+      fireEvent.click(screen.getByRole("button", { name: "Settings change" }));
+      return { calls, on };
+    }
+
+    it.each([
+      { what: "task", changed: newTask, shown: (on: HTMLElement) => expect(on.getAttribute("aria-label")).toBe("Bump every dep") },
+      { what: "repeat", changed: { ...newRepeat, model: "sonnet" }, shown: (on: HTMLElement) => expect(line(on)).toContain("sonnet") },
+    ])("keeps the form and what was typed when its $what changes", async ({ changed, shown }) => {
+      const { on } = await typed(listed(active), listed(changed));
+      const box = form();
+      await waitFor(() => shown(on));
+      expect(form()).toBe(box);
+      expect([task(on).value, time(on).value]).toEqual(["My half-written task", "10:15"]);
+      expect(screen.getByRole("region", { name: "Bump the deps" }).textContent).toContain("weekdays · 1 project");
+    });
+
+    it("keeps the row in its group until Cancel closes the form, then moves it to its own", async () => {
+      const { on } = await typed(listed(active, mate), listed(newTask, mate));
+      await waitFor(() => expect(on.getAttribute("aria-label")).toBe("Bump every dep"));
+      expect(heads()).toEqual(["Bump the deps", "Bump the deps"]);
+      fireEvent.click(within(on).getByRole("button", { name: "Cancel" }));
+      expect(heads()).toEqual(["Bump every dep", "Bump the deps"]);
+      expect(screen.queryByRole("textbox", { name: "Task" })).toBeNull();
+    });
+
+    it("saves what was typed, then moves the row to the group of the saved task", async () => {
+      const { calls, on } = await typed(listed(active, mate), listed(newTask, mate), noContent(), listed({ ...active, prompt: "My half-written task" }, mate));
+      await waitFor(() => expect(on.getAttribute("aria-label")).toBe("Bump every dep"));
+      fireEvent.click(save(on));
+      await waitFor(() => expect(heads()).toEqual(["My half-written task", "Bump the deps"]));
+      expect(changes(calls)).toHaveLength(1);
+      expect(changes(calls)[0].url).toBe("/api/schedules/s1/change");
+      expect(screen.queryByRole("textbox", { name: "Task" })).toBeNull();
+    });
+
+    it("sends the task someone else wrote when only the time was typed", async () => {
+      const calls = mockFetch(listed(active), listed(newTask), noContent(), listed(newTask));
+      await renderApp(<Harness />);
+      const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+      await choose(on, "Edit");
+      fireEvent.change(time(on), { target: { value: "10:15" } });
+      fireEvent.click(screen.getByRole("button", { name: "Settings change" }));
+      await waitFor(() => expect(task(on).value).toBe("Bump every dep"));
+      fireEvent.click(save(on));
+      await waitFor(() => expect(changes(calls)).toHaveLength(1));
+      expect(changes(calls)[0].body).toEqual({ model: "opus", prompt: "Bump every dep", when: { ...active.when, hour: 10, minute: 15 } });
+    });
+  });
+
+  describe("with two forms open", () => {
+    it("keeps what was typed in one when the other is opened and cancelled", async () => {
+      const { on } = await opened(listed(active, paused));
+      fireEvent.change(task(on), { target: { value: "My half-written task" } });
+      const other = row("Triage the new issues");
+      await choose(other, "Edit");
+      expect(task(on).value).toBe("My half-written task");
+      expect(task(other).value).toBe("Triage the new issues");
+      fireEvent.click(within(other).getByRole("button", { name: "Cancel" }));
+      expect(within(other).queryByRole("textbox", { name: "Task" })).toBeNull();
+      expect(task(on).value).toBe("My half-written task");
+    });
   });
 
   it("keeps the form open with what was typed and says why on the row when the change is refused", async () => {
@@ -997,8 +1320,9 @@ describe("SettingsSchedules edit", () => {
     fireEvent.click(within(on).getByRole("button", { name: "Cancel" }));
 
     expect(within(on).queryByRole("textbox", { name: "Task" })).toBeNull();
-    expect(on.textContent).toContain("Weekdays at 09:00 · Australia/Brisbane");
-    fireEvent.click(edit(on)!);
+    expect(on.querySelectorAll("p")[1].textContent).toBe("09:00");
+    expect(within(on).getByRole("switch")).toBeDefined();
+    await choose(on, "Edit");
     expect(task(on).value).toBe("Bump the deps\nand run the tests");
     expect(time(on).value).toBe("09:00");
     expect(repeat(on).value).toBe("weekday");
@@ -1013,7 +1337,7 @@ describe("SettingsSchedules edit", () => {
     fireEvent.keyDown(modelButton(on), { key: "Escape" });
     expect(within(on).queryByRole("textbox", { name: "Task" })).toBeNull();
 
-    fireEvent.click(edit(on)!);
+    await choose(on, "Edit");
     expect(model(on)).toBe("opus");
     await pickModel(on, "sonnet");
     fireEvent.click(save(on));
@@ -1028,6 +1352,7 @@ describe("SettingsSchedules edit", () => {
     const saving = held();
     const moved: Entry = { ...active, when: { every: "weekday", hour: 10, minute: 15 } };
     const { on } = await opened(listed(paused, active), saving.answer, listed(paused, moved));
+    await openWeek();
     const before = ["Mon 09:00", "Tue 09:00", "Wed 09:00", "Thu 09:00", "Fri 09:00"];
 
     fireEvent.mouseEnter(on);
@@ -1076,7 +1401,7 @@ describe("SettingsSchedules effort", () => {
     const calls = mockFetch(listed(schedule), ...answers);
     await renderApp(<Harness accounts={accounts} />);
     const on = await screen.findByRole("listitem", { name: firstOf(schedule) });
-    fireEvent.click(within(on).getByRole("button", { name: /^Edit / }));
+    await choose(on, "Edit");
     return { calls, on };
   }
 
@@ -1094,8 +1419,8 @@ describe("SettingsSchedules effort", () => {
     mockFetch(listed({ ...active, effort: "max" }, paused));
     await renderApp(<Harness />);
     const on = await screen.findByRole("listitem", { name: "Bump the deps" });
-    expect(on.querySelectorAll("p")[1].textContent).toBe("demo · Weekdays at 09:00 · Australia/Brisbane · opus · max · 120 min, then end");
-    expect(row("Triage the new issues").querySelectorAll("p")[1].textContent).toBe("demo · Every week on Mon at 08:30 · Australia/Brisbane · opus · 120 min, then end");
+    expect(line(on)).toContain(" · opus · max · 120 min, then end");
+    expect(line(row("Triage the new issues"))).toBe("never fired · paused · opus · 120 min, then end");
   });
 
   it("opens Edit with a Model picker and the schedule's effort", async () => {
@@ -1160,7 +1485,7 @@ describe("SettingsSchedules effort", () => {
     const calls = mockFetch(listed(active), noContent(), listed(active));
     await renderApp(<Shifting />);
     const on = await screen.findByRole("listitem", { name: firstOf(active) });
-    fireEvent.click(within(on).getByRole("button", { name: /^Edit / }));
+    await choose(on, "Edit");
     expect(effortBox(on).value).toBe("high");
     fireEvent.click(screen.getByRole("button", { name: "Default to medium" }));
     expect(effortBox(on).value).toBe("high");
@@ -1260,7 +1585,7 @@ describe("unattended work", () => {
     const calls = mockFetch(listed(entry), answer);
     await renderApp(<Harness machines={[w1]} {...over} />);
     const name = entry.prompt.split("\n")[0]!;
-    fireEvent.click(await screen.findByRole("button", { name: `History ${name}` }));
+    await choose(await screen.findByRole("listitem", { name }), "History");
     return calls;
   };
   const shown = async () => {
@@ -1270,14 +1595,13 @@ describe("unattended work", () => {
       .map((slot) => [slot.getAttribute("aria-label"), ...within(slot).queryAllByRole("listitem").map((e) => e.textContent)]);
   };
 
-  it("ends a row's second line with its limit and what happens then", async () => {
+  it("ends a row's line with its limit and what happens then", async () => {
     mockFetch(listed({ ...active, limit_minutes: 45, on_limit: "notify" }, { ...paused, effort: "max", on_limit: "notify" }, orphan));
     await renderApp(<Harness />);
     await screen.findByRole("listitem", { name: "Bump the deps" });
-    const line = (name: string) => row(name).querySelectorAll("p")[1].textContent;
-    expect(line("Bump the deps")).toBe("demo · Weekdays at 09:00 · Australia/Brisbane · opus · 45 min, then tell");
-    expect(line("Triage the new issues")).toMatch(/ · opus · max · 120 min, then tell$/);
-    expect(line("Summarise the week")).toMatch(/ · opus · 120 min, then end$/);
+    expect(line(row("Bump the deps"))).toBe("fired today 09:00 · next Tue 1 Dec 09:00 · opus · 45 min, then tell");
+    expect(line(row("Triage the new issues"))).toMatch(/ · opus · max · 120 min, then tell$/);
+    expect(line(row("Summarise the week"))).toMatch(/ · opus · 120 min, then end$/);
   });
 
   it("lists a schedule's runs newest first, each with its machine, its end, how long it took and its events in words", async () => {
@@ -1397,12 +1721,10 @@ describe("unattended work", () => {
 
   it("says a schedule has no runs yet, for an orphan too, and hides the list again", async () => {
     await openHistory(json(200, { slots: [] }), {}, orphan);
-    const button = screen.getByRole("button", { name: "History Summarise the week" });
     expect(await screen.findByText("No runs yet.")).toBeDefined();
-    expect(button.getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(button);
+    await choose(row("Summarise the week"), "Hide history");
     expect(screen.queryByText("No runs yet.")).toBeNull();
-    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(await menuOf(row("Summarise the week"))).toEqual({ History: true, Remove: true });
   });
 
   it("says why the history could not be read", async () => {
@@ -1417,7 +1739,7 @@ describe("unattended work", () => {
     const first = new Promise<Response>((resolve) => (answer = resolve));
     const { calls } = fakeDaemon({}, listed(active), first, json(200, { slots: [{ slot: MON_9AM, events: [fired, placed, started] }] }), json(500, { error: "store is closed" }));
     await renderApp(<Harness machines={[w1]} />);
-    fireEvent.click(await screen.findByRole("button", { name: "History Bump the deps" }));
+    await choose(await screen.findByRole("listitem", { name: "Bump the deps" }), "History");
     expect(await screen.findByText("Loading…")).toBeDefined();
     await act(async () => answer(json(200, { slots: [] })));
     expect(await screen.findByText("No runs yet.")).toBeDefined();
@@ -1433,15 +1755,16 @@ describe("unattended work", () => {
   it("keeps History readable while the acting coordinator is too old to change a schedule", async () => {
     mockFetch(listed(active), json(200, { slots: [] }));
     await renderApp(<Harness machines={[{ ...w1, acting: true }]} protocols={{ w1: MIN_PROTOCOL - 1 }} />);
-    expect((await screen.findByRole("button", { name: "Edit Bump the deps" })).hasAttribute("disabled")).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "History Bump the deps" }));
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    expect(await menuOf(on)).toEqual({ Edit: false, History: true, Remove: false });
+    await choose(on, "History");
     expect(await screen.findByText("No runs yet.")).toBeDefined();
   });
 
   it("locks only the limit fields in Edit while the acting coordinator does not know them", async () => {
     mockFetch(listed(active));
     await renderApp(<Harness machines={[{ ...w1, acting: true }]} protocols={{ w1: AWAY_SINCE - 1 }} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Edit Bump the deps" }));
+    await choose(await screen.findByRole("listitem", { name: "Bump the deps" }), "Edit");
     expect(screen.getByLabelText("Stop after").hasAttribute("disabled")).toBe(true);
     expect(screen.getByLabelText("Task").hasAttribute("disabled")).toBe(false);
     expect(row("Bump the deps").textContent).toContain(`once the acting coordinator speaks protocol ${AWAY_SINCE}`);

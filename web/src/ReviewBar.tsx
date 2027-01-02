@@ -5,12 +5,17 @@ import { button, primaryButton } from "./Modal";
 import type { Change, Refusal } from "./reviewDiff";
 import type { Access } from "./settingAccess";
 
-export function useLeaveGuard(dirty: boolean) {
+function useLeaveGuard(dirty: boolean) {
   useBlocker({
     shouldBlockFn: ({ current, next }) => current.pathname !== next.pathname && !window.confirm("You have unsaved changes. Leave and lose them?"),
     disabled: !dirty,
     enableBeforeUnload: dirty,
   });
+}
+
+export function useUnsaved(changes: readonly Change[], isStale: (key: string) => boolean): string[] {
+  useLeaveGuard(changes.length > 0);
+  return changes.map((c) => c.key).filter(isStale);
 }
 
 const without = <T extends object>(from: Partial<T>, keys: readonly (keyof T)[]): Partial<T> => {
