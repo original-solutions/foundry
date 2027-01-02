@@ -152,6 +152,11 @@ impl Finding {
                 told.push(one);
             }
         }
+        told.retain(|one| !one.scenario.trim().is_empty());
+        if self.scenario.trim().is_empty() {
+            self.scenario.clone_from(&other.scenario);
+            self.fix.clone_from(&other.fix);
+        }
         self.joined = if told.len() > 1 { told } else { Vec::new() };
         self.severity = self.severity.max(other.severity);
         add_all(&mut self.sites, &other.sites);
