@@ -144,7 +144,10 @@ fn a_session_that_hangs_on_a_gate_failure_sent_back_is_ended_by_limits_minutes()
     assert_eq!(limit(&rig, &run, &cell), LimitStep::Within);
     assert_eq!(pass(&rig, &run), BuildStep::Running);
     clock_to(&cell, 25 * MINUTE + 78 * MINUTE + 1);
-    assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+    assert_eq!(
+        limit(&rig, &run, &cell),
+        stopped("the run passed its time limit (90 min worked; the session was still working)")
+    );
     assert_eq!(rig.sim.labels(), ["factory:stuck"]);
     assert!(calls(&rig).contains(&ended_workspace()));
 }
@@ -273,6 +276,9 @@ impl FleetView for Refusing<'_> {
     }
     fn session_state(&self, session: SessionId) -> Option<SessionState> {
         self.inner.session_state(session)
+    }
+    fn session_since(&self, session: SessionId) -> Option<u64> {
+        self.inner.session_since(session)
     }
     fn terminal(
         &self,

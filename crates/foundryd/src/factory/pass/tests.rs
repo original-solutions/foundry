@@ -324,6 +324,7 @@ struct Rig {
     memo: Memo,
     credential: Option<ActingAs>,
     app_to_install: Option<String>,
+    app_lacks_actions: bool,
     host_online: Option<bool>,
     claimed_at: Option<Target>,
     pool: Pool,
@@ -368,6 +369,9 @@ impl FleetView for HostOnline<'_> {
     }
     fn session_state(&self, s: SessionId) -> Option<SessionState> {
         self.0.session_state(s)
+    }
+    fn session_since(&self, s: SessionId) -> Option<u64> {
+        self.0.session_since(s)
     }
     fn terminal(&self, t: TerminalId) -> Option<(TerminalState, Option<i32>)> {
         self.0.terminal(t)
@@ -512,6 +516,7 @@ impl Rig {
             memo: Memo::default(),
             credential: None,
             app_to_install: None,
+            app_lacks_actions: false,
             host_online: None,
             claimed_at: None,
             pool: Pool::NoGateway,
@@ -564,6 +569,7 @@ impl Rig {
             director: &director,
             credential: self.credential.clone(),
             app_to_install: self.app_to_install.clone(),
+            app_lacks_actions: self.app_lacks_actions,
             project: &self.project,
             lease: &self.lease,
             guard: self.guard.as_ref(),
@@ -2045,6 +2051,7 @@ mod the_book_and_the_lease {
             director: "",
             credential: None,
             app_to_install: None,
+            app_lacks_actions: false,
             project: &rig.project,
             lease: &rig.lease,
             guard: &guard,

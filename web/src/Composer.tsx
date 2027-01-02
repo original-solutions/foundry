@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { accountsRead, agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexAccounts, codexPick, defaultAccount, defaultProvider, GROK_BUTTONS, GROK_DEFAULT_MODEL, GROK_SKILLS, grokAccounts, grokRefusal, noClaudeAccount, providerLabel, providerOn, sessionDefaults, startableCodex, startEffort, type SessionProvider } from "./accounts";
+import { accountsRead, addedLogin, agentsOn, ANTIGRAVITY_SKILLS, antigravityLogin, antigravityLogins, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexAccounts, codexPick, defaultAccount, defaultProvider, GROK_BUTTONS, GROK_DEFAULT_MODEL, GROK_SKILLS, grokAccounts, grokPick, grokRefusal, noClaudeAccount, providerLabel, providerOn, sessionDefaults, startableCodex, startEffort, takesAntigravityAccounts, type SessionProvider } from "./accounts";
 import { AddAccount, useAntigravitySignIn, Words, type AddAccountOpen } from "./AddAccount";
 import { ChevronIcon, ChevronUpIcon } from "./accountIcons";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
@@ -13,6 +13,7 @@ import type { WorkspaceView } from "./fleet";
 import { inlineField, primaryButton } from "./Modal";
 import { MachineOptions } from "./MachineOptions";
 import { effortTaken, makeWorkspace, SessionNotStarted, vimsOffered, whereOf, type CreateInput } from "./launch";
+import type { AgentHeld } from "./generated/wire";
 import { ModelPicker } from "./ModelPicker";
 import { Projects } from "./Projects";
 import { BranchIcon, leftOver, PlannedList, SplitButton, useStartEach } from "./SplitTasks";
@@ -140,13 +141,19 @@ export function Composer({
   const provider = providerOn(on, draft.provider ?? unpicked);
   const antigravity = provider === "antigravity" ? on.agents.antigravity : undefined;
   const grok = provider === "grok" ? on.agents.grok : undefined;
-  const agent = antigravity ? antigravityPick(antigravity.models, draft.antigravityModel) : grok ? codexPick(undefined, draft.grokModel, draft.grokEffort) : provider === "codex" ? codexPick(on.agents.codex?.models, draft.codexModel, draft.codexEffort) : undefined;
+  const agent = antigravity ? antigravityPick(antigravity.models, draft.antigravityModel) : grok ? grokPick(grok.models, draft.grokModel, draft.grokEffort) : provider === "codex" ? codexPick(on.agents.codex?.models, draft.codexModel, draft.codexEffort) : undefined;
   const grokHeld = grok && runsOn !== undefined ? grokAccounts(accounts, runsOn) : [];
   const accountOn = (next: SessionProvider) => {
     const held = runsOn === undefined ? [] : next === "grok" ? grokAccounts(accounts, runsOn) : next === "codex" ? codexAccounts(runsOn, accounts, accountSettings) : [];
     return held.find((record) => record.identity === (next === "grok" ? draft.grokAccount : draft.codexAccount)) ?? defaultAccount(next, unpicked, starts);
   };
-  const pin = (next: SessionProvider): Pick<Draft, "provider" | "codexAccount" | "grokAccount"> => {
+  const holdLogin = (id: string, identity: string) => ({ antigravityAccounts: { ...draft.antigravityAccounts, [id]: identity } });
+  const pin = (next: SessionProvider): Pick<Draft, "provider" | "codexAccount" | "grokAccount" | "antigravityAccounts"> => {
+    if (next === "antigravity") {
+      const agent = on.agents.antigravity;
+      const identity = agent && runsOn !== undefined && takesAntigravityAccounts(agent) ? loginOn(agent, runsOn).login?.identity : undefined;
+      return { provider: next, ...(identity === undefined || runsOn === undefined ? {} : holdLogin(runsOn, identity)) };
+    }
     const identity = accountOn(next)?.identity;
     return { provider: next, ...(identity === undefined ? {} : next === "grok" ? { grokAccount: identity } : { codexAccount: identity }) };
   };
@@ -156,10 +163,22 @@ export function Composer({
     const able = startableCodex(runsOn, accounts, accountSettings).map((record) => record.identity);
     return { ...kept, codexAccount: able.includes(kept.codexAccount) ? kept.codexAccount : (able[0] ?? kept.codexAccount) };
   };
-  const account = accountOn(provider);
-  const pinned = draft.provider === undefined && runsOn !== undefined ? pin(provider) : {};
-  const antigravityBlocked = antigravity && antigravityRefusal(antigravity, runsOnName);
-  const grokBlocked = grok && grokRefusal(grok, runsOnName, account);
+  const loginOn = (agent: AgentHeld, id: string) => {
+    const logins = antigravityLogins(accounts, agent, id);
+    return { logins, login: antigravityLogin(logins, draft.antigravityAccounts?.[id]) };
+  };
+  const { logins, login } = antigravity && runsOn !== undefined ? loginOn(antigravity, runsOn) : { logins: [], login: undefined };
+  const added = addedLogin(login);
+  const picksLogin = antigravity !== undefined && (login === null || takesAntigravityAccounts(antigravity));
+  const account = antigravity ? added : accountOn(provider);
+  const pinHolds = draft.provider !== undefined && (!antigravity || (runsOn !== undefined && draft.antigravityAccounts?.[runsOn] !== undefined));
+  const pinned = pinHolds || runsOn === undefined ? {} : pin(provider);
+  const unheld = draft.provider === "antigravity" && "antigravityAccounts" in pinned;
+  useEffect(() => {
+    if (unheld) change(pinned);
+  });
+  const antigravityBlocked = antigravity && antigravityRefusal(antigravity, runsOnName, login);
+  const grokBlocked = grok && grokRefusal(grok, runsOnName, accountOn(provider));
   const refusal = antigravityBlocked ?? grokBlocked;
   const noClaude = provider === "claude" && noClaudeAccount(attention, runsOn);
   const [signingIn, setSigningIn] = useState<AddAccountOpen>();
@@ -441,7 +460,28 @@ export function Composer({
                 )}
               />
             </span>
-            {antigravity ? (
+            {picksLogin ? (
+              <label className="flex items-center gap-1.5">
+                on
+                <select
+                  aria-label="Account"
+                  value={login?.identity ?? ""}
+                  onChange={(e) => runsOn !== undefined && change({ provider, ...holdLogin(runsOn, e.target.value) })}
+                  className={`${inlineField} max-w-48 truncate font-sans`}
+                >
+                  {login === null && (
+                    <option value="" disabled>
+                      Pick an account
+                    </option>
+                  )}
+                  {logins.map(({ identity, email }) => (
+                    <option key={identity} value={identity}>
+                      {email}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : antigravity ? (
               <span>{antigravityPays(runsOnName)}</span>
             ) : (
               <EffortPicker
@@ -536,8 +576,8 @@ export function Composer({
               <Words>{refusal.words}</Words>
             </p>
             {antigravityBlocked?.signIn && runsOn !== undefined && (
-              <button type="button" onClick={() => antigravitySignIn.signIn({ id: runsOn, name: runsOnName })} className="font-medium text-neutral-200 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
-                Sign in
+              <button type="button" onClick={() => (added ? setSigningIn({ provider: "antigravity", selected: runsOn, email: added.email }) : antigravitySignIn.signIn({ id: runsOn, name: runsOnName }))} className="font-medium text-neutral-200 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
+                {added ? GROK_BUTTONS.sign_in : "Sign in"}
               </button>
             )}
             {grokBlocked?.button && (

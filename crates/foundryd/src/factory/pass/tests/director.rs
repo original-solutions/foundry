@@ -86,6 +86,7 @@ pub(super) fn directed(rig: &mut Rig, director: &str) -> PassReport {
         director,
         credential: rig.credential.clone(),
         app_to_install: rig.app_to_install.clone(),
+        app_lacks_actions: rig.app_lacks_actions,
         project: &rig.project,
         lease: &rig.lease,
         guard: rig.guard.as_ref(),

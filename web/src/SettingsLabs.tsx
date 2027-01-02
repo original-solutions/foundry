@@ -5,9 +5,11 @@ import { type ExperimentKey, experiments, setExperiment, useEnabledExperiments }
 import { issueShown } from "./factory";
 import { lookAtColumn } from "./flow/columnInView";
 import { filterBoard, useFlowFilter } from "./flow/filter";
+import { BUILDING_SHOWN, type FlowCard } from "./flow/place";
+import { namesOf } from "./flow/Unlocked";
 import { firstNamed, useShownGroups } from "./flow/UpNext";
 import { FlowBoardContext } from "./flow/useFlowBoard";
-import { ArrowRightIcon, FlaskConicalIcon, GitForkIcon, MonitorIcon } from "./icons";
+import { ArrowRightIcon, CloseIcon, FlaskConicalIcon, GitForkIcon, MonitorIcon, MousePointerClickIcon } from "./icons";
 import { useLanding } from "./landing";
 import { MD, useMediaQuery } from "./media";
 import { filledLinkButton, linkButton } from "./Modal";
@@ -95,34 +97,95 @@ function UnlocksDrawing({ tone }: { tone: string }) {
   );
 }
 
+const WORDS = "h-1.5 rounded-full bg-(--set-border)";
+
+function SampleColumn({ cards }: { cards: number }) {
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-2 self-stretch @min-[700px]:gap-3">
+      <span className={`${WORDS} w-2/3`} />
+      {Array.from({ length: cards }, (_, at) => (
+        <div key={at} className="flex flex-col gap-2 rounded-lg border border-(--set-border) bg-(--set-card) px-2 py-2.5 @min-[700px]:px-3 @min-[700px]:py-3.5">
+          <span className={`${WORDS} w-1/2`} />
+          <span className={`${WORDS} w-full`} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ClickAwayDrawing({ tone }: { tone: string }) {
+  return (
+    <>
+      <p className="sr-only">Sample: a click on empty space between the board's columns closes the peek at #2411 API reference access rules.</p>
+      <div data-drawing aria-hidden="true" className="relative flex items-stretch gap-3 leading-[normal] @min-[700px]:gap-8">
+        <div className="flex min-w-0 flex-1 items-center gap-2 @min-[700px]:gap-4">
+          <SampleColumn cards={2} />
+          <span data-drawing-click className={`grid size-9 shrink-0 place-items-center rounded-full border-2 border-current @min-[700px]:size-12 ${tone}`}>
+            <MousePointerClickIcon size="size-[18px] @min-[700px]:size-6" />
+          </span>
+          <SampleColumn cards={1} />
+        </div>
+        <div className="flex w-[118px] shrink-0 flex-col rounded-[10px] border border-dashed border-(--set-border) bg-(--set-card) px-[11px] pt-[9px] pb-3 @min-[700px]:w-[38%] @min-[700px]:px-4 @min-[700px]:pt-[14px]">
+          <div className="flex items-center justify-between gap-2 text-(--set-muted)">
+            <span className="font-flow-mono text-[12px] @min-[700px]:text-[14px]">#2411</span>
+            <span className={tone}>
+              <CloseIcon />
+            </span>
+          </div>
+          <p className="mt-3 text-[13px] font-semibold break-words text-(--set-text) @min-[700px]:text-[16px]">API reference access rules</p>
+          <span className={`${WORDS} mt-4 w-full`} />
+          <span className={`${WORDS} mt-2 w-2/3`} />
+        </div>
+      </div>
+    </>
+  );
+}
+
 interface Face {
   Icon: FC<{ size?: string }>;
   place: string;
   Drawing: FC<{ tone: string }>;
   off: string;
   On: FC<{ projects: Project[] }>;
-  Open: FC<{ filled: boolean }>;
+  Open: FC<{ on: boolean; projects: Project[] }>;
 }
 
-function UnlocksOn({ projects }: { projects: Project[] }) {
+function useFirstNamed(projects: Project[]): Pick<FlowCard, "column" | "issue"> | undefined {
   const all = useContext(FlowBoardContext);
   const filter = useFlowFilter();
   const phone = !useMediaQuery(MD, true);
   const shown = useShownGroups();
-  const blocker = all ? firstNamed(filterBoard(all, filter).columns.next, projects, { phone, open: false, shown })?.issue : undefined;
-  return <>{blocker === undefined ? "Open Up next to see the issue names below each blocker." : `Open Up next to see the issues under ${issueShown(blocker)}.`}</>;
+  if (!all) return undefined;
+  const { columns } = filterBoard(all, filter);
+  const started = [...columns.building.slice(0, BUILDING_SHOWN), ...columns.gate, ...columns.merge, ...columns.need];
+  return firstNamed(columns.next, projects, { phone, open: false, shown }) ?? started.find((card) => namesOf(card, all.columns.next, projects).length > 0);
 }
 
-function OpenUpNext({ filled }: { filled: boolean }) {
+function UnlocksOn({ projects }: { projects: Project[] }) {
+  const issue = useFirstNamed(projects)?.issue;
+  return <>{issue === undefined ? "Open the board to see the issue names below each blocker." : `Open the board to see the issues under ${issueShown(issue)}.`}</>;
+}
+
+function BoardLink({ filled, onClick, children }: { filled: boolean; onClick?: () => void; children: string }) {
   return (
     <Link
       to="/"
-      onClick={() => lookAtColumn("next")}
+      onClick={onClick}
       className={`${filled ? filledLinkButton : `${linkButton} text-(--set-text)`} h-11! min-w-[182px] gap-2.5! rounded-lg! text-[14px]! max-[719px]:w-full`}
     >
-      Open Up next
+      {children}
       <ArrowRightIcon />
     </Link>
+  );
+}
+
+function OpenBoard({ on, projects }: { on: boolean; projects: Project[] }) {
+  const named = useFirstNamed(projects)?.column;
+  const column = on && named ? named : "next";
+  return (
+    <BoardLink filled={on} onClick={() => lookAtColumn(column)}>
+      Open the board
+    </BoardLink>
   );
 }
 
@@ -131,9 +194,17 @@ const faces: Record<ExperimentKey, Face> = {
     Icon: GitForkIcon,
     place: "UP NEXT",
     Drawing: UnlocksDrawing,
-    off: "Turn on to see the issue names below each blocker in Up next.",
+    off: "Turn on to see the issue names below each blocker on the board.",
     On: UnlocksOn,
-    Open: OpenUpNext,
+    Open: OpenBoard,
+  },
+  clickAway: {
+    Icon: MousePointerClickIcon,
+    place: "BOARD",
+    Drawing: ClickAwayDrawing,
+    off: "Turn on to close a card's peek by clicking empty space on the board.",
+    On: () => "Click empty space on the board to close a card's peek.",
+    Open: ({ on }) => <BoardLink filled={on}>Open the board</BoardLink>,
   },
 };
 
@@ -174,7 +245,7 @@ function ExperimentCard({ experiment: { key, title, help }, on, projects }: { ex
           <p className="mt-[11px] text-[14px] text-(--set-muted) max-[719px]:mt-1.5 max-[719px]:text-[13px]">{on ? <face.On projects={projects} /> : face.off}</p>
         </div>
         <div className="mt-2 flex max-[719px]:mt-0">
-          <face.Open filled={on} />
+          <face.Open on={on} projects={projects} />
         </div>
       </div>
     </section>

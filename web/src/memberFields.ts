@@ -16,6 +16,8 @@ export interface Choice {
   label: string;
 }
 
+export const ordinal = (at: number) => String(at + 1).padStart(2, "0");
+
 export const NEW_MEMBER: MemberTexts = { provider: "claude", account: "", model: "", effort: "" };
 
 export function memberTexts(member: CouncilSeat): MemberTexts {
@@ -29,10 +31,10 @@ export function memberSent({ provider, account, model, effort }: MemberTexts): C
   return { account, agent: { provider, model, ...(effort && { effort }) } };
 }
 
-export function memberMissing({ provider, model, effort }: MemberTexts): string | undefined {
+export function memberMissing({ provider, model, effort }: MemberTexts, noun: "member" | "seat" = "member"): string | undefined {
   if (provider === "claude") return undefined;
-  if (provider === "antigravity") return model ? undefined : "Choose an Antigravity model for this member.";
-  return model && effort ? undefined : `Choose a ${providerLabel(provider)} model and an effort for this member.`;
+  if (provider === "antigravity") return model ? undefined : `Choose an Antigravity model for this ${noun}.`;
+  return model && effort ? undefined : `Choose a ${providerLabel(provider)} model and an effort for this ${noun}.`;
 }
 
 export function memberName({ provider, account }: Pick<MemberTexts, "provider" | "account">, records: AccountRecord[] | undefined): string {

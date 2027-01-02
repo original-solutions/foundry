@@ -33,7 +33,7 @@ import { bringCard, pageInView } from "./PhoneColumns";
 import { NeedView, WalkButton } from "./NeedView";
 import { needOf, needTitle } from "./needText";
 import { STAGE_DOT } from "./look";
-import { type Column, COLUMN_NAMES, COLUMNS, type FlowBoard, type FlowCard as Placed, headers, upNextGroups } from "./place";
+import { BUILDING_SHOWN, type Column, COLUMN_NAMES, COLUMNS, type FlowBoard, type FlowCard as Placed, headers, upNextGroups } from "./place";
 import { type QueueGroup, showGroup, UpNext, upNextOrder, useShownGroups } from "./UpNext";
 import { useNow } from "../StepsPanel";
 import { NO_RUN_SLOT } from "../generated/limits";
@@ -60,7 +60,7 @@ declare module "@tanstack/history" {
 const LOOK: Record<Column, { label: string; dot: string; tone?: string; shown?: number }> = {
   need: { label: "NEED YOU", dot: STAGE_DOT.need, tone: "text-(--flow-accent-text)" },
   next: { label: "UP NEXT", dot: STAGE_DOT.next },
-  building: { label: "BUILDING", dot: STAGE_DOT.building, shown: 6 },
+  building: { label: "BUILDING", dot: STAGE_DOT.building, shown: BUILDING_SHOWN },
   gate: { label: "GATE", dot: STAGE_DOT.gate },
   merge: { label: "READY FOR MERGE", dot: STAGE_DOT.merge, tone: "text-(--flow-ok)" },
 };
@@ -340,7 +340,11 @@ export function FlowPage({
     lookAt([idOf(card)]);
     window.open(card.issueUrl, "_blank", "noopener,noreferrer");
   };
-  const pick = (card: Placed, event: MouseEvent) => {
+  const dismissing = useRef(false);
+  const notePress = () => {
+    dismissing.current = document.querySelector('[role="menu"][data-state="open"]') !== null;
+  };
+  const pick = (card: Placed, event: MouseEvent, keep = false) => {
     if (event.metaKey || event.ctrlKey) {
       openLead(card);
       return;
@@ -350,6 +354,11 @@ export function FlowPage({
       return;
     }
     if (!hasPeek(card)) return;
+    if (!keep && (event.detail > 1 || dismissing.current)) return;
+    if (!keep && peeking?.key === card.key) {
+      closePeek(true);
+      return;
+    }
     view(card);
     choose(card);
     setPeekOpen(true);
@@ -533,7 +542,7 @@ export function FlowPage({
                 machines={machines}
                 typical={card.project === undefined ? undefined : factory?.[card.project]?.typical_minutes}
                 selected={card.key === selected?.key}
-                onPick={(event) => pick(card, event)}
+                onPick={(event, keep) => pick(card, event, keep)}
                 reach={reachOf(card)}
                 stranded={strandedBy(card)}
               />
@@ -559,7 +568,7 @@ export function FlowPage({
   const browse = (card: Placed) => void navigate({ to: ".", search: (s) => ({ ...s, card: card.key }), state: { focusCard: true, browsing: true }, replace: true });
   const filterRow = !launchpad && !blockedOpen && <FilterRow filter={lift ? {} : filter} projects={settings.projects} machines={machines} onLost={focusFirst} />;
   return (
-    <div ref={page} data-flow className="absolute inset-0 bg-(--flow-bg) font-flow text-(--flow-text)">
+    <div ref={page} data-flow onPointerDownCapture={notePress} className="absolute inset-0 bg-(--flow-bg) font-flow text-(--flow-text)">
       <div data-board-scroll className="absolute inset-0 overflow-y-auto max-md:[container-type:size]">
         <div className="flex min-h-full flex-col">
           <FlowBody

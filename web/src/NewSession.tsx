@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useContext, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { CheckIcon, ChevronDownSmallIcon, ChevronIcon, ChevronUpIcon, FolderGitIcon, LogOutIcon, TriangleAlertIcon } from "./accountIcons";
-import { accountsRead, agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, defaultAccount, defaultProvider, dots, GROK_BUTTONS, GROK_SKILLS, grokAccounts, grokRefusal, groupAccounts, isKey, payLabel, providerLabel, providerOn, sessionDefaults, startEffort, tones, words, type AntigravityRefusal, type GrokRefusal, usesGateway, type SessionProvider } from "./accounts";
+import { accountsRead, addedLogin, agentsOn, ANTIGRAVITY_OWN_SETTINGS, ANTIGRAVITY_SKILLS, antigravityLogin, antigravityLogins, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, defaultAccount, defaultProvider, dots, GROK_BUTTONS, GROK_SKILLS, grokAccounts, grokPick, grokRefusal, groupAccounts, isKey, payLabel, providerLabel, providerOn, sessionDefaults, startEffort, takesAntigravityAccounts, tones, words, type AntigravityRefusal, type GrokRefusal, usesGateway, type SessionProvider } from "./accounts";
 import { accentButton, AddAccount, AddClaudeAccount, DialogHead, outlined, plainButton, scrim, shadow, useAntigravitySignIn, Words, type AddAccountOpen } from "./AddAccount";
 import { ApiError, type SessionPick } from "./api";
 import { EffortPicker } from "./EffortPicker";
@@ -208,12 +208,12 @@ function RefusedNotice({ reason, message, onTryAgain, onSignIn, onPick }: { reas
   );
 }
 
-function AntigravityNotice({ refusal, onSignIn }: { refusal: AntigravityRefusal; onSignIn: () => void }) {
+function AntigravityNotice({ refusal, again, onSignIn }: { refusal: AntigravityRefusal; again: boolean; onSignIn: () => void }) {
   return (
     <Notice icon={refusal.signIn ? LogOutIcon : TriangleAlertIcon} layout="flex-wrap items-baseline justify-between gap-x-3.5 gap-y-2" message={<Words surface="bg-(--set-card)">{refusal.words}</Words>}>
       {refusal.signIn && (
         <button type="button" onClick={onSignIn} className={`${action} text-(--set-err)`}>
-          Sign in
+          {again ? GROK_BUTTONS.sign_in : "Sign in"}
         </button>
       )}
     </Notice>
@@ -297,37 +297,42 @@ export function NewSession({
   const codex = provider === "codex" ? codexPick(on.agents.codex?.models, codexModel, codexEffort) : undefined;
   const antigravity = provider === "antigravity" ? on.agents.antigravity : undefined;
   const grok = provider === "grok" ? on.agents.grok : undefined;
-  const agent = antigravity ? antigravityPick(antigravity.models, antigravityModel) : grok ? codexPick(undefined, grokModel, grokEffort) : codex;
+  const agent = antigravity ? antigravityPick(antigravity.models, antigravityModel) : grok ? grokPick(grok.models, grokModel, grokEffort) : codex;
   const chosenModel = agent?.model ?? model ?? defaults.model;
   const choosing = agent !== undefined || (machine !== undefined && takesStartChoices(machine, fleet?.capabilities ?? {}, view?.here));
   const chosenEffort = agent ? agent.effort : choosing ? (effort ?? startEffort(defaults.effort)) : undefined;
   const nameless = agent !== undefined && !grok && agent.model.trim() === "";
 
   const grokHeld = grok && machine ? grokAccounts(fleet?.accounts, machine.id) : [];
+  const logins = antigravity && machine ? antigravityLogins(accountsRead(fleet), antigravity, machine.id) : [];
+  const login = antigravityLogin(logins, account?.provider === "antigravity" ? account.identity : undefined);
+  const added = addedLogin(login);
   const signed: Signed[] =
     machine === undefined
       ? []
-      : grok
-        ? grokHeld.map(({ identity, kind = "subscription", email, status }) => ({ identity, kind, email, status }))
-        : groupAccounts(fleet?.accounts, fleet?.settings.accounts, undefined, provider).enabled.flatMap((identity) => {
-          const record = identity.signins.find((s) => s.machine === machine.id)?.record;
-          return record ? [{ identity: identity.identity, kind: identity.kind, email: identity.email, status: record.status }] : [];
-        });
+      : antigravity
+        ? logins.map(({ identity, email, status }) => ({ identity, kind: "subscription", email, status }))
+        : grok
+          ? grokHeld.map(({ identity, kind = "subscription", email, status }) => ({ identity, kind, email, status }))
+          : groupAccounts(fleet?.accounts, fleet?.settings.accounts, undefined, provider).enabled.flatMap((identity) => {
+              const record = identity.signins.find((s) => s.machine === machine.id)?.record;
+              return record ? [{ identity: identity.identity, kind: identity.kind, email: identity.email, status: record.status }] : [];
+            });
   const gatewayed = provider === "claude" && usesGateway(gateway);
   const picked = signed.find((s) => s.identity === account?.identity);
-  const ruled = defaultAccount(provider, unpicked, starts)?.identity;
+  const ruled = antigravity ? login?.identity : defaultAccount(provider, unpicked, starts)?.identity;
   const named = picked ?? signed.find((s) => s.identity === ruled);
-  const current = named ?? signed[0];
-  const antigravityBlocked = antigravity && machine && antigravityRefusal(antigravity, machine.name);
+  const current = named ?? (antigravity ? undefined : signed[0]);
+  const antigravityBlocked = antigravity && machine && antigravityRefusal(antigravity, machine.name, login);
   const grokBlocked = grok && machine && grokRefusal(grok, machine.name, grokHeld.find((record) => record.identity === current?.identity));
   const blocked = antigravityBlocked ?? grokBlocked;
   const claudeOrder = fleet?.settings.accounts?.providers?.claude?.order ?? [];
   const unsure = provider === "claude" && picked === undefined && current !== undefined && isKey(current.kind) && !claudeOrder.includes(current.identity) ? current : undefined;
-  const pays = current !== undefined && !unsure ? payLabel(current.kind) : undefined;
+  const pays = current !== undefined && !unsure && !antigravity ? payLabel(current.kind) : undefined;
   const hub = agent !== undefined && machine !== undefined && (fleet?.held[machine.id]?.hub ?? []).length > 0;
   const menu = !gatewayed && current !== undefined && machine !== undefined && choosing;
   const refusal = antigravity ? undefined : refusalOf(start.error);
-  const SignInAgain = codex || grok ? AddAccount : AddClaudeAccount;
+  const SignInAgain = codex || grok || antigravity ? AddAccount : AddClaudeAccount;
 
   const change = (next: boolean) => {
     sending.current?.abort();
@@ -352,7 +357,7 @@ export function NewSession({
   };
   const pinShown = () => {
     setWanted(provider);
-    if (named) setAccount({ provider, identity: named.identity });
+    if (named && (!antigravity || takesAntigravityAccounts(antigravity))) setAccount({ provider, identity: named.identity });
   };
   const send = (tryAgain: boolean) => {
     if (start.isPending || nameless || antigravityBlocked) return;
@@ -361,7 +366,7 @@ export function NewSession({
       model: agent ? agent.model.trim() : chosenModel,
       ...(agent ? { provider } : {}),
       ...(chosenEffort === undefined ? {} : { effort: chosenEffort }),
-      ...(named === undefined || gatewayed || !choosing ? {} : { account: named.identity }),
+      ...(named === undefined || gatewayed || !choosing || (antigravity && !added) ? {} : { account: named.identity }),
       ...(tryAgain && choosing && !gatewayed ? { try_again: true } : {}),
     };
     pinShown();
@@ -384,8 +389,10 @@ export function NewSession({
     if (locked) return;
     if (next === provider) return pinShown();
     setWanted(next);
-    if (next !== "antigravity" && account?.provider !== next) {
-      const identity = defaultAccount(next, unpicked, starts)?.identity;
+    const agy = next === "antigravity" ? on.agents.antigravity : undefined;
+    const listed = agy && machine && takesAntigravityAccounts(agy) ? antigravityLogins(accountsRead(fleet), agy, machine.id) : undefined;
+    if ((next !== "antigravity" || listed) && account?.provider !== next) {
+      const identity = listed ? antigravityLogin(listed, undefined)?.identity : defaultAccount(next, unpicked, starts)?.identity;
       setAccount(identity === undefined ? undefined : { provider: next, identity });
     }
     start.reset();
@@ -467,23 +474,30 @@ export function NewSession({
                   onModel={pickModel}
                   onEffort={codex ? setCodexEffort : grok ? setGrokEffort : setEffort}
                 />
-                {antigravity && machine ? (
+                {antigravity && machine && login && !takesAntigravityAccounts(antigravity) ? (
                   <StaticAccount>{antigravityPays(machine.name)}</StaticAccount>
                 ) : gatewayed ? (
                   <StaticAccount>Gateway</StaticAccount>
                 ) : current && machine && !choosing ? (
                   !unsure && <StaticAccount pays={pays}>{`${current.email} (automatic)`}</StaticAccount>
-                ) : current && machine ? (
-                  <AccountMenu machine={machine.name} signed={signed} current={unsure ? undefined : current} pays={pays} automatic={!grok && picked === undefined} open={menuOpen} disabled={locked} onOpenChange={setMenuOpen} onPick={pickAccount} />
+                ) : (current || antigravity) && machine ? (
+                  <AccountMenu machine={machine.name} signed={signed} current={unsure ? undefined : current} pays={pays} automatic={!grok && !antigravity && picked === undefined} open={menuOpen} disabled={locked} onOpenChange={setMenuOpen} onPick={pickAccount} />
                 ) : machine && !grok ? (
                   <StaticAccount>{`None signed in on ${machine.name}`}</StaticAccount>
                 ) : null}
                 {unsure && !gatewayed && (
                   <p className="w-full text-[12px] leading-[17px] text-(--set-muted)">{`This machine's own Claude login if it has one that is not disabled or removed in Foundry, otherwise ${unsure.email} (API key).${choosing ? " Pick an account to be sure." : ""}`}</p>
                 )}
+                {added && <p className="w-full text-[12px] leading-[17px] text-(--set-muted)">{ANTIGRAVITY_OWN_SETTINGS}</p>}
                 {hub && <p className="w-full text-[12px] leading-[17px] text-(--set-muted)">{antigravity ? ANTIGRAVITY_SKILLS : grok ? GROK_SKILLS : CODEX_SKILLS}</p>}
               </Field>
-              {antigravityBlocked && machine && <AntigravityNotice refusal={antigravityBlocked} onSignIn={() => antigravitySignIn.signIn(machine)} />}
+              {antigravityBlocked && machine && (
+                <AntigravityNotice
+                  refusal={antigravityBlocked}
+                  again={added !== undefined}
+                  onSignIn={() => (added ? setSigningIn({ provider: "antigravity", selected: machine.id, email: added.email }) : antigravitySignIn.signIn(machine))}
+                />
+              )}
               {grokBlocked && machine && !refusal && (
                 <GrokNotice
                   refusal={grokBlocked}

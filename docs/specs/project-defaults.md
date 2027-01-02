@@ -2,7 +2,7 @@
 
 Status: approved by council 2026-12-30 (claude, codex, gemini, glmu and grok, on option D). See [docs/specs/README.md](README.md) for build status.
 
-Settings → Projects sets five things once for every project and lets a project override any of them: GitHub login, Factory, Priority, Model and Effort. A project that follows a default follows its later changes too. [P3-settings.md](P3-settings.md) says what the page shows. This page says what is stored and who keeps it true.
+Settings → Projects sets five things once for every project and lets a project override any of them: GitHub login, Factory, Priority, Model and Effort. A sixth, Council review, has its default on Settings → Council Review Gate and its row on a project's page ([council-decisions.md](council-decisions.md), CD5). A project that follows a default follows its later changes too. [P3-settings.md](P3-settings.md) says what the page shows. This page says what is stored and who keeps it true.
 
 ## Rules
 

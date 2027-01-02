@@ -352,6 +352,7 @@ fn merges_of(
         director: "",
         credential: None,
         app_to_install: None,
+        app_lacks_actions: false,
         project: &rig.project,
         lease: &rig.lease,
         guard: rig.guard.as_ref(),

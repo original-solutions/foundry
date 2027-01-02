@@ -1,5 +1,5 @@
 import { post, refused, type MachineHeld } from "./api";
-import { AGENT_PROVIDERS_SINCE, ANTIGRAVITY_OLDEST_VERSION, ANTIGRAVITY_SINCE, EFFORTS, GROK_OLDEST_VERSION, GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE, KNOWN_MODELS } from "./generated/limits";
+import { AGENT_PROVIDERS_SINCE, ANTIGRAVITY_ACCOUNTS_OPEN, ANTIGRAVITY_ACCOUNTS_SINCE, ANTIGRAVITY_OLDEST_VERSION, ANTIGRAVITY_SINCE, EFFORTS, GROK_OLDEST_VERSION, GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE, KNOWN_MODELS } from "./generated/limits";
 import type { SignInStarted } from "./generated/rest";
 import type { AccountKind, AccountRecord, AccountSettings, AccountStatus, AgentHeld, AgentHeldModel, GatewayUrlSource, IdentityKey, Plan, Provider, SessionDefaults } from "./generated/wire";
 import { Unconfirmed } from "./machineSecrets";
@@ -54,6 +54,9 @@ export function groupAccounts(records: AccountRecord[] | undefined, settings: Ac
 }
 
 const heldGrok = (record: AccountRecord) => record.provider === "grok" && !record.removed;
+
+const heldOn = (provider: Provider, records: AccountRecord[] | undefined, machine: string): AccountRecord[] =>
+  (records ?? []).filter((record) => record.provider === provider && !record.removed && record.owner === machine).sort((a, b) => a.email.localeCompare(b.email) || (a.identity < b.identity ? -1 : 1));
 
 const enabledOf = (provider: Provider, records: AccountRecord[] | undefined, settings: AccountSettings | undefined) => groupAccounts(records, settings, undefined, provider).enabled;
 
@@ -127,10 +130,10 @@ const UNREAD_ANTIGRAVITY: AgentHeld = { provider: "antigravity" };
 export const antigravityOn = (fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn =>
   agentSince("antigravity", ANTIGRAVITY_SINCE, UNREAD_ANTIGRAVITY, fleet, here, machine);
 
-export const antigravityInUse = (fleet: AgentFleet, here: string | undefined, machines: readonly { id: string }[]): boolean =>
+export const antigravityInUse = (fleet: AgentFleet & { accounts?: AccountRecord[] }, here: string | undefined, machines: readonly { id: string }[]): boolean =>
   machines.some((m) => {
     const on = antigravityOn(fleet, here, m.id);
-    return typeof on === "object" && on.signed_in === true;
+    return typeof on === "object" && (on.signed_in === true || antigravityAccounts(fleet.accounts, on, m.id).some((account) => account.status === "ready"));
   });
 
 export const grokOn = (fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn =>
@@ -204,6 +207,8 @@ export const providerOn = ({ agents }: AgentsOn, wanted: SessionProvider): Sessi
 
 export const antigravityPick = (reported: AgentHeldModel[] | undefined, model: string | undefined): CodexPick => ({ ...codexPick(reported, model, undefined), efforts: [] });
 
+export const grokPick = (reported: AgentHeldModel[] | undefined, model: string | undefined, effort: string | undefined): CodexPick => ({ ...codexPick(undefined, model, effort), models: (reported ?? []).map((m) => m.model) });
+
 export const antigravityPays = (machine: string) => `Google account on ${machine}`;
 
 function olderThan(version: string, least: string): boolean {
@@ -223,17 +228,45 @@ export interface AntigravityRefusal {
   signIn?: true;
 }
 
-export function antigravityRefusal(agent: AgentHeld, machine: string): AntigravityRefusal | undefined {
+export const MACHINE_LOGIN = "Machine login";
+
+export const ANTIGRAVITY_OWN_SETTINGS = "This account has its own Antigravity settings and skills.";
+
+export const takesAntigravityAccounts = (agent: AgentHeld | undefined): boolean => ANTIGRAVITY_ACCOUNTS_OPEN && agent?.accounts === true;
+
+export const antigravityAccounts = (records: AccountRecord[] | undefined, agent: AgentHeld | undefined, machine: string): AccountRecord[] =>
+  takesAntigravityAccounts(agent) ? heldOn("antigravity", records, machine) : [];
+
+export type AntigravityLogin = Pick<AccountRecord, "identity" | "email" | "status">;
+
+const machineLogin = ({ signed_in }: AgentHeld): AntigravityLogin => ({
+  identity: MACHINE_LOGIN,
+  email: MACHINE_LOGIN,
+  status: signed_in === undefined ? "unknown" : signed_in ? "ready" : "signed_out",
+});
+
+export const antigravityLogins = (records: AccountRecord[] | undefined, agent: AgentHeld, machine: string): AntigravityLogin[] => [machineLogin(agent), ...antigravityAccounts(records, agent, machine)];
+
+export function antigravityLogin(logins: AntigravityLogin[], picked: IdentityKey | undefined): AntigravityLogin | null {
+  if (picked !== undefined) return logins.find((login) => login.identity === picked) ?? null;
+  const [own = null, ...added] = logins;
+  return own?.status === "signed_out" ? (added.find((login) => login.status === "ready") ?? own) : own;
+}
+
+export const addedLogin = (login: AntigravityLogin | null | undefined): AntigravityLogin | undefined => (login && login.identity !== MACHINE_LOGIN ? login : undefined);
+
+export function antigravityRefusal(agent: AgentHeld, machine: string, login: AntigravityLogin | null = machineLogin(agent)): AntigravityRefusal | undefined {
   if (agent.version !== undefined && olderThan(agent.version, ANTIGRAVITY_OLDEST_VERSION)) {
     return { words: `Antigravity CLI on ${machine} is ${agent.version}. Foundry needs ${ANTIGRAVITY_OLDEST_VERSION} or later. Run \`agy update\` there.` };
   }
-  return agent.signed_in === false ? { words: `Antigravity is not signed in on ${machine}.`, signIn: true } : undefined;
+  if (login === null) return { words: `No Antigravity account on ${machine}.` };
+  if (login.status !== "signed_out") return undefined;
+  return { words: addedLogin(login) ? `${login.email} is signed out on ${machine}.` : `Antigravity is not signed in on ${machine}.`, signIn: true };
 }
 
 export const GROK_HELP = "A Grok plan runs the sessions you start on this machine, and council seats set to Grok, which start on their own. Use your own plan: xAI does not allow an account to be shared.";
 
-export const grokAccounts = (records: AccountRecord[] | undefined, machine: string): AccountRecord[] =>
-  (records ?? []).filter((record) => heldGrok(record) && record.owner === machine).sort((a, b) => a.email.localeCompare(b.email) || (a.identity < b.identity ? -1 : 1));
+export const grokAccounts = (records: AccountRecord[] | undefined, machine: string): AccountRecord[] => heldOn("grok", records, machine);
 
 export interface GrokRefusal {
   words: string;
@@ -315,7 +348,7 @@ export function defaultProvider({ on: { agents }, here, machine, name, accounts,
   const { codex, antigravity, grok } = agents;
   const namesModel = (agent: AgentHeld) => (agent.models ?? []).length > 0;
   if (codex && namesModel(codex) && startableCodex(machine, accounts, settings).length > 0) return "codex";
-  if (antigravity && namesModel(antigravity) && antigravityRefusal(antigravity, name) === undefined) return "antigravity";
+  if (antigravity && namesModel(antigravity) && antigravityRefusal(antigravity, name, antigravityLogin(antigravityLogins(accounts, antigravity, machine), undefined)) === undefined) return "antigravity";
   return grok && startableGrok(grok, machine, name, accounts, settings) ? "grok" : "claude";
 }
 
@@ -373,13 +406,29 @@ export const saveOrder = (order: IdentityKey[], provider: Provider = "claude") =
 
 export const sendAction = (action: AccountAction, identity: IdentityKey, provider: Provider = "claude") => send(`/api/accounts/${action}`, { provider, identity });
 
+export type AntigravityAccountsOn = "older" | "missing" | "closed" | "open";
+
+export function antigravityAccountsOn(fleet: AgentFleet | undefined, here: string | undefined, machine: string): AntigravityAccountsOn {
+  if (!speaksSince(ANTIGRAVITY_ACCOUNTS_SINCE, fleet, here, machine)) return "older";
+  const on = antigravityOn(fleet, here, machine);
+  if (on === "missing") return "missing";
+  return typeof on === "object" && takesAntigravityAccounts(on) ? "open" : "closed";
+}
+
+export const ANTIGRAVITY_ACCOUNT_HELP = "Use accounts that are your own. Foundry does not switch accounts when one reaches its limit.";
+
+export const olderForAntigravityAccounts = (machine: string) => `${machine} runs an older Foundry, which has one Antigravity login. Update it first.`;
+
+export const machineLoginTaken = (label: string): string | undefined =>
+  label.trim().toLowerCase() === MACHINE_LOGIN.toLowerCase() ? `${MACHINE_LOGIN} is the name of this machine's own sign-in. Type another name.` : undefined;
+
 export const saveDefaults = (defaults: SessionDefaults) => send("/api/accounts/defaults", defaults);
 
 export type { SignInStarted };
 
 export type SignInOutcome = { state: "pending" } | { state: "machine_signed_in" } | { state: "signed_in"; email: string; plan?: Plan } | { state: "duplicate"; email: string } | { state: "failed"; reason: string };
 
-export type SignInRequest = { provider: "claude" } | { provider: "antigravity" } | { provider: "codex" | "grok"; label: string; device_auth?: true };
+export type SignInRequest = { provider: "claude" } | { provider: "antigravity"; label?: string } | { provider: "codex" | "grok"; label: string; device_auth?: true };
 
 export interface KeyRequest {
   provider: Provider;

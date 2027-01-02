@@ -4118,7 +4118,7 @@ factory:
             assert_eq!(on.len(), 2, "{on:?}");
         }
 
-        fn jobs_behind(tree: &Value, job: &str, seen: &mut BTreeSet<String>) {
+        pub(super) fn jobs_behind(tree: &Value, job: &str, seen: &mut BTreeSet<String>) {
             if !seen.insert(job.to_string()) {
                 return;
             }
@@ -4318,6 +4318,146 @@ factory:
             );
             assert!(shapes.contains(&Some(false)), "{QUEUE_BUILD_BRANCHES:?}");
             assert!(shapes.contains(&Some(true)), "{QUEUE_BUILD_BRANCHES:?}");
+        }
+    }
+
+    mod required_check_failures {
+        use super::a_merge_queue_candidate::jobs_behind;
+        use super::*;
+
+        const CONFIG: &str = include_str!("../../../../.dw/config.yml");
+        const CHECK: &str = include_str!("../../../../.github/workflows/check.yml");
+        const SETUP: &str = include_str!("../../../../.github/actions/setup/action.yml");
+
+        fn hides_failure(node: &Value) -> bool {
+            node.get("continue-on-error")
+                .is_some_and(|value| value.as_bool() != Some(false))
+        }
+
+        fn hidden_steps(owner: &str, steps: &Value) -> Vec<String> {
+            let steps = steps
+                .as_sequence()
+                .unwrap_or_else(|| panic!("{owner} has no steps"));
+            let hidden = steps
+                .iter()
+                .enumerate()
+                .filter(|(_, step)| hides_failure(step));
+            hidden
+                .map(|(index, step)| {
+                    let name = ["name", "run", "uses"]
+                        .iter()
+                        .find_map(|key| step[*key].as_str());
+                    format!("{owner}: {}", name.unwrap_or(&index.to_string()))
+                })
+                .collect()
+        }
+
+        fn hidden_in_setup(action: &str) -> Vec<String> {
+            let tree: Value = serde_yaml_ng::from_str(action).unwrap();
+            hidden_steps("setup", &tree["runs"]["steps"])
+        }
+
+        fn hidden_failures(workflow: &str) -> Vec<String> {
+            let tree: Value = serde_yaml_ng::from_str(workflow).unwrap();
+            let mut jobs = BTreeSet::new();
+            for check in parse(CONFIG).unwrap().required_checks {
+                jobs_behind(&tree, check.split(" (").next().unwrap(), &mut jobs);
+            }
+            let mut found = Vec::new();
+            for job in jobs {
+                let node = &tree["jobs"][job.as_str()];
+                if hides_failure(node) {
+                    found.push(job.clone());
+                }
+                found.extend(hidden_steps(&job, &node["steps"]));
+            }
+            found
+        }
+
+        fn with_a_prerequisite(needs: &str) -> String {
+            let workflow = mutated(
+                "\n  lint:\n    needs: changes\n",
+                &format!("\n  lint:\n    needs: {needs}\n"),
+            );
+            workflow.replacen(
+                "\njobs:\n",
+                "\njobs:\n  extra:\n    runs-on: ubuntu-latest\n    continue-on-error: true\n    steps:\n      - run: exit 1\n",
+                1,
+            )
+        }
+
+        fn mutated(from: &str, to: &str) -> String {
+            assert_eq!(CHECK.matches(from).count(), 1, "{from}");
+            CHECK.replacen(from, to, 1)
+        }
+
+        #[test]
+        fn no_required_check_goes_green_over_a_failure() {
+            assert_eq!(hidden_failures(CHECK), Vec::<String>::new());
+        }
+
+        #[test]
+        fn no_step_of_the_setup_action_goes_green_over_a_failure() {
+            assert_eq!(hidden_in_setup(SETUP), Vec::<String>::new());
+            let step = "\n      run: cargo fetch --locked";
+            assert_eq!(SETUP.matches(step).count(), 1);
+            let action = SETUP.replacen(step, &format!("\n      continue-on-error: true{step}"), 1);
+            assert_eq!(hidden_in_setup(&action), ["setup: cargo fetch --locked"]);
+        }
+
+        #[test]
+        fn the_setup_action_is_the_only_local_one() {
+            let tree: Value = serde_yaml_ng::from_str(CHECK).unwrap();
+            let jobs = tree["jobs"].as_mapping().unwrap();
+            let steps = jobs
+                .values()
+                .flat_map(|job| job["steps"].as_sequence().into_iter().flatten());
+            let local: BTreeSet<&str> = steps
+                .filter_map(|step| step["uses"].as_str())
+                .filter(|uses| uses.starts_with("./"))
+                .collect();
+            assert_eq!(local, BTreeSet::from(["./.github/actions/setup"]));
+        }
+
+        #[test]
+        fn a_job_only_a_required_check_needs_is_read_too() {
+            for needs in ["extra", "[changes, extra]"] {
+                assert_eq!(
+                    hidden_failures(&with_a_prerequisite(needs)),
+                    ["extra"],
+                    "{needs}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_job_that_continues_on_error_is_found() {
+            for job in ["changes", "lint", "test", "macos-check"] {
+                let header = format!("\n  {job}:\n");
+                let workflow = mutated(&header, &format!("{header}    continue-on-error: true\n"));
+                assert_eq!(hidden_failures(&workflow), [job]);
+            }
+        }
+
+        #[test]
+        fn a_work_step_that_continues_on_error_is_found() {
+            let step = "\n        run: cargo fmt --all --check\n";
+            for value in ["true", "${{ github.event_name == 'push' }}", "'false'"] {
+                let workflow =
+                    mutated(step, &format!("{step}        continue-on-error: {value}\n"));
+                assert_eq!(
+                    hidden_failures(&workflow),
+                    ["lint: cargo fmt --all --check"],
+                    "{value}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_step_that_says_it_stops_on_error_is_allowed() {
+            let step = "\n        run: cargo fmt --all --check\n";
+            let workflow = mutated(step, &format!("{step}        continue-on-error: false\n"));
+            assert_eq!(hidden_failures(&workflow), Vec::<String>::new());
         }
     }
 

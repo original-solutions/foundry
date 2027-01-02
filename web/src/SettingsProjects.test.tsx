@@ -1,15 +1,16 @@
+import { onlineManager } from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type FactoryStatus, type MachineHeld, type Project, type ProjectFactory, type ProjectHost, type VimsHost } from "./api";
 import type { FactoryOverview } from "./generated/rest";
-import type { ActingAs, FactorySettings, HostKind } from "./generated/wire";
+import type { ActingAs, CouncilGate, FactorySettings, HostKind } from "./generated/wire";
 import { cardKey } from "./cards";
 import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState, fleet, type MachineView } from "./fleet";
-import { BUILDER_SINCE, FACTORY_DEFAULTS, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE } from "./generated/limits";
+import { BUILDER_SINCE, COUNCIL_GATE_SINCE, FACTORY_DEFAULTS, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE } from "./generated/limits";
 import { SETTING_HELP } from "./projectFields";
 import { SettingsProjects } from "./SettingsProjects";
 import { browserZone, slotText } from "./scheduleApi";
@@ -44,6 +45,7 @@ type Given = {
   projects?: Project[];
   seq?: number;
   dismissed?: string[];
+  council?: CouncilGate;
 };
 let setGiven: (change: Partial<Given>) => void = () => {};
 
@@ -55,7 +57,7 @@ function Harness({ initial }: { initial: Given }) {
   const state = {
     ...emptyState,
     synced: true,
-    settings: settings({ projects: given.projects ?? projects, ...(given.seq !== undefined && { seq: given.seq }), ...(given.vims && { host: { vims: given.vims } }), ...(given.projectHost && { project_host: given.projectHost }), ...(given.fleetFactory && { factory: given.fleetFactory }), ...(given.dismissed && { dismissed: given.dismissed }) }),
+    settings: settings({ projects: given.projects ?? projects, ...(given.council && { council: { gate: given.council } }), ...(given.seq !== undefined && { seq: given.seq }), ...(given.vims && { host: { vims: given.vims } }), ...(given.projectHost && { project_host: given.projectHost }), ...(given.fleetFactory && { factory: given.fleetFactory }), ...(given.dismissed && { dismissed: given.dismissed }) }),
     held: given.held ?? { m0: held(LOGINS) },
     factory: given.statuses,
   };
@@ -2461,10 +2463,10 @@ describe("SettingsProjects setting access", () => {
     protocols: { [PEER]: coordinator },
   });
 
-  async function behind(coordinator: number, open?: string, fleet?: typeof seeded) {
+  async function behind(coordinator: number, open?: string, fleet?: typeof seeded, factory = fleet ? following : both) {
     const calls = mockFetch();
     await renderApp(
-      <FactoryContext.Provider value={fleet ? following : both}>
+      <FactoryContext.Provider value={factory}>
         <SettingsProjects {...pageProps({ state: lockedState(coordinator, fleet), machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />
       </FactoryContext.Provider>,
     );
@@ -2644,6 +2646,402 @@ describe("SettingsProjects setting access", () => {
       const before = line();
       choose("foundry", "Build workflow", "quick-build");
       expect(line()).toBe(before);
+    });
+  });
+
+  describe("a project's council review", () => {
+    const row = () => settingRow("foundry", "Council review");
+    const ownGate = (council_gate: CouncilGate) => ({ ...both, p2: { ...both.p2, council_gate } });
+    const inFile = (review: object) => ({ "GET /api/projects/p2/factory-config": () => json(200, { text: "", head: "", branch: "main", errors: [], ...review }) });
+    const save = () => fireEvent.click(within(bar()!).getByRole("button", { name: "Save 1 change" }));
+    const showRead = async (given: Given) => {
+      if (!vi.isMockFunction(globalThis.fetch)) fakeDaemon(inFile({}));
+      await show(given, "foundry");
+      await waitFor(() => expect(within(row()).queryByText("Checking .dw/config.yml…")).toBeNull());
+    };
+    const unread = "Foundry could not read .dw/config.yml, which may set this.";
+    const counts = () => within(block("foundry")).getByText(/inherited settings?$/).textContent;
+    const checking = "Checking .dw/config.yml…";
+    const override = () => within(row()).getByRole<HTMLButtonElement>("button", { name: "Override Council review" });
+    const reset = () => within(block("foundry")).getByRole<HTMLButtonElement>("button", { name: "Reset all to defaults" });
+    const settle = () => act(() => new Promise((settled) => setTimeout(settled, 0)));
+    const fileRead = () => waitFor(() => expect(within(row()).queryByText(checking)).toBeNull());
+
+    it("sits under Effort and follows the value for all projects", async () => {
+      await showRead({ factory: both, council: "advises" });
+      expect(row().previousElementSibling).toBe(settingRow("foundry", "Effort"));
+      expect(within(row()).getByText("Advises")).toBeDefined();
+      expect(within(row()).getByText("Inherited")).toBeDefined();
+      expect(control("foundry", "Council review")).toBeNull();
+    });
+
+    it("is off for all projects until the council's page says otherwise", async () => {
+      await showRead({ factory: both });
+      expect(within(row()).getByText("Off")).toBeDefined();
+    });
+
+    it("starts an override at the value for all projects, and sends it alone", async () => {
+      const { calls } = fakeDaemon(inFile({}), json(200, { factory: ownGate("advises").p2 }));
+      await showRead({ factory: both, council: "advises" });
+      press("foundry", "Council review", "Override");
+      const pick = control("foundry", "Council review")!;
+      expect(pick.value).toBe("advises");
+      expect(Array.from(pick.options).map((o) => [o.value, o.label])).toEqual([
+        ["off", "Off"],
+        ["advises", "Advises"],
+      ]);
+      save();
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0].body).toEqual({ on: true, paused: false, logins: ["ops"], council_gate: "advises" });
+    });
+
+    it("keeps a value equal to the default as the project's own", async () => {
+      await showRead({ factory: ownGate("advises"), council: "advises" });
+      expect(control("foundry", "Council review")!.value).toBe("advises");
+      expect(within(row()).queryByText("Inherited")).toBeNull();
+    });
+
+    it("is sent empty when the project goes back to the default", async () => {
+      const { calls } = fakeDaemon(inFile({}), json(200, { factory: both.p2 }));
+      await showRead({ factory: ownGate("off"), council: "advises" });
+      press("foundry", "Council review", "Use default");
+      expect(within(row()).getByText("Inherited")).toBeDefined();
+      save();
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0].body).toEqual({ on: true, paused: false, logins: ["ops"], council_gate: "" });
+    });
+
+    it("is not sent when another setting is saved", async () => {
+      const { calls } = fakeDaemon(inFile({}), json(200, { factory: ownGate("off").p2 }));
+      await showRead({ factory: ownGate("off") });
+      choose("foundry", "Priority", "high");
+      save();
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0].body).not.toHaveProperty("council_gate");
+    });
+
+    it("counts as an override, and resets with the others", async () => {
+      await showRead({ factory: both });
+      const before = Number(counts()!.match(/^\d+/)![0]);
+      press("foundry", "Council review", "Override");
+      expect(counts()).toMatch(new RegExp(`^${before + 1} override`));
+      fireEvent.click(within(block("foundry")).getByRole("button", { name: "Reset all to defaults" }));
+      expect(within(row()).getByText("Inherited")).toBeDefined();
+    });
+
+    it("shows the daemon's refusal in its own row", async () => {
+      fakeDaemon(inFile({}), json(422, { error: "The council cannot answer questions: it needs two members.", field: "council_gate" }));
+      await showRead({ factory: both });
+      press("foundry", "Council review", "Override");
+      choose("foundry", "Council review", "advises");
+      save();
+      expect(await within(row()).findByText(/it needs two members\./)).toBeDefined();
+    });
+
+    it("holds Reset all to defaults while the acting coordinator is too old for the project's own value", async () => {
+      await behind(COUNCIL_GATE_SINCE - 1, "foundry", undefined, ownGate("off"));
+      await waitFor(() => expect(within(row()).getByText(/council's gate/)).toBeDefined());
+      await fileRead();
+      expect(within(row()).queryByText(unread)).toBeNull();
+      const back = within(row()).getByRole<HTMLButtonElement>("button", { name: /^Use default/ });
+      expect([reset().disabled, back.disabled, control("foundry", "Council review")!.disabled]).toEqual([true, true, true]);
+      fireEvent.click(reset());
+      expect(bar()).toBeNull();
+      expect(control("foundry", "Council review")!.value).toBe("off");
+    });
+
+    it("cannot be changed while the acting coordinator is too old for it", async () => {
+      await behind(COUNCIL_GATE_SINCE - 1, "foundry");
+      await fileRead();
+      expect(within(row()).queryByText(unread)).toBeNull();
+      expect(within(row()).getByText("Inherited")).toBeDefined();
+      expect(override().disabled).toBe(true);
+      expect(within(row()).getByText(/council's gate/)).toBeDefined();
+    });
+
+    it.each([
+      ["council", "Decides"],
+      ["shadow", "Advises"],
+      ["review-gate", "Off"],
+      ["off", "No review"],
+    ])("shows a file's %s as %s, with no button", async (review, label) => {
+      fakeDaemon(inFile({ review, review_set: true }));
+      await show({ factory: ownGate("off"), council: "advises" }, "foundry");
+      const source = await within(row()).findByText("Set in .dw/config.yml");
+      expect(source.previousElementSibling!.textContent).toBe(label);
+      expect(within(row()).queryByRole("button")).toBeNull();
+      expect(within(row()).queryByRole("combobox")).toBeNull();
+    });
+
+    it("says when a project has no review for the council to join", async () => {
+      fakeDaemon(inFile({ review: "off" }));
+      await show({ factory: both, council: "advises" }, "foundry");
+      expect(await within(row()).findByText("This project has no review.")).toBeDefined();
+    });
+
+    it("says the file could not be read, and not that it sets nothing", async () => {
+      fakeDaemon({ "GET /api/projects/p2/factory-config": () => json(502, { error: "GitHub did not answer" }) });
+      await show({ factory: both, council: "advises" }, "foundry");
+      expect(await within(row()).findByText(unread)).toBeDefined();
+      expect(within(row()).queryByText("Inherited")).toBeNull();
+      expect(within(row()).getByRole<HTMLButtonElement>("button", { name: "Override Council review" }).disabled).toBe(true);
+    });
+
+    it("keeps a project's own value in sight, and locked, when the file could not be read", async () => {
+      fakeDaemon({ "GET /api/projects/p2/factory-config": () => json(502, { error: "GitHub did not answer" }) });
+      await show({ factory: ownGate("off"), council: "advises" }, "foundry");
+      expect(await within(row()).findByText(unread)).toBeDefined();
+      expect(control("foundry", "Council review")!.value).toBe("off");
+      expect(control("foundry", "Council review")!.disabled).toBe(true);
+    });
+
+    it("waits for the file before it offers a change", async () => {
+      fakeDaemon({ "GET /api/projects/p2/factory-config": () => new Promise<Response>(() => {}) });
+      await show({ factory: both, council: "advises" }, "foundry");
+      expect(within(row()).getByText("Checking .dw/config.yml…")).toBeDefined();
+      expect(within(row()).queryByText("Inherited")).toBeNull();
+      expect(within(row()).getByRole<HTMLButtonElement>("button", { name: "Override Council review" }).disabled).toBe(true);
+    });
+
+    it("holds Reset all to defaults over the project's own value while the file is unread", async () => {
+      fakeDaemon({ "GET /api/projects/p2/factory-config": () => json(502, { error: "GitHub did not answer" }) });
+      await show({ factory: ownGate("off"), council: "advises" }, "foundry");
+      expect(reset().disabled).toBe(true);
+      await within(row()).findByText(unread);
+      expect(reset().disabled).toBe(true);
+      fireEvent.click(reset());
+      expect(bar()).toBeNull();
+      expect(control("foundry", "Council review")!.value).toBe("off");
+    });
+
+    it("leaves a value the file replaces out of the count and out of Reset all to defaults", async () => {
+      fakeDaemon(inFile({ review: "shadow", review_set: true }));
+      await show({ factory: both, council: "advises" }, "foundry");
+      await within(row()).findByText("Set in .dw/config.yml");
+      const without = counts();
+      await toList();
+      cleanup();
+      fakeDaemon(inFile({ review: "shadow", review_set: true }));
+      await show({ factory: ownGate("off"), council: "advises" }, "foundry");
+      await within(row()).findByText("Set in .dw/config.yml");
+      expect(counts()).toBe(without);
+      choose("foundry", "Priority", "high");
+      fireEvent.click(reset());
+      expect(within(bar()!).queryByText(/Council review/)).toBeNull();
+    });
+
+    it("says why the file could not be read, and reads it again on Try again", async () => {
+      const reason = "foundry has no factory login, so its factory config cannot be read or changed: add one in its factory settings";
+      let login = false;
+      fakeDaemon({ "GET /api/projects/p2/factory-config": () => (login ? json(200, { text: "", head: "", branch: "main", errors: [] }) : json(409, { error: reason })) });
+      await show({ factory: both, council: "advises" }, "foundry");
+      expect(await within(row()).findByText(reason)).toBeDefined();
+      expect(override().disabled).toBe(true);
+      login = true;
+      fireEvent.click(within(row()).getByRole("button", { name: "Try again" }));
+      expect(await within(row()).findByText("Inherited")).toBeDefined();
+      expect(within(row()).queryByText(reason)).toBeNull();
+      expect(override().disabled).toBe(false);
+    });
+
+    it("does not call the value inherited, or let it change, while the file does not load", async () => {
+      fakeDaemon(inFile({ text: "factory: [", errors: [{ message: "did not find expected node content" }] }));
+      await show({ factory: both, council: "advises" }, "foundry");
+      expect(await within(row()).findByText(".dw/config.yml does not load, so Foundry cannot tell whether it sets this.")).toBeDefined();
+      expect(within(row()).queryByText("Inherited")).toBeNull();
+      expect(override().disabled).toBe(true);
+    });
+
+    const heldReads = () => {
+      const answers: ((reply: Response) => void)[] = [];
+      fakeDaemon({ "GET /api/projects/p2/factory-config": () => new Promise<Response>((answer) => answers.push(answer)) });
+      const reply = async (nth: number, status: number, body: object) => {
+        await waitFor(() => expect(answers).toHaveLength(nth));
+        await act(async () => answers[nth - 1](json(status, body)));
+      };
+      return { answers, reply };
+    };
+    const config = { text: "", head: "", branch: "main", errors: [] };
+    const tryAgain = () => within(row()).findByRole("button", { name: "Try again" });
+    const statuses = () => within(row()).getAllByRole("status").map((region) => region.textContent).join("");
+
+    it("reads a file that does not load again on Try again, and says so while it does", async () => {
+      const { answers, reply } = heldReads();
+      await show({ factory: both, council: "advises" }, "foundry");
+      await reply(1, 200, { ...config, text: "factory: [", errors: [{ message: "did not find expected node content" }] });
+      const again = await tryAgain();
+      expect(statuses()).toBe(".dw/config.yml does not load, so Foundry cannot tell whether it sets this.");
+      again.focus();
+      fireEvent.click(again);
+      await within(row()).findByText(checking);
+      expect(statuses()).toBe(checking);
+      expect(document.activeElement).toBe(again);
+      expect(again.getAttribute("aria-disabled")).toBe("true");
+      expect(override().disabled).toBe(true);
+      await reply(2, 200, config);
+      expect(await within(row()).findByText("Inherited")).toBeDefined();
+      expect(override().disabled).toBe(false);
+      expect(answers).toHaveLength(2);
+    });
+
+    it.each([
+      ["does not set the value", {}, "Foundry read .dw/config.yml. It does not set this."],
+      ["sets the value", { review: "shadow", review_set: true }, "Foundry read .dw/config.yml. It sets this."],
+    ])("moves the focus to the row and announces the result when Try again finds the file %s", async (_, review, result) => {
+      const { reply } = heldReads();
+      await show({ factory: both, council: "advises" }, "foundry");
+      const region = within(row()).getAllByRole("status")[0];
+      await reply(1, 502, { error: "GitHub did not answer" });
+      const again = await tryAgain();
+      again.focus();
+      fireEvent.click(again);
+      await reply(2, 200, { ...config, ...review });
+      await waitFor(() => expect(within(row()).queryByRole("button", { name: "Try again" })).toBeNull());
+      expect(document.activeElement).toBe(row());
+      expect(within(row()).getByRole("status")).toBe(region);
+      expect(region.textContent).toBe(result);
+    });
+
+    it("keeps one project's Try again out of the next project, which is not on GitHub", async () => {
+      const { reply } = heldReads();
+      await show({ factory: both, council: "advises" }, "foundry");
+      await reply(1, 502, { error: "GitHub did not answer" });
+      fireEvent.click(await tryAgain());
+      await reply(2, 200, config);
+      await waitFor(() => expect(statuses()).toBe("Foundry read .dw/config.yml. It does not set this."));
+      await go("demo");
+      expect(within(settingRow("demo", "Council review")).getByRole("status").textContent).toBe("");
+    });
+
+    it("keeps one project's Try again out of the next project's first read", async () => {
+      const answers: ((reply: Response) => void)[] = [];
+      fakeDaemon({
+        "GET /api/projects/p2/factory-config": () => json(502, { error: "GitHub did not answer" }),
+        "GET /api/projects/p1/factory-config": () => new Promise<Response>((answer) => answers.push(answer)),
+      });
+      const projects: Project[] = [{ id: "p1", name: "demo", repo: "https://github.com/o/demo.git" }, { id: "p2", name: "foundry", repo: "https://github.com/o/foundry.git" }];
+      await show({ projects, factory: both, council: "advises" }, "foundry");
+      fireEvent.click(await tryAgain());
+      await go("demo");
+      const next = () => settingRow("demo", "Council review");
+      await within(next()).findByText(checking);
+      await waitFor(() => expect(answers).toHaveLength(1));
+      (document.activeElement as HTMLElement).blur();
+      expect(document.activeElement).toBe(document.body);
+      await act(async () => answers[0](json(200, config)));
+      await within(next()).findByText("Inherited");
+      expect(within(next()).getByRole("status").textContent).toBe("");
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("leaves the focus where the person moved it while Try again reads", async () => {
+      const { reply } = heldReads();
+      await show({ factory: both, council: "advises" }, "foundry");
+      await reply(1, 502, { error: "GitHub did not answer" });
+      const again = await tryAgain();
+      again.focus();
+      fireEvent.click(again);
+      const priority = control("foundry", "Priority") ?? within(settingRow("foundry", "Priority")).getByRole("button");
+      priority.focus();
+      await reply(2, 200, config);
+      await within(row()).findByText("Inherited");
+      expect(document.activeElement).toBe(priority);
+    });
+
+    it("announces nothing, and leaves the focus alone, when the first read succeeds", async () => {
+      await showRead({ factory: both, council: "advises" });
+      expect(statuses()).toBe("");
+      expect(row().contains(document.activeElement)).toBe(false);
+    });
+
+    it("follows the default in a repository with no file", async () => {
+      fakeDaemon(inFile({ text: "", errors: [{ message: ".dw/config.yml does not exist" }] }));
+      await showRead({ factory: both, council: "advises" });
+      expect(within(row()).getByText("Inherited")).toBeDefined();
+      expect(override().disabled).toBe(false);
+    });
+
+    it("can be changed at once in a project that is not on GitHub, and asks for no file", async () => {
+      const daemon = fakeDaemon({ "GET /api/projects/p1/factory-config": () => json(409, { error: "demo is not on GitHub" }) });
+      await show({ factory: both, council: "advises" }, "demo");
+      await settle();
+      const own = settingRow("demo", "Council review");
+      expect(within(own).getByText("Inherited")).toBeDefined();
+      expect(within(own).queryByText(checking)).toBeNull();
+      press("demo", "Council review", "Override");
+      expect(control("demo", "Council review")!.value).toBe("advises");
+      expect(daemon.reads.filter((c) => c.url.includes("factory-config"))).toEqual([]);
+    });
+
+    it("announces each read and its failure, and keeps the focus on Try again while it reads again", async () => {
+      const answers: ((reply: Response) => void)[] = [];
+      fakeDaemon({ "GET /api/projects/p2/factory-config": () => new Promise<Response>((answer) => answers.push(answer)) });
+      const reply = (status: number, body: object) => act(async () => answers.at(-1)!(json(status, body)));
+      await show({ factory: both, council: "advises" }, "foundry");
+      expect(within(row()).queryByRole("button", { name: "Try again" })).toBeNull();
+      const region = within(row()).getByText(checking).closest<HTMLElement>("[role=status]")!;
+      const said = () => region.textContent;
+      await waitFor(() => expect(answers).toHaveLength(1));
+      await reply(502, { error: "GitHub did not answer" });
+      await within(row()).findByText(unread);
+      expect(said()).toBe(`${unread}GitHub did not answer`);
+      const again = within(row()).getByRole("button", { name: "Try again" });
+      again.focus();
+      fireEvent.click(again);
+      await within(row()).findByText(checking);
+      await waitFor(() => expect(answers).toHaveLength(2));
+      expect(said()).toBe(checking);
+      expect(document.activeElement).toBe(again);
+      expect(again.getAttribute("aria-disabled")).toBe("true");
+      fireEvent.click(again);
+      await reply(502, { error: "GitHub is still away" });
+      await within(row()).findByText(unread);
+      expect(said()).toBe(`${unread}GitHub is still away`);
+      expect(within(row()).getAllByRole("status")).toContain(region);
+      expect(answers).toHaveLength(2);
+      expect(document.activeElement).toBe(again);
+      expect(again.getAttribute("aria-disabled")).toBeNull();
+    });
+
+    it("still says the file sets the value when a later read of it fails", async () => {
+      let answers = true;
+      const daemon = fakeDaemon({
+        "GET /api/projects/p2/factory-config": () => (answers ? json(200, { text: "", head: "", branch: "main", errors: [], review: "shadow", review_set: true }) : json(502, { error: "GitHub did not answer" })),
+      });
+      const { client } = await show({ factory: ownGate("off"), council: "advises" }, "foundry");
+      await within(row()).findByText("Set in .dw/config.yml");
+      const before = counts();
+      answers = false;
+      const asked = daemon.reads.length;
+      await act(() => client.refetchQueries({ queryKey: ["factory-config", "p2"] }));
+      await settle();
+      expect(daemon.reads.length).toBeGreaterThan(asked);
+      expect(within(row()).getByText("Set in .dw/config.yml")).toBeDefined();
+      expect(within(row()).queryByText(unread)).toBeNull();
+      expect(counts()).toBe(before);
+    });
+
+    it("stays locked while the browser is offline and the file has not been read", async () => {
+      fakeDaemon(inFile({}));
+      onlineManager.setOnline(false);
+      try {
+        await show({ factory: both, council: "advises" }, "foundry");
+        expect(within(row()).getByText(checking)).toBeDefined();
+        expect(within(row()).queryByText("Inherited")).toBeNull();
+        expect(override().disabled).toBe(true);
+      } finally {
+        act(() => onlineManager.setOnline(true));
+      }
+      expect(await within(row()).findByText("Inherited")).toBeDefined();
+      expect(override().disabled).toBe(false);
+    });
+
+    it("says nothing about the file when the file leaves the value to the page", async () => {
+      fakeDaemon(inFile({ review: "shadow" }));
+      await show({ factory: both, council: "advises" }, "foundry");
+      await waitFor(() => expect(within(row()).queryByRole("button", { name: "Override Council review" })).not.toBeNull());
+      expect(within(row()).queryByText("Set in .dw/config.yml")).toBeNull();
+      expect(within(row()).queryByText("This project has no review.")).toBeNull();
     });
   });
 

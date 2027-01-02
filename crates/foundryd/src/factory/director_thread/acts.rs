@@ -1,9 +1,10 @@
 use std::collections::{HashMap, HashSet};
+use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use foundry_proto::director_thread::{
-    DirectorAct, DirectorAction, DirectorActionState, DirectorMessageId, DirectorReply,
-    in_thread_order,
+    CouncilAsked, CouncilPlace, DirectorAct, DirectorAction, DirectorActionState, DirectorIssue,
+    DirectorMessageId, DirectorReply, in_thread_order,
 };
 use foundry_proto::factory::{
     AnswerKind, DirectorDecision, DirectorDraft, DirectorState, FactoryBody, GivenAnswer, IssueKey,
@@ -36,7 +37,13 @@ const OTHER_REPLY: &str = "Another reply to the same message was already acted o
 const NEWER_ACT: &str = "This build does not know the action.";
 const NOT_AN_ACTION: &str = "The Director has no such action.";
 pub(super) const NEVER_SETTLES: &str = "The Director never settles a review finding.";
-const NOT_A_PRESS: &str = "A message has no button.";
+const NOT_A_PRESS: &str = "The action has no button.";
+pub const MOST_QUESTIONS: usize = 3;
+const PAST_QUESTIONS: &str = "One message can ask the council at most three questions.";
+const CHOICES: RangeInclusive<usize> = 2..=4;
+const OUTSIDE: &str =
+    "The turn on a decision of the council acts only on the issues and runs its question named.";
+const NO_QUESTION: &str = "The question this turn carries out is not held here.";
 const NO_TEXT: &str = "A message needs text.";
 const LABELS: &str = "The Director sets only factory:ready and factory:proposed.";
 const PREFIXED: &str = "The Director cannot act on an issue key with a prefix yet.";
@@ -82,6 +89,16 @@ pub fn listed(reply: &str) -> Listed {
             reason: format!("The list of actions could not be read: {error}"),
         }],
     };
+    let past = actions
+        .iter_mut()
+        .filter(|act| matches!(act, DirectorAct::Council { .. }))
+        .skip(MOST_QUESTIONS);
+    for act in past {
+        *act = DirectorAct::NotTaken {
+            name: "council".to_owned(),
+            reason: PAST_QUESTIONS.to_owned(),
+        };
+    }
     let left = actions.len().saturating_sub(MOST_ACTIONS);
     actions.truncate(MOST_ACTIONS);
     Listed {
@@ -130,6 +147,7 @@ fn act(item: Value) -> DirectorAct {
             | "close"
             | "message"
             | "queue_note"
+            | "council"
     ) {
         return refused(name, NOT_AN_ACTION.to_owned());
     }
@@ -190,9 +208,67 @@ fn act(item: Value) -> DirectorAct {
                 Err(error) => refused(name, error),
             }
         }
+        Ok(DirectorAct::Council {
+            question,
+            choices,
+            leaning,
+            why,
+            issues,
+            runs,
+        }) => match asked_well(&question, &choices, leaning, &why, &issues, &runs) {
+            Err(reason) => refused(name, reason.to_owned()),
+            Ok(()) => DirectorAct::Council {
+                question: question.trim().to_owned(),
+                choices: choices
+                    .iter()
+                    .map(|choice| choice.trim().to_owned())
+                    .collect(),
+                leaning,
+                why: why.trim().to_owned(),
+                issues: issues
+                    .into_iter()
+                    .map(|named| DirectorIssue {
+                        repo: github_repo(&named.repo).unwrap_or(named.repo),
+                        issue: named.issue,
+                    })
+                    .collect(),
+                runs,
+            },
+        },
         Ok(act) => act,
         Err(error) => refused(name, format!("The action could not be read: {error}")),
     }
+}
+
+const MOST_NAMED: usize = 10;
+
+fn asked_well(
+    question: &str,
+    choices: &[String],
+    leaning: u32,
+    why: &str,
+    issues: &[DirectorIssue],
+    runs: &[RunId],
+) -> Result<(), &'static str> {
+    if question.trim().is_empty() {
+        return Err("Give the question.");
+    }
+    if !CHOICES.contains(&choices.len()) || choices.iter().any(|choice| choice.trim().is_empty()) {
+        return Err("Give two to four choices.");
+    }
+    if leaning == 0 || usize::try_from(leaning).is_ok_and(|leaning| leaning > choices.len()) {
+        return Err("Give your leaning as the number of one of the choices.");
+    }
+    if why.trim().is_empty() {
+        return Err("Say why you lean that way.");
+    }
+    if issues.is_empty() && runs.is_empty() {
+        return Err("Name the issues or runs the question is about.");
+    }
+    if issues.len() + runs.len() > MOST_NAMED {
+        return Err("Name at most ten issues and runs.");
+    }
+    Ok(())
 }
 
 fn said_to_the_queue(note: &str) -> Result<String, String> {
@@ -215,6 +291,13 @@ fn prefixed(act: &DirectorAct) -> bool {
         DirectorAct::Label { issue, .. }
         | DirectorAct::Comment { issue, .. }
         | DirectorAct::Close { issue, .. } => *issue,
+        DirectorAct::Council { issues, runs, .. } => {
+            return issues
+                .iter()
+                .map(|named| named.issue)
+                .chain(runs.iter().map(RunId::issue))
+                .any(|issue| issue.prefix().is_some());
+        }
         DirectorAct::Message { .. }
         | DirectorAct::QueueNote { .. }
         | DirectorAct::NotTaken { .. }
@@ -314,6 +397,27 @@ pub(super) fn hidden(act: DirectorAct, hide: &dyn Fn(&str) -> String) -> Directo
             repo: hide(&repo),
             note: hide(&note),
         },
+        DirectorAct::Council {
+            question,
+            choices,
+            leaning,
+            why,
+            issues,
+            runs,
+        } => DirectorAct::Council {
+            question: hide(&question),
+            choices: choices.iter().map(|choice| hide(choice)).collect(),
+            leaning,
+            why: hide(&why),
+            issues: issues
+                .into_iter()
+                .map(|named| DirectorIssue {
+                    repo: hide(&named.repo),
+                    issue: named.issue,
+                })
+                .collect(),
+            runs,
+        },
         DirectorAct::NotTaken { name, reason } => DirectorAct::NotTaken {
             name: hide(&name),
             reason: hide(&reason),
@@ -327,6 +431,7 @@ pub(super) fn hidden(act: DirectorAct, hide: &dyn Fn(&str) -> String) -> Directo
 #[derive(Clone, Debug, Default)]
 pub struct Results {
     held: HashMap<(Stamp, u32), DirectorAction>,
+    decisions: HashMap<Stamp, CouncilPlace>,
 }
 
 impl Results {
@@ -338,7 +443,25 @@ impl Results {
                 held.insert(key, action);
             }
         }
-        Self { held }
+        Self {
+            held,
+            decisions: HashMap::new(),
+        }
+    }
+
+    pub(super) fn among(mut self, thread: &[FactoryBody]) -> Self {
+        self.decisions = thread
+            .iter()
+            .filter_map(|body| match body {
+                FactoryBody::DirectorReply(reply) => Some((reply.place, reply.decision?)),
+                _ => None,
+            })
+            .collect();
+        self
+    }
+
+    pub(super) fn asked_at(&self, place: CouncilPlace) -> Option<&DirectorAction> {
+        self.held.get(&(place.reply, place.index))
     }
 
     pub fn records(&self) -> impl Iterator<Item = &DirectorAction> {
@@ -383,6 +506,14 @@ impl Results {
                 .any(|(_, _, state)| *state != DirectorActionState::Done)
     }
 
+    pub fn council(&self, reply: &DirectorReply, index: u32) -> Option<&CouncilAsked> {
+        self.held(reply, index)?.council.as_ref()
+    }
+
+    pub fn decided(&self, reply: &DirectorReply, index: u32) -> Option<u32> {
+        self.council(reply, index)?.decided
+    }
+
     pub(super) fn held(&self, reply: &DirectorReply, index: u32) -> Option<&DirectorAction> {
         self.held.get(&(reply.place, index))
     }
@@ -395,6 +526,7 @@ impl Results {
         self.held.values().any(|action| {
             action.message == reply.message
                 && action.reply != reply.place
+                && self.decisions.get(&action.reply).copied() == reply.decision
                 && !matches!(action.state, DirectorActionState::Refused { .. })
         })
     }
@@ -410,7 +542,19 @@ fn beats(one: &DirectorAction, other: &DirectorAction) -> bool {
             DirectorActionState::Done => (4, ""),
         }
     }
-    (rank(&one.state), &one.result) > (rank(&other.state), &other.result)
+    fn reached(action: &DirectorAction) -> Option<(bool, usize, u32, bool, bool)> {
+        action.council.as_ref().map(|asked| {
+            (
+                asked.decided.is_some(),
+                asked.votes.len(),
+                asked.given_back,
+                asked.machine.is_some(),
+                asked.turn_at.is_some(),
+            )
+        })
+    }
+    (rank(&one.state), &one.result, reached(one))
+        > (rank(&other.state), &other.result, reached(other))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -442,8 +586,43 @@ fn repo_of(act: &DirectorAct) -> Option<&str> {
         | DirectorAct::Comment { repo, .. }
         | DirectorAct::Close { repo, .. }
         | DirectorAct::QueueNote { repo, .. } => Some(repo),
-        DirectorAct::Message { .. } | DirectorAct::NotTaken { .. } | DirectorAct::Unknown => None,
+        DirectorAct::Message { .. }
+        | DirectorAct::Council { .. }
+        | DirectorAct::NotTaken { .. }
+        | DirectorAct::Unknown => None,
     }
+}
+
+fn issue_of(act: &DirectorAct) -> Option<(&str, IssueKey)> {
+    match act {
+        DirectorAct::Retry { run }
+        | DirectorAct::Resume { run, .. }
+        | DirectorAct::Answer { run, .. }
+        | DirectorAct::Stop { run } => Some((run.repo(), run.issue())),
+        DirectorAct::Label { repo, issue, .. }
+        | DirectorAct::Comment { repo, issue, .. }
+        | DirectorAct::Close { repo, issue, .. } => Some((repo, *issue)),
+        DirectorAct::QueueNote { .. }
+        | DirectorAct::Message { .. }
+        | DirectorAct::Council { .. }
+        | DirectorAct::NotTaken { .. }
+        | DirectorAct::Unknown => None,
+    }
+}
+
+fn decided_text(results: &Results, place: CouncilPlace) -> Option<String> {
+    let asked = results.held.get(&(place.reply, place.index))?;
+    let DirectorAct::Council {
+        question, choices, ..
+    } = &asked.act
+    else {
+        return None;
+    };
+    let chosen = asked.council.as_ref()?.decided?;
+    let choice = choices.get(usize::try_from(chosen).ok()?.checked_sub(1)?)?;
+    Some(format!(
+        "The council decided this. It was asked: {question}\n\nEvery member chose {chosen}: {choice}\n\nAn instructor's comment on this issue changes it."
+    ))
 }
 
 struct Quiet {
@@ -515,13 +694,18 @@ impl Acting {
                 store.settings_shared()?,
             )
         };
-        let results = Results::of(actions);
+        let results = Results::of(actions).among(&thread);
         let replies = replies_in_order(thread);
         let mut waiting: Vec<(String, DirectorAction)> = Vec::new();
         let mut held_back: HashSet<String> = HashSet::new();
         for reply in &replies {
             for (index, act, state) in results.each(reply) {
-                if state.ended() || matches!(act, DirectorAct::Message { .. }) {
+                if state.ended()
+                    || matches!(
+                        act,
+                        DirectorAct::Message { .. } | DirectorAct::Council { .. }
+                    )
+                {
                     continue;
                 }
                 let key = (reply.place, index);
@@ -553,6 +737,7 @@ impl Acting {
                     continue;
                 }
                 self.waits.remove(&key);
+                let ended = self.tell_the_issue(&settings, reply, &results, ended);
                 return self.end(ended);
             }
         }
@@ -560,6 +745,58 @@ impl Acting {
             self.quiet = Some(Quiet { revision, waiting });
         }
         Ok(())
+    }
+
+    fn tell_the_issue(
+        &self,
+        settings: &SharedSettings,
+        reply: &DirectorReply,
+        results: &Results,
+        mut ended: DirectorAction,
+    ) -> DirectorAction {
+        if ended.state != DirectorActionState::Done {
+            return ended;
+        }
+        let Some((place, text)) = reply
+            .decision
+            .and_then(|place| Some((place, decided_text(results, place)?)))
+        else {
+            return ended;
+        };
+        let Some((repo, issue)) = issue_of(&ended.act) else {
+            return ended;
+        };
+        let pressed = match project_of(settings, repo) {
+            None => Some(format!("No project works {repo}.")),
+            Some(project) => {
+                let path = format!(
+                    "/api/projects/{}/issues/{issue}/director-comment",
+                    project.0
+                );
+                let key = format!(
+                    "{}-{}-{}-council",
+                    place.reply.seq, place.reply.by, place.index
+                );
+                let body = json!({ "key": key, "text": (self.hide)(&text) });
+                match self.cards.press(&path, Some(&body)) {
+                    Pressed::Answered {
+                        status: 200..=299,
+                        body,
+                    } => not_given(&body),
+                    Pressed::Answered { status, body } => Some(said(status, &body)),
+                    Pressed::Lost(reason) => Some(reason),
+                }
+            }
+        };
+        if let Some(why) = pressed {
+            let why = (self.hide)(&why);
+            let lacks = format!("The council's decision was not posted on #{issue}: {why}");
+            ended.result = Some(match ended.result.take() {
+                Some(result) => format!("{result} {lacks}"),
+                None => lacks,
+            });
+        }
+        ended
     }
 
     fn wait(&mut self, quiet: Quiet) -> Result<(), DirectorThreadError> {
@@ -637,6 +874,7 @@ impl Acting {
             releases: Vec::new(),
             result: None,
             state: DirectorActionState::Asked,
+            council: None,
         };
         let half_done = begun.is_some()
             && matches!(act, DirectorAct::Comment { .. } | DirectorAct::Close { .. });
@@ -661,7 +899,7 @@ impl Acting {
                 Looked::NotDone => {}
             }
         }
-        if let Some(reason) = refusal(settings, reply, results) {
+        if let Some(reason) = refusal(settings, reply, act, results) {
             return Ok(ended(fresh, not_pressed(reason)));
         }
         let (path, body) = match self.card(settings, &fresh) {
@@ -791,7 +1029,9 @@ impl Acting {
                 }
                 (of_issue(repo, *issue, "director-close")?, Some(body))
             }
-            DirectorAct::Message { .. } => return Err(NOT_A_PRESS.to_owned()),
+            DirectorAct::Message { .. } | DirectorAct::Council { .. } => {
+                return Err(NOT_A_PRESS.to_owned());
+            }
             DirectorAct::QueueNote { repo, note } => (
                 format!("{}/merge-queue/note", project(repo)?),
                 Some(json!({ "reply": action.reply, "index": action.index, "note": note })),
@@ -880,6 +1120,7 @@ impl Acting {
             | DirectorAct::Close { .. }
             | DirectorAct::Message { .. }
             | DirectorAct::QueueNote { .. }
+            | DirectorAct::Council { .. }
             | DirectorAct::NotTaken { .. }
             | DirectorAct::Unknown => Looked::NotDone,
         })
@@ -934,6 +1175,7 @@ pub(super) fn write(
 pub(super) fn refusal(
     settings: &SharedSettings,
     reply: &DirectorReply,
+    act: &DirectorAct,
     results: &Results,
 ) -> Option<&'static str> {
     if reply.follow_up {
@@ -943,11 +1185,35 @@ pub(super) fn refusal(
     } else if results.acted_on_another(reply) {
         Some(OTHER_REPLY)
     } else {
-        None
+        reply
+            .decision
+            .and_then(|place| outside(act, results.asked_at(place)))
     }
 }
 
-fn project_of(settings: &SharedSettings, repo: &str) -> Option<ProjectId> {
+fn outside(act: &DirectorAct, asked: Option<&DirectorAction>) -> Option<&'static str> {
+    let Some(DirectorAct::Council { issues, runs, .. }) = asked.map(|asked| &asked.act) else {
+        return Some(NO_QUESTION);
+    };
+    let named = match act {
+        DirectorAct::Retry { run }
+        | DirectorAct::Resume { run, .. }
+        | DirectorAct::Answer { run, .. }
+        | DirectorAct::Stop { run } => runs.contains(run),
+        DirectorAct::Label { repo, issue, .. }
+        | DirectorAct::Comment { repo, issue, .. }
+        | DirectorAct::Close { repo, issue, .. } => issues
+            .iter()
+            .any(|named| named.issue == *issue && named.repo.eq_ignore_ascii_case(repo)),
+        DirectorAct::Message { .. }
+        | DirectorAct::QueueNote { .. }
+        | DirectorAct::Council { .. } => false,
+        DirectorAct::NotTaken { .. } | DirectorAct::Unknown => true,
+    };
+    (!named).then_some(OUTSIDE)
+}
+
+pub fn project_of(settings: &SharedSettings, repo: &str) -> Option<ProjectId> {
     let watching = watched_on(settings, repo).map(|held| held.project);
     watching.or_else(|| {
         let named = settings.projects.iter().find(|project| {
@@ -957,23 +1223,74 @@ fn project_of(settings: &SharedSettings, repo: &str) -> Option<ProjectId> {
     })
 }
 
-pub fn next_message(thread: &[FactoryBody], results: &Results) -> Option<DirectorMessageId> {
-    let followed: Vec<_> = replies(thread)
-        .filter(|reply| reply.follow_up)
-        .map(|reply| reply.message)
-        .collect();
-    replies(thread)
-        .filter(|reply| results.wants_a_turn(reply) && !followed.contains(&reply.message))
-        .min_by(|a, b| in_thread_order(&a.place, &b.place))
-        .map(|reply| reply.message)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Due {
+    pub message: DirectorMessageId,
+    pub follow_up: bool,
+    pub decision: Option<CouncilPlace>,
+}
+
+impl Due {
+    pub fn plain(message: DirectorMessageId) -> Self {
+        Self {
+            message,
+            follow_up: false,
+            decision: None,
+        }
+    }
+
+    pub fn of(reply: &DirectorReply) -> Self {
+        Self {
+            message: reply.message,
+            follow_up: reply.follow_up,
+            decision: reply.decision,
+        }
+    }
+}
+
+pub fn next_turn(thread: &[FactoryBody], results: &Results) -> Option<Due> {
+    turns_owed(replies(thread).collect(), results)
+        .into_iter()
+        .next()
+}
+
+pub(super) fn turns_owed(mut replies: Vec<&DirectorReply>, results: &Results) -> Vec<Due> {
+    let had: HashSet<_> = replies.iter().map(|reply| Due::of(reply)).collect();
+    replies.sort_by(|a, b| in_thread_order(&a.place, &b.place));
+    let mut owed = Vec::new();
+    for reply in replies {
+        for (index, _, state) in results.each(reply) {
+            if *state == DirectorActionState::Done && results.decided(reply, index).is_some() {
+                owed.push(Due {
+                    message: reply.message,
+                    follow_up: false,
+                    decision: Some(CouncilPlace {
+                        reply: reply.place,
+                        index,
+                    }),
+                });
+            }
+        }
+        if results.wants_a_turn(reply) {
+            owed.push(Due {
+                follow_up: true,
+                ..Due::of(reply)
+            });
+        }
+    }
+    owed.retain(|due| !had.contains(due));
+    owed
 }
 
 pub fn working(thread: &[FactoryBody], results: &Results) -> bool {
     replies(thread).any(|reply| {
         results.each(reply).any(|(index, act, state)| {
-            let told =
-                matches!(act, DirectorAct::Message { .. }) && results.held(reply, index).is_some();
-            !state.ended() && !told
+            let waited_for = match act {
+                DirectorAct::Message { .. } => results.held(reply, index).is_none(),
+                DirectorAct::Council { .. } => false,
+                _ => true,
+            };
+            !state.ended() && waited_for
         })
     })
 }
