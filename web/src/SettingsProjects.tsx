@@ -26,7 +26,7 @@ import { ArrowIcon16, BranchIcon, GitHubIcon17, InheritIcon, LayersIcon20, MoreI
 import { MergeQueueBlock } from "./ProjectMergeQueue";
 import { ProjectNote } from "./ProjectNote";
 import { ChildRows, hasRuns } from "./ProjectRuns";
-import { claimsWork, counted, lacksConfig, problemsOf, projectStatus, settingOn, type StatusWords } from "./projectStatus";
+import { claimsWork, counted, lacksConfig, problemsOf, projectStatus, rowSettings, settingOn, type StatusWords } from "./projectStatus";
 import { ProjectStatusLine } from "./ProjectStatusLine";
 import { type DefaultRowProps, PhoneDefaultRow, PhoneLinks, phoneLined, PhoneProjects, PhoneSetting } from "./ProjectsPhone";
 import { VimsBlock } from "./ProjectVims";
@@ -318,9 +318,9 @@ function PageLink({ category, children }: { category: "director" | "credentials"
 }
 
 function ProjectRow({ project: p, projects, chosen, compact, onPick, words, config, draft }: { project: Project; projects: Project[]; chosen: boolean; compact: boolean; onPick: () => void; words: StatusWords | undefined; config: ReactNode; draft: ProjectsDraft }) {
-  const { savedOf, hasDefault, shownOf, overridesOf, ownsCouncil, values } = draft;
+  const { savedOf, hasDefault, shownOf, overridesOf, values } = draft;
   const saved = savedOf(p.id);
-  const council = saved && ownsCouncil(p.id, values) ? [`${COUNCIL_LABEL}: ${councilGateLabel(String(values[keyCouncil(p.id)]))}`] : [];
+  const { council, described: settings } = rowSettings(draft, p.id);
   const unlisted = saved ? overridesOf(p.id, values).filter((setting) => !COLUMNS.includes(setting)) : [];
   const beside = [...unlisted.map((setting) => `${SETTING_LABEL[setting]}: ${shownOf(p.id, setting)}`), ...council].join(", ");
   const described = `${p.id}-about`;
@@ -352,7 +352,7 @@ function ProjectRow({ project: p, projects, chosen, compact, onPick, words, conf
           <ProjectStatusLine id={`${described}-status`} words={words} className="mt-1.5" />
           {saved && (
             <span id={`${described}-settings`} className="sr-only">
-              {SETTINGS.map((setting) => `${SETTING_LABEL[setting]}: ${shownOf(p.id, setting) || "uses default"}`).concat(council).join(", ")}
+              {settings}
             </span>
           )}
         </span>
@@ -405,10 +405,10 @@ interface ProjectParts {
   source: CouncilSource;
 }
 
-const overrideCount = ({ savedOf, hasDefault, overridesOf, ownsCouncil, values }: ProjectsDraft, id: string, source: CouncilSource) => {
+const overrideCount = ({ savedOf, hasDefault, overridesOf, ownsCouncil, values }: ProjectsDraft, id: string) => {
   const saved = !!savedOf(id);
   const settings = saved ? overridesOf(id, values).length : 0;
-  const own = settings + (saved && source !== "file" && ownsCouncil(id, values) ? 1 : 0);
+  const own = settings + (saved && ownsCouncil(id, values) ? 1 : 0);
   return { own, words: `${counted(own, "override", "overrides")} · ${counted(SETTINGS.filter(hasDefault).length - settings, "inherited setting", "inherited settings")}` };
 };
 
@@ -436,7 +436,7 @@ function ProjectCard(parts: ProjectParts) {
   const { project: p, heading, draft, menu, file, source } = parts;
   const { savedOf, resetLock, resetAll } = draft;
   const saved = savedOf(p.id);
-  const count = overrideCount(draft, p.id, source);
+  const count = overrideCount(draft, p.id);
   return (
     <div className={`min-w-0 overflow-hidden pb-0.5 @min-[60rem]:col-start-2 @min-[60rem]:rounded-l-none ${card}`}>
       <header className="flex h-[103px] items-start gap-3 bg-(--set-raised) pl-6">
@@ -517,7 +517,7 @@ function PhoneProject(parts: ProjectParts) {
   const { project: p, heading, draft, state, machines, logins, shown, file, source } = parts;
   const { savedOf, resetLock, resetAll, now } = draft;
   const saved = savedOf(p.id);
-  const count = overrideCount(draft, p.id, source);
+  const count = overrideCount(draft, p.id);
   const group = (title: string, settings: readonly Setting[], more?: ReactNode) => (
     <>
       <h3 className={`mt-[26px] ${phoneTitle}`}>{title}</h3>
@@ -724,7 +724,8 @@ function CouncilRow({ project: p, draft, file, source, phone = false }: Pick<Pro
   const key = keyCouncil(p.id);
   const own = String(values[key]);
   const fromFile = source === "file" ? file.data?.review : undefined;
-  const overridden = !fromFile && ownsCouncil(p.id, values);
+  const saved = ownsCouncil(p.id, values);
+  const overridden = !fromFile && saved;
   const locked = !!councilLock || unknown;
   const options = COUNCIL_GATES.some((o) => o.value === own) ? COUNCIL_GATES : [...COUNCIL_GATES, { value: own, label: councilGateLabel(own) }];
   const start = COUNCIL_GATES.some((o) => o.value === councilDefault) ? councilDefault : "advises";
@@ -756,7 +757,8 @@ function CouncilRow({ project: p, draft, file, source, phone = false }: Pick<Pro
       <>
         {phone && unread}
         {!fromFile && file.data?.review === "off" && <p className="mt-1 text-[13px] text-(--set-muted)">This project has no review.</p>}
-        {!fromFile && <LockedReason reason={councilLock} />}
+        {fromFile && saved && <p className="mt-1 text-[13px] text-(--set-muted)">{`The ${councilGateLabel(own)} saved here is not used. Reset all to defaults clears it.`}</p>}
+        {(!fromFile || saved) && <LockedReason reason={councilLock} />}
         <ProjectNote projectId={p.id} keys={[key]} draft={draft} />
       </>
     ),

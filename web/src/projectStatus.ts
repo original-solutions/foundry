@@ -1,7 +1,7 @@
 import type { FactoryStatus, Project, ProjectFactory } from "./api";
 import { IDLE_LEAD, inRepo, inReview, issueShown, readyBlocked, runParts, upNext } from "./factory";
 import { needsActionOnProject, stopsFactory, type Problem, type Shown } from "./factoryReadout";
-import { followed, followValue, keyVims, NOT_SET, settingKey, settingText, type Setting } from "./projectFields";
+import { COUNCIL_LABEL, councilGateLabel, followed, followValue, keyCouncil, keyVims, NOT_SET, type Setting, SETTING_LABEL, settingKey, SETTINGS, settingText } from "./projectFields";
 import { keyFollows, keyOn, type Values } from "./projectSavePlan";
 import { rightNow } from "./slots";
 import type { ProjectsDraft } from "./useProjectsDraft";
@@ -80,6 +80,11 @@ export function settingOn({ values, defaults, hasDefault, followsIn }: ProjectsD
     overridden: !inherited && hasDefault(setting),
     byDefault: hasDefault(setting) ? settingText(setting, followValue(setting, defaults), defaults) : NOT_SET,
   };
+}
+
+export function rowSettings({ savedOf, shownOf, ownsCouncil, values }: ProjectsDraft, id: string) {
+  const council = savedOf(id) && ownsCouncil(id, values) ? [`${COUNCIL_LABEL}: ${councilGateLabel(String(values[keyCouncil(id)]))}`] : [];
+  return { council, described: [...SETTINGS.map((setting) => `${SETTING_LABEL[setting]}: ${shownOf(id, setting) || "uses default"}`), ...council].join(", ") };
 }
 
 export const counted = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;

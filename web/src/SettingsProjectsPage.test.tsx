@@ -456,6 +456,10 @@ describe("the phone pages", () => {
       expect(await within(council()).findByText("Decides")).toBeDefined();
       expect(within(council()).getByText("Set in .dw/config.yml")).toBeDefined();
       expect(within(council()).queryByRole("button")).toBeNull();
+      expect(within(council()).getByText("The Advises saved here is not used. Reset all to defaults clears it.")).toBeDefined();
+      expect(screen.getByText("1 override · 5 inherited settings")).toBeDefined();
+      fireEvent.click(resetAll());
+      expect(within(council()).queryByText(/saved here/)).toBeNull();
       expect(screen.getByText("0 overrides · 5 inherited settings")).toBeDefined();
       expect(resetAll().disabled).toBe(true);
     });

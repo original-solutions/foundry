@@ -2851,20 +2851,28 @@ describe("SettingsProjects setting access", () => {
       expect(control("foundry", "Council review")!.value).toBe("off");
     });
 
-    it("leaves a value the file replaces out of the count and out of Reset all to defaults", async () => {
-      fakeDaemon(inFile({ review: "shadow", review_set: true }));
-      await show({ factory: both, council: "advises" }, "foundry");
-      await within(row()).findByText("Set in .dw/config.yml");
-      const without = counts();
-      await toList();
-      cleanup();
-      fakeDaemon(inFile({ review: "shadow", review_set: true }));
+    it("counts and names a saved value the file replaces, and clears it with Reset all to defaults", async () => {
+      const { calls } = fakeDaemon(inFile({ review: "council", review_set: true }), json(200, { factory: both.p2 }));
       await show({ factory: ownGate("off"), council: "advises" }, "foundry");
       await within(row()).findByText("Set in .dw/config.yml");
-      expect(counts()).toBe(without);
-      choose("foundry", "Priority", "high");
+      const replaced = "The Off saved here is not used. Reset all to defaults clears it.";
+      expect(within(row()).getByText("Decides")).toBeDefined();
+      expect(within(row()).getByText(replaced)).toBeDefined();
+      const before = Number.parseInt(counts()!);
+      expect(before).toBeGreaterThan(0);
       fireEvent.click(reset());
-      expect(within(bar()!).queryByText(/Council review/)).toBeNull();
+      expect(Number.parseInt(counts()!)).toBe(0);
+      expect(within(row()).queryByText(replaced)).toBeNull();
+      expect(within(row()).getByText("Decides")).toBeDefined();
+      fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ }));
+      await waitFor(() => expect(posts(calls).at(-1)?.body).toMatchObject({ council_gate: "" }));
+    });
+
+    it("says nothing is saved here when only the file sets the value", async () => {
+      fakeDaemon(inFile({ review: "council", review_set: true }));
+      await show({ factory: both, council: "advises" }, "foundry");
+      await within(row()).findByText("Set in .dw/config.yml");
+      expect(within(row()).queryByText(/saved here/)).toBeNull();
     });
 
     it("says why the file could not be read, and reads it again on Try again", async () => {

@@ -5,8 +5,8 @@ import { focusRing, outlined } from "./AccountDialog";
 import { faceOf } from "./face";
 import { projectSpot } from "./landing";
 import { DefaultControl, OverrideControl } from "./ProjectControls";
-import { COLUMNS, COUNCIL_LABEL, councilGateLabel, keyCouncil, type Setting, SETTING_LABEL, SETTINGS } from "./projectFields";
-import { counted, phoneStatusLine, settingOn, statusLine, type StatusWords } from "./projectStatus";
+import { COLUMNS, type Setting, SETTING_LABEL, SETTINGS } from "./projectFields";
+import { counted, phoneStatusLine, rowSettings, settingOn, statusLine, type StatusWords } from "./projectStatus";
 import { UseDefault } from "./SettingsFactory";
 import { changeMark } from "./SettingsRow";
 import type { ProjectsDraft } from "./useProjectsDraft";
@@ -91,11 +91,11 @@ export function PhoneProjects({ projects, draft, counted: known, logins, wordsOf
 }
 
 function PhoneRow({ project: p, draft, words, config, onPick }: { project: Project; draft: ProjectsDraft; words: StatusWords | undefined; config: ReactNode; onPick: () => void }) {
-  const { savedOf, shownOf, hasDefault, ownsCouncil, values } = draft;
+  const { savedOf, shownOf, hasDefault } = draft;
   const saved = savedOf(p.id);
-  const council = saved && ownsCouncil(p.id, values) ? `${COUNCIL_LABEL}: ${councilGateLabel(String(values[keyCouncil(p.id)]))}` : "";
-  const own = saved ? [...SETTINGS.map((setting) => shownOf(p.id, setting)), council].filter((value) => value !== "") : [];
-  const overriding = council !== "" || SETTINGS.some((setting) => hasDefault(setting) && saved && shownOf(p.id, setting) !== "");
+  const { council, described: settings } = rowSettings(draft, p.id);
+  const own = saved ? [...SETTINGS.map((setting) => shownOf(p.id, setting)), ...council].filter((value) => value !== "") : [];
+  const overriding = council.length > 0 || SETTINGS.some((setting) => hasDefault(setting) && saved && shownOf(p.id, setting) !== "");
   const described = `${p.id}-about`;
   const stopped = words?.tone === "stopped";
   const { letters } = faceOf(p.name, undefined);
@@ -116,7 +116,7 @@ function PhoneRow({ project: p, draft, words, config, onPick }: { project: Proje
           )}
           {saved && (
             <span id={`${described}-settings`} className="sr-only">
-              {SETTINGS.map((setting) => `${SETTING_LABEL[setting]}: ${shownOf(p.id, setting) || "uses default"}`).concat(council || []).join(", ")}
+              {settings}
             </span>
           )}
         </span>
