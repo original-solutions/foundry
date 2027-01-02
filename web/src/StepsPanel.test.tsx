@@ -1,5 +1,5 @@
 import { focusManager, onlineManager } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Mark } from "./api";
@@ -7,7 +7,7 @@ import { GLANCE_EVERY } from "./changesRead";
 import { buttonShape, pressed } from "./Modal";
 import { holdTerminalFocus, releaseTerminalFocus } from "./panes";
 import { RETRY_EVERY } from "./poll";
-import { StepsPanel, type StepsOf } from "./StepsPanel";
+import { StepRow, StepsPanel, type StepsOf } from "./StepsPanel";
 import { json, mockFetch, renderApp } from "./test-utils";
 import { STEPS_EVERY, trailQuery } from "./trailRead";
 
@@ -129,6 +129,12 @@ describe("StepsPanel on what failed and what the agent said", () => {
     const error = await within(panel).findByLabelText("The end of the error");
     expect(error.scrollTop).toBe(500);
     expect(error.tabIndex).toBe(0);
+  });
+
+  it("leaves the error's text out of a row that is shown outside the panel", () => {
+    render(<StepRow step={bash("$ npm test", { outcome: "failed", code: 1, error: "1 failing" })} now={at + 2000} />);
+    expect(screen.getByText("Exit 1")).toBeTruthy();
+    expect(screen.queryByText("1 failing")).toBeNull();
   });
 
   it("says Failed for a step that failed without a code", async () => {
