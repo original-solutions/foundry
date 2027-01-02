@@ -957,6 +957,47 @@ mod the_project_connection {
     }
 
     #[test]
+    fn with_no_login_an_answer_is_unavailable_but_a_run_that_moved_on_still_says_so() {
+        let mut board = waiting("");
+        board.desk.answering = Arc::new(Answering::new(Arc::new(|_, _| None)));
+        assert_eq!(
+            board.desk.answer(&board.run, &answers()).unwrap_err(),
+            Refused::Unavailable(format!(
+                "this machine holds no GitHub login of {REPO}, so nothing was changed"
+            ))
+        );
+        let answered = question::Answered {
+            run: board.run.clone(),
+            asked: asked(),
+            answers: Vec::new(),
+        };
+        let resumed = RunId::new(REPO, ISSUE, 2).unwrap();
+        let ledger = Ledger::new(board.desk.store.clone(), board.desk.me, 3, shown());
+        for event in [
+            Event::Claimed {
+                machine: "machine-0".into(),
+                github_user: LOGIN.into(),
+            },
+            Event::StepChanged {
+                step: Step::DirectorAnswered {
+                    answered: serde_json::to_string(&answered).unwrap(),
+                }
+                .to_string(),
+            },
+        ] {
+            let cause = Cause::new(CauseStep::Gate, "test");
+            ledger.write(&resumed, &event, &cause).unwrap();
+        }
+        assert_eq!(
+            board.desk.answer(&resumed, &answers()).unwrap_err(),
+            Refused::Conflict(format!(
+                "run {resumed} no longer waits for an answer, so nothing was posted"
+            ))
+        );
+        assert!(board.hub.director_calls().is_empty());
+    }
+
+    #[test]
     fn a_board_answer_is_posted_by_it_when_no_director_is_named() {
         let board = waiting("");
         assert_eq!(board.desk.show(&board.run).unwrap().cannot_post, None);
