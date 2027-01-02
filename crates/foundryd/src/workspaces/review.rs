@@ -1049,6 +1049,7 @@ impl Round<'_> {
             settles: &self.request.settles,
             prompts,
             clock: Arc::clone(&self.tools.clock),
+            within: left,
             until: self.tools.clock.now().saturating_add(left),
         };
         call(steps.as_ref(), &ask).map_err(|NotDone { refused, why }| {

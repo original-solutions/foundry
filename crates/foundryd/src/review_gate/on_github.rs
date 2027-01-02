@@ -18,6 +18,7 @@ const GH: &str = "gh";
 struct Within<'a> {
     gh: &'a GhCli,
     clock: Arc<dyn Clock>,
+    within: Duration,
     until: Duration,
 }
 
@@ -26,7 +27,7 @@ impl Gh for Within<'_> {
         if self.clock.now() >= self.until {
             return Err(TrackerError::Timeout {
                 command: GH.to_owned(),
-                seconds: self.until.as_secs(),
+                seconds: self.within.as_secs(),
             });
         }
         self.gh.gh(args)
@@ -66,6 +67,7 @@ impl OnGitHub {
         let gh = Within {
             gh: &gh,
             clock: Arc::clone(&ask.clock),
+            within: ask.within,
             until: ask.until,
         };
         let pull = PullRequest {
@@ -123,4 +125,27 @@ fn kept(past: &[u8], found: &[u8]) -> Result<(Past, Reviewed), NotDone> {
             refused: Refused::Unreadable,
             why: format!("what the review found does not parse: {error}"),
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::FakeClock;
+
+    #[test]
+    fn a_call_past_the_limit_names_the_time_it_had_and_not_the_clock() {
+        let clock = Arc::new(FakeClock::new());
+        clock.advance(Duration::from_secs(90_000));
+        let budget = Budgets::default().of("somebody");
+        let gh = GhCli::new("somebody", "a token", clock.clone(), budget);
+        let within = Within {
+            gh: &gh,
+            clock: clock.clone(),
+            within: Duration::from_secs(60),
+            until: clock.now().saturating_add(Duration::from_secs(60)),
+        };
+        clock.advance(Duration::from_secs(60));
+        let refused = within.gh(&["api".to_owned()]).unwrap_err();
+        assert_eq!(refused.to_string(), "`gh` timed out after 60 s");
+    }
 }

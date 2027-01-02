@@ -14,6 +14,7 @@ pub struct Ask<'a> {
     pub settles: &'a [ReviewSettle],
     pub prompts: &'a Prompts,
     pub clock: Arc<dyn Clock>,
+    pub within: Duration,
     pub until: Duration,
 }
 
