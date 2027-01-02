@@ -202,16 +202,59 @@ fn plain_text_opens_no_tag_and_keeps_a_comparison() {
 
 #[test]
 fn less_detail_is_shorter_and_says_so() {
-    let (now, reviewed) = first();
+    const NOTE: &str = "Older detail was left out so this comment fits.";
+    let (before, _) = first();
+    let mut before = before;
+    before.findings[1].earlier.state = State::Settled;
+    before.findings[1].reason = "@lead: it is meant".to_owned();
+    let mut reviewed = review(&before);
+    reviewed.did = vec![
+        left("f3", How::Fixed, "", "the check is there now", "if ok {"),
+        left("n1", How::Dropped, "", "it cannot happen", "return;"),
+        left("n2", How::Joined, "f1", "", "x"),
+    ];
+    let now = before.after(HEAD, &reviewed, &Prompts::built_in());
     let sheet = Sheet::of(&now, &reviewed, &Prompts::built_in());
-    let [full, short, least] = Detail::ALL.map(|detail| sheet.text(detail, &[]));
+    let [full, titles, count] = Detail::ALL.map(|detail| sheet.text(detail, &[]));
 
-    assert!(!full.contains("was cut to fit"));
-    for cut in [&short, &least] {
-        assert!(cut.contains("was cut to fit"), "{cut}");
-        assert!(cut.contains("**f1** · title of f1 · blocker"), "{cut}");
+    assert!(!full.contains(NOTE));
+    let upto = |text: &str| text.split_once("<summary><b>Fixed").unwrap().0.to_owned();
+    for cut in [&titles, &count] {
+        assert!(
+            cut.starts_with(&format!("score **1/5** · round 2 · open\n\n{NOTE}\n\n")),
+            "{cut}"
+        );
+        assert_eq!(
+            upto(cut).replacen(&format!("{NOTE}\n\n"), "", 1),
+            upto(&full)
+        );
+        assert!(
+            cut.contains(
+                "<b>Fixed</b> (1)</summary>\n\n- **f3** · about f3 · action · fixed\n\n</details>"
+            ),
+            "{cut}"
+        );
+        for gone in ["Reason:", "Quote:", "it cannot happen", "if ok {"] {
+            assert!(!cut.contains(gone), "{gone}: {cut}");
+        }
+        assert_eq!(
+            cut.matches("<details>").count(),
+            cut.matches("</details>").count()
+        );
+        assert!(
+            cut.ends_with(full.split_once("### Rounds").unwrap().1),
+            "{cut}"
+        );
     }
-    assert!(least.len() < short.len());
+    assert!(
+        titles.contains("<b>Left out</b> (2)</summary>\n\n- **n1** · about n1 · action · dropped\n- **n2** · about n2 · action · joined to f1\n\n</details>"),
+        "{titles}"
+    );
+    assert!(
+        count.contains("</details>\n\n**Left out** (2)\n\n### Rounds"),
+        "{count}"
+    );
+    assert!(!count.contains("**n1**"), "{count}");
 }
 
 #[test]
