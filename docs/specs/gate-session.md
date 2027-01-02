@@ -137,7 +137,7 @@ The build session runs the tests that cover the criteria it implemented or chang
 
 ## The gate session
 
-The machine needs a review-gate checkout that meets P2b R6, or `BUILT_IN_REVIEW_SINCE` in its place with **Built-in review** on, and a free session slot as well as a free gate slot. It does not need the `factory-build` skill. No such machine: the review waits with the reason listing each machine, and that wait uses the gate's could-not-run backoff, 1, 2, 4 and 8 passes, then stuck `gate-could-not-run`.
+The machine needs a review-gate checkout that meets P2b R6, or `BUILT_IN_REVIEW_SINCE` in its place with **Built-in review** on, and a free gate slot. It is not paused, and is inside its load and disk limits. It does not need the `factory-build` skill. No such machine: the review waits with the reason listing each machine, and that wait uses the gate's could-not-run backoff, 1, 2, 4 and 8 passes, then stuck `gate-could-not-run`.
 
 The session environment is `helpers_off_env`. It has model access and no GitHub token. The model and effort are the project's own, or the fleet's when it has none ([P2-factory.md](P2-factory.md)). The prompt is the body file P2 already uses for a first prompt. Turn 1 tells it to write the receipt and stop. It does not name a `--maker-model` for review-gate.
 
