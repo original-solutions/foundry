@@ -8,7 +8,7 @@ import { ReviewIcon } from "./ReviewIcon";
 import { LucideCheck, LucideCircleAlert, LucideHourglass } from "./reviewIcons";
 import { SessionHead } from "./SessionHead";
 
-const ACTION = "shrink-0 text-xs font-semibold text-(--flow-accent-text)";
+const ACTION = "shrink-0 text-xs leading-[normal] font-semibold text-(--flow-accent-text)";
 
 const RESUME = `${ACTION} flex cursor-pointer items-center hover:underline disabled:opacity-60 disabled:hover:no-underline max-md:h-10`;
 
@@ -31,7 +31,12 @@ function PersonaRow({ row, now, expanded, onOpen }: { row: ReviewRow; now: numbe
       <span className={`min-w-0 flex-1 truncate font-flow-mono text-[11px] ${row.warn ? "text-(--flow-warn)" : "text-(--flow-muted)"}`}>{row.text}</span>
     </>
   );
-  if (!session) return <div className={ROW}>{says}</div>;
+  if (!session)
+    return (
+      <div className="flex">
+        <div className={ROW}>{says}</div>
+      </div>
+    );
   return (
     <SessionHead session={session.session} terminal={session.terminal} now={now} look={RESUME}>
       <button type="button" aria-expanded={expanded} onClick={() => onOpen(session.terminal)} className={ROW}>
