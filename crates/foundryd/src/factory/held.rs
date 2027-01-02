@@ -4792,6 +4792,14 @@ pub(crate) mod tests {
                     .await;
                 }
 
+                async fn offers_at_the_next_check(&self, wanted: &[&str]) {
+                    self.clock.advance(CHECK_EVERY);
+                    until(&format!("{wanted:?} at the next check"), || {
+                        self.models().is_some_and(|models| models == wanted)
+                    })
+                    .await;
+                }
+
                 async fn rests(&self) {
                     for _ in 0..4 {
                         self.clock.advance(CHECK_EVERY);
@@ -4909,13 +4917,13 @@ pub(crate) mod tests {
                 machine.rests().await;
                 assert_eq!(machine.models().unwrap(), ["grok-4.5"]);
                 std::fs::write(file(&ada, "auth.json"), "another credential").unwrap();
-                machine.offers(&["grok-4.6"]).await;
+                machine.offers_at_the_next_check(&["grok-4.6"]).await;
 
                 std::fs::write(file(&ada, "prints"), signed_in(&["grok-4.7"])).unwrap();
                 let grok = machine.dir.path().join("grok");
                 let script = std::fs::read_to_string(&grok).unwrap();
                 std::fs::write(&grok, format!("{script}# newer\n")).unwrap();
-                machine.offers(&["grok-4.7"]).await;
+                machine.offers_at_the_next_check(&["grok-4.7"]).await;
                 machine.rests().await;
                 assert_eq!(machine.reads(&ada), 3);
 
