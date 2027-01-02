@@ -1,8 +1,9 @@
 import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
-import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { advancing, FactoryClock, stateOf, turns, twoFurtherPasses } from "./factory-clock";
 import { FakeGithub, serve } from "./fake-github";
 import { bin, Fatal, freePort, hasExited, stop, until, web, withoutSessionVars } from "./global-setup";
 
@@ -56,13 +57,20 @@ export interface FactoryDaemon {
   github: FakeGithub;
   ui: string;
   log: () => string;
-  api: (route: string, body?: unknown) => Promise<unknown>;
+  api: (route: string, body?: unknown, signal?: AbortSignal) => Promise<unknown>;
+  clock: FactoryClock;
+  advancing: <T>(wait: () => Promise<T>) => Promise<T>;
+  twoPasses: (repo: string, between?: () => void) => Promise<void>;
   git: (cwd: string, ...args: string[]) => Promise<string>;
   restart: () => Promise<void>;
   stop: () => Promise<void>;
 }
 
+const PROOF = 9000;
+const TWO_PASSES_WITHIN = 90_000;
+
 const run = promisify(execFile);
+const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
 const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
@@ -193,24 +201,27 @@ export async function startFactory(repos: string[], files: Record<string, string
   const binDir = path.join(home, "bin");
   const origins = path.join(home, "origins");
   const steps = path.join(home, "steps");
+  const clockFile = path.join(home, "clock-ahead");
+  const clock = new FactoryClock((text) => {
+    writeFileSync(`${clockFile}.next`, text);
+    renameSync(`${clockFile}.next`, clockFile);
+  });
   const children: ChildProcess[] = [];
+  let server: Awaited<ReturnType<typeof serve>>["server"] | undefined;
   let port = 0;
 
   const program = (name: string, text: string) => {
     writeFileSync(path.join(binDir, name), text);
     chmodSync(path.join(binDir, name), 0o755);
   };
-  const api = async (route: string, body?: unknown): Promise<unknown> => {
+  const api = async (route: string, body?: unknown, signal?: AbortSignal): Promise<unknown> => {
     const sent = body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
-    const response = await fetch(`http://127.0.0.1:${port}${route}`, sent);
+    const response = await fetch(`http://127.0.0.1:${port}${route}`, { ...sent, signal });
     const text = await response.text();
     if (!response.ok) throw new Error(`${route} answered ${response.status}: ${text}`);
     return text === "" ? null : (JSON.parse(text) as unknown);
   };
 
-  for (const folder of [binDir, origins, steps]) mkdirSync(folder);
-  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-  program("git", gitProgram(real, origins));
   const author = ["-c", "user.name=Foundry E2E", "-c", "user.email=e2e@foundry.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"];
   const git = async (cwd: string, ...args: string[]) =>
     (await run(path.join(binDir, "git"), [...author, ...args], { cwd, env: { ...withoutSessionVars(), HOME: home } })).stdout;
@@ -220,13 +231,6 @@ export async function startFactory(repos: string[], files: Record<string, string
     (repo) => path.join(origins, `${repo}.git`),
     (args) => git(home, ...args),
   );
-  const { agent, review } = playing(github);
-  const { url, server } = await serve({
-    "/gh": ({ args, token }) => github.answer(args as string[], token as string),
-    "/agent": (sent) => agent(sent as unknown as Turn, (...args) => git(sent.cwd as string, ...args)),
-    "/review-gate": (sent) => review(sent as unknown as ReviewStep, (...args) => git(sent.cwd as string, ...args)),
-  });
-
   const stopAll = async () => {
     if (port) {
       try {
@@ -236,13 +240,25 @@ export async function startFactory(repos: string[], files: Record<string, string
       }
     }
     for (const child of children.reverse()) await stop(child);
-    server.closeAllConnections();
-    server.close();
+    server?.closeAllConnections();
+    server?.close();
     rmSync(data, { recursive: true, force: true });
     rmSync(home, { recursive: true, force: true });
   };
 
   try {
+    for (const folder of [binDir, origins, steps]) mkdirSync(folder);
+    const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    program("git", gitProgram(real, origins));
+    const { agent, review } = playing(github);
+    const served = await serve({
+      "/gh": ({ args, token }) => github.answer(args as string[], token as string),
+      "/agent": (sent) => agent(sent as unknown as Turn, (...args) => git(sent.cwd as string, ...args)),
+      "/review-gate": (sent) => review(sent as unknown as ReviewStep, (...args) => git(sent.cwd as string, ...args)),
+    });
+    server = served.server;
+    const { url } = served;
+
     program("gh", ghProgram(url));
     program("claude", claudeProgram(url, bin("foundry-fake-agent"), steps));
     for (const name of ["bwrap", "socat"]) program(name, "#!/bin/sh\nexit 0\n");
@@ -282,6 +298,7 @@ export async function startFactory(repos: string[], files: Record<string, string
       FOUNDRY_PORT: String(port),
       FOUNDRY_SECRETS: "file",
       FOUNDRY_TAILSCALE: path.join(binDir, "tailscale"),
+      FOUNDRY_CLOCK_AHEAD: clockFile,
       FOUNDRY_GATEWAY_URL: "http://gateway.invalid:8317",
       HOME: home,
       SHELL: "/bin/sh",
@@ -315,7 +332,7 @@ export async function startFactory(repos: string[], files: Record<string, string
     await api("/api/director/settings", { ...DIRECTOR_SETTINGS, loaded: { ...DIRECTOR_SETTINGS, disputed_finding: "off" } });
     await api("/api/factory/settings", { paused: false, poll_seconds: 10, feedback_seconds: 30, max_runs: 16, max_gates: 16, model: "opus", effort: "high" });
     for (const repo of repos) await api("/api/projects", { name: repo.split("/")[1], repo: `https://github.com/${repo}` });
-    const { projects } = (await api("/api/factory")) as { projects: { id: string }[] };
+    const { projects } = (await api("/api/factory")) as { projects: { id: string; name: string }[] };
     for (const { id } of projects) {
       await api(`/api/projects/${id}/factory`, { on: true, logins: [BUILDER], paused: false, priority: "normal", arbiter: "", director: DIRECTOR, machines: [] });
     }
@@ -329,7 +346,23 @@ export async function startFactory(repos: string[], files: Record<string, string
     children.push(preview);
     const ui = `http://localhost:${uiPort}`;
     await until("the UI to answer", async () => (await fetch(`${ui}/`)).ok);
-    return { github, ui, restart, api, git, log: () => readFileSync(log, "utf8"), stop: stopAll };
+
+    const driven = <T>(wait: () => Promise<T>) => {
+      const turn = turns();
+      return advancing(wait, { clock, passes: async () => turn(await api("/api/factory", undefined, AbortSignal.timeout(5_000))), sleep });
+    };
+    const twoPasses = async (repo: string, between?: () => void) => {
+      const project = projects.find(({ name }) => name === repo.split("/")[1])!.id;
+      const change = (title: string) => {
+        if (github.issueBody(repo, PROOF) !== undefined) return github.retitle(repo, PROOF, title);
+        github.addIssue(repo, PROOF, title, "", OWNER);
+        github.comment(repo, PROOF, BUILDER, "Claimed by machine elsewhere.\n\n<!-- softfac:claim elsewhere -->");
+        github.label(repo, PROOF, "factory:building", BUILDER);
+      };
+      const read = async (signal: AbortSignal) => stateOf(await api("/api/factory", undefined, signal), project);
+      await driven(() => twoFurtherPasses({ project, within: TWO_PASSES_WITHIN, read, change, between, now: () => performance.now(), sleep }));
+    };
+    return { github, ui, restart, api, clock, advancing: driven, twoPasses, git, log: () => readFileSync(log, "utf8"), stop: stopAll };
   } catch (error) {
     let tail = "";
     try {

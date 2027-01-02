@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { advancing, AT_MOST, FactoryClock, PACE, type PassState, PER_PASS, STEP, stateOf, twoFurtherPasses } from "../e2e/factory-clock";
+import { advancing, AT_MOST, FactoryClock, PACE, type PassState, PER_PASS, stateOf, STEP, turns, twoFurtherPasses } from "../e2e/factory-clock";
 
 const PROJECT = "the-project";
 const START: PassState = { project: PROJECT, writer: "me", holds: true, generation: 4, pass: 10, titles: ["left from an earlier check"] };
@@ -201,7 +201,10 @@ describe("a wait the clock is driven through", () => {
 
   it("stops at the most one wait may take", async () => {
     const { clock, run, until } = driven((at) => String(at));
-    await run(() => until((AT_MOST / STEP + 50) * PACE));
+    await run(async () => {
+      await until((AT_MOST / STEP) * PACE);
+      await new Promise((done) => setTimeout(done, 20));
+    });
     expect(clock.ahead).toBe(AT_MOST);
   });
 
@@ -219,5 +222,27 @@ describe("a wait the clock is driven through", () => {
     });
     const wait = () => new Promise((done) => setTimeout(done, 20));
     await expect(advancing(wait, { clock, passes: async () => "1", sleep: async () => {} })).rejects.toThrow("no room on the disk");
+  });
+});
+
+describe("the turns of several projects", () => {
+  const answer = (passes: Record<string, number | null>) => ({
+    projects: Object.entries(passes).map(([id, pass]) => ({ id, writer: "a", status: pass === null ? null : { holds: true, generation: 1, pass, foreign: [] } })),
+  });
+
+  it("a turn ends only when every project has a new pass", () => {
+    const turn = turns();
+    const first = turn(answer({ a: 10, b: 3 }));
+    expect(turn(answer({ a: 10, b: 4 }))).toBe(first);
+    expect(turn(answer({ a: 10, b: 9 }))).toBe(first);
+    const second = turn(answer({ a: 11, b: 9 }));
+    expect(second).not.toBe(first);
+    expect(turn(answer({ a: 12, b: 9 }))).toBe(second);
+  });
+
+  it("there is no turn while a project has no status, or while there is no project", () => {
+    const turn = turns();
+    expect(turn(answer({ a: 1, b: null }))).toBeNull();
+    expect(turn(answer({}))).toBeNull();
   });
 });
