@@ -1,0 +1,166 @@
+# Time to full green
+
+`perf/ci-timing.mjs` answers two questions about a change to `.github/workflows/check.yml`:
+
+1. Do all the required checks pass in under 300 seconds, counted from when the run was created?
+2. Did the same tests still run?
+
+It reads files you saved earlier. It makes no network calls, reads no token and writes nothing.
+
+```bash
+node perf/ci-timing.mjs --base DIR --candidate DIR [--config FILE] [--json]
+```
+
+| Exit status | Meaning |
+|---|---|
+| 0 | Goal met: at least one candidate run is full and green on its first attempt, and every such run took under 300 seconds and matches the base |
+| 1 | Goal missed, or unverified |
+| 2 | Wrong options, or evidence it cannot read |
+
+The required names come from `factory.required_checks` in `.dw/config.yml`, or in the file `--config` names.
+
+Run its tests with `node --test perf/ci-timing.test.mjs`. They need no network. CI does not run them.
+
+## Collect the evidence
+
+You need `gh`, signed in with read access to the repo, and `jq`. Save the files outside the repo or in an ignored folder. Logs are untrusted text and can hold private details, so never commit them.
+
+```bash
+collect() {
+  repo=$1 out=$2/$3 run=$3
+  mkdir -p "$out/logs"
+  gh api "repos/$repo/actions/runs/$run" > "$out/run.json"
+  sha=$(jq -r .head_sha "$out/run.json")
+  gh api -H 'Accept: application/vnd.github.raw' \
+    "repos/$repo/contents/.github/workflows/check.yml?ref=$sha" > "$out/check.yml"
+  for n in $(seq "$(jq .run_attempt "$out/run.json")"); do
+    gh api "repos/$repo/actions/runs/$run/attempts/$n" > "$out/attempt-$n.json"
+    gh api "repos/$repo/actions/runs/$run/attempts/$n/jobs?per_page=100" > "$out/attempt-$n-jobs.json"
+  done
+  for job in $(jq -r '.jobs[] | select(.status == "completed") | .id' "$out/attempt-1-jobs.json"); do
+    gh api --allow-escape-sequences "repos/$repo/actions/jobs/$job/logs" > "$out/logs/$job.log" ||
+      rm -f "$out/logs/$job.log"
+  done
+}
+
+collect original-solutions/foundry evidence/base 53241759739
+collect original-solutions/foundry evidence/candidate 53241690478
+node perf/ci-timing.mjs --base evidence/base --candidate evidence/candidate
+```
+
+To find run ids, including the cancelled and failed ones:
+
+```bash
+gh run list --repo original-solutions/foundry --workflow check.yml --limit 50 \
+  --json databaseId,event,headBranch,status,conclusion,attempt,createdAt
+```
+
+Collect every run in the period you are judging, not only the good ones. The command cannot know about a run you left out.
+
+Each side is a folder with one folder per run, named by run id:
+
+| File | Holds |
+|---|---|
+| `run.json` | The run as it is now |
+| `check.yml` | The workflow at the run's revision. Without it the command uses the checkout's copy and says so |
+| `attempt-N.json`, `attempt-N-jobs.json` | Attempt N and its jobs |
+| `logs/<job id>.log` | The log of each job of attempt 1 |
+| `results.json` | Optional test names, described below |
+
+## What it reports
+
+**Runs that count.** A run counts only when its first attempt is its only attempt, every required check appears once with the same run, attempt and revision, and every one passed. All other runs are listed as `failed`, `cancelled`, `pending`, `rerun` or `missing data`, with the reason and no time. A green job with a failed step counts as `failed`, whether the job's step records or its log show the failure. For a rerun, each earlier attempt is shown as `inspected` or `unavailable`.
+
+**Time.** All times are in seconds.
+
+| Figure | Measured |
+|---|---|
+| wall | From run creation to the end of the last required check, queueing included |
+| initial wait | From run creation to the start of the first job |
+| waited, for each job | From the end of its last prerequisite (`needs`) to its start |
+| ran, for each job | From its start to its end |
+| runner time | The sum of every required job's run time |
+| test-build path | `changes`, then `test-build`, then the `test` partition that ended last, with the wait before each |
+| last required | The check that ended last, and how long after that path it ended |
+
+The summary lines give the sample size, the median, the nearest-rank p90 and the share strictly under 300 seconds. Pull request, queue and main runs are never pooled.
+
+**Work.** The `changes` job turns suites off when no changed path can break them, and those jobs then pass in seconds.
+
+| Class | Meaning |
+|---|---|
+| `full` | Every suite ran |
+| `path-selected` | Some suites were turned off, as the `changes` log says |
+| `no-op` | Every suite was turned off |
+| `unconfirmed` | The steps that ran and the `changes` log disagree, or one is missing |
+
+Only `full` runs can meet the goal.
+
+**Tests.** A candidate's tests are compared with every test the base runs ran.
+
+| Suite | Compared by |
+|---|---|
+| nextest: Linux, Linux `release-cfg`, macOS | Platform, Cargo profile, nextest profile, binary and test name. The Linux partitions must all be there and agree on the total |
+| Playwright: main and fresh configs | Project, file and title |
+| vitest, doctests | Count only, because their logs do not name each test. The command never claims these match |
+| `cargo fmt`, `clippy`, `check` and `build`, `tsc`, `eslint` | No tests to name. The command checks that the same steps passed and, outside the e2e job, that the same commands are in the log |
+
+New tests are accepted. These make a run `unverified`, even when the totals match:
+
+- a base test did not run, or a test ran twice
+- a nextest selection changed: its filter, packages, `RUSTFLAGS` or a variable the filter uses
+- a log is missing, cut short or does not add up
+- there are fewer ignored tests than in the base
+- a browser test that passed is now marked as expected to fail
+- a work step or command from the base is gone
+
+### Supply test names
+
+To compare suites whose logs hold no names, put a `results.json` in the run's folder on both sides:
+
+```json
+{
+  "run_id": 53241690478,
+  "run_attempt": 1,
+  "head_sha": "9733fdf71dace1bee85cf4a9d16e565a589a8e77",
+  "suites": {
+    "vitest": { "complete": true, "selection": "vitest run", "executed": ["a.test.ts › adds"], "ignored": [] }
+  }
+}
+```
+
+`executed` lists the tests that ran and passed. A suite's key is the name the report prints, such as `playwright fresh`. Names that disagree with the log make the run `unverified`.
+
+## Example
+
+No change to make CI faster has been measured yet, so this compares two ordinary full runs. The base is main at `db1fefc32`, and the candidate is a pull request. It shows what a comparison looks like, not an improvement.
+
+| | Base, run 53241759739 | Candidate, run 53241690478 |
+|---|---|---|
+| Wall | 1,502 s | 1,639 s |
+| Initial wait | 2 s | 3 s |
+| Runner time | 5,328 s | 5,759 s |
+| Test-build path ends | 733 s | 754 s |
+| Last required check | `macos-check` | `e2e` |
+| nextest Linux | 22,603 ran | 22,681 ran, 2 base tests did not run |
+| nextest Linux `release-cfg` | 409 ran | 411 ran, verified |
+| nextest macOS | 4,174 ran | 4,198 ran, verified |
+| Playwright main | 295 ran | 296 ran, verified |
+| Playwright fresh | 7 ran | 7 ran, verified |
+| vitest | 8,604 ran | 8,604 ran, count only |
+| Doctests | 4 ran | 4 ran, count only |
+
+The result is `missed`. The Linux total went up by 78, yet two base tests are gone, which a comparison of totals would hide. A reviewer then checks whether the pull request renamed or removed them on purpose.
+
+The run that prompted this command, 53223668922, measures 1,928 seconds: 256 waiting for the first runner, and `macos-check` last.
+
+## Limitations
+
+- **It proves no exit status.** A green step shows that its shell exited 0. It does not show that a wrapper passed on the exit status of the command inside it. The command looks for failures in the logs, and `required_check_failures` in `crates/foundryd/src/factory/config.rs` rejects `continue-on-error`, but a failure that prints nothing recognisable stays hidden.
+- **Ignored nextest tests are only counted.** Swapping one ignored contract test for another goes unseen unless `results.json` names them. For the `release-cfg` and macOS runs, the log mixes ignored tests with tests the filter left out, so they are not counted either.
+- **Playwright's command line is not compared**, only the tests that ran.
+- **A test deleted or renamed on purpose is flagged.** Use base runs close to the candidate's merge base to keep that list short. A renamed step or command is flagged too.
+- **The platform comes from the runner's labels.** A custom label with no `ubuntu`, `linux` or `macos` in it makes the run `unverified`.
+- **It relies on today's log formats** of nextest, Playwright, vitest and `cargo test`. A format it does not know gives `unverified`, not a pass.
+- **A pull request run is read with the `check.yml` of its head commit.** GitHub runs the merge with the base branch, which can differ.
+- **One fast run is not a trend.** Look at the sample size before you read the median or p90.
