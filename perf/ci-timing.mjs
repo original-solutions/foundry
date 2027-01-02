@@ -651,6 +651,9 @@ function collectSuites(item, jobs, kinds, logs) {
     if (platforms.length > 1) problems.push(`its tests ran on both ${platforms.join(" and ")}`);
   }
   suppliedSuites(item, suites, gaps);
+  for (const { key, platforms, problems } of suites.values()) {
+    if (platforms.length === 0 && !key.startsWith("nextest ")) problems.push("no log shows which platform its tests ran on");
+  }
   const names = new Set(full.map((job) => baseName(job.name)));
   if (names.has("e2e")) for (const key of ["playwright main", "playwright fresh", "doctest"]) need(key);
   if (names.has("web")) need("vitest");
@@ -776,7 +779,7 @@ function compareSuite(suite, baseSuites) {
   }
   const before = unique(bases.flatMap((base) => base.platforms));
   const moved = suite.platforms.filter((platform) => !before.includes(platform));
-  if (moved.length > 0) reasons.push(`its tests ran on ${moved.join(" and ")}, not ${before.join(" or ") || "a platform the base shows"}`);
+  if (moved.length > 0) reasons.push(`its tests ran on ${moved.join(" and ")}, not ${before.join(" or ")}`);
   const ignored = Math.max(...bases.map((base) => base.ignored ?? 0));
   if (suite.ignored !== null && suite.ignored < ignored) {
     reasons.push(`its ignored tests went from ${ignored} to ${suite.ignored}`);

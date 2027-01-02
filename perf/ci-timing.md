@@ -122,7 +122,7 @@ Only `full` runs can meet the goal.
 | vitest | Platform, and the names in `results.json` on both sides, because its log only gives a count. With counts alone the suite is `counts only` and the run is `unverified` |
 | `cargo fmt`, `clippy`, `check` and `build`, `tsc`, `eslint` | No tests to name. The command checks that the same steps passed and that the same commands are in the log, each on the same platform |
 
-A job may be split into parts named `lint (1)`, `lint (2)` and so on, as `test` is. When the two sides split a job differently, its parts are compared together: every step, command and test of the base must be in one of them, on the same platform. A `--shard` or `--partition` option is not a change. The parts that run one Playwright, vitest or doctest suite must all be on one platform, because the command does not record which test ran where.
+A job may be split into parts named `lint (1)`, `lint (2)` and so on, as `test` is. When the two sides split a job differently, its parts are compared together: every step, command and test of the base must be in one of them, on the same platform. A `--shard` or `--partition` option is not a change. The parts that run one Playwright, vitest or doctest suite must all be on one platform, because the command does not record which test ran where. The platform is that of the job whose log shows the suite's results, so a suite that only `results.json` names is `unverified`.
 
 `test`, `release-cfg` and `macos-check` may keep their lint or build steps in one part and their tests in another. Only the parts that run nextest count as partitions, in the order of their numbers, and a single one of `release-cfg` or `macos-check` needs no `--partition`. `test-build` may be split when exactly one of its parts builds the nextest archive. With two archives the command cannot tell which partition ran which, so the run is unverified.
 
@@ -130,6 +130,7 @@ New tests are accepted. These make a run `unverified`, even when the totals matc
 
 - a base test did not run, or a test ran twice
 - a suite has no test names on one of the sides
+- no log shows the results of a Playwright, vitest or doctest suite, even when `results.json` names its tests
 - the names in `results.json`, run or ignored, disagree with the log
 - a check the base required is no longer required
 - a nextest selection changed: its filter, packages, `RUSTFLAGS` or a variable the filter uses
@@ -145,7 +146,7 @@ New tests are accepted. These make a run `unverified`, even when the totals matc
 
 ### Supply test names
 
-The log of `vitest` holds no names, so a run needs these to be `met`. Put a `results.json` in the run's folder on both sides:
+The log of `vitest` holds no names, so a run needs these to be `met`. They add names to the log's count and do not replace the log. Put a `results.json` in the run's folder on both sides:
 
 ```json
 {

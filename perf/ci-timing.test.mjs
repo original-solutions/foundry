@@ -1342,9 +1342,36 @@ describe("the tests that ran", () => {
     unverified(relabel(renamed, "web (2)"), /vitest: its tests ran on macos, not linux/);
     const silent = evidence("100");
     editLog(silent, "web", "      Tests  40 passed (40)", "");
-    unverified(evidence("200"), /vitest: its tests ran on linux, not a platform the base shows/, [silent]);
+    unverified(evidence("200"), /base run 100: vitest: no log shows which platform its tests ran on/, [silent]);
     unverified(shards("200"), /base run 100: playwright main: its tests ran on both linux and macos/, [relabel(shards("100"), "e2e (2)")]);
     assert.deepEqual(only(judge(relabel(shards("200"), "e2e (1)", "e2e (2)"), [relabel(shards("100"), "e2e (1)", "e2e (2)")])).reasons, []);
+  });
+
+  test("a suite only results.json names is unverified, because no log shows its platform", () => {
+    const unseen = (key) => new RegExp(`${key}: no log shows which platform its tests ran on`);
+    const quiet = (item) => {
+      for (const part of jobsOf(item).filter(({ name }) => name.startsWith("web"))) {
+        item.logs[part.id] = item.logs[part.id].replace(/^.* Tests {2}\d+ passed \(\d+\)$/gm, "");
+        assert.doesNotMatch(item.logs[part.id], / Tests {2}/);
+      }
+      return item;
+    };
+    const moved = quiet(split("200", "web", [checks(1, 25), checks(2, 15)]));
+    job(moved, "web (2)").labels = ["macos-15"];
+    unverified(moved, unseen("vitest"), [quiet(evidence("100"))]);
+    unverified(evidence("200"), /base run 101: vitest: no log shows which platform/, [evidence("100"), quiet(evidence("101"))]);
+    const undoc = (item) => {
+      editLog(item, "e2e", "   Doc-tests ", "   hidden ");
+      return item;
+    };
+    unverified(undoc(evidence("200")), unseen("doctest"), [undoc(evidence("100"))]);
+    const unplayed = (item) => {
+      const executed = SUITES.main.map((name) => name.replace(/:\d+:\d+ ›/, " ›"));
+      item.results.suites["playwright main"] = { complete: true, selection: "all", executed, ignored: [] };
+      item.logs[job(item, "e2e").id] = item.logs[job(item, "e2e").id].replace(/Running \d+ tests? using/g, "hidden");
+      return item;
+    };
+    unverified(unplayed(evidence("200")), unseen("playwright main"), [unplayed(evidence("100"))]);
   });
 
   const BUILD = { steps: ["cargo build --workspace"], lines: group("cargo build --workspace") };
