@@ -1206,6 +1206,8 @@ pub trait FleetView: Send + Sync {
     /// while its owner is offline. `None` for one unknown or deleted.
     fn session_state(&self, session: SessionId) -> Option<SessionState>;
 
+    fn session_since(&self, session: SessionId) -> Option<u64>;
+
     /// The state and exit code of `terminal`. `None` for one unknown. A terminal whose owner
     /// is offline is unreachable, and a deleted one has exited, as P1 treats it.
     fn terminal(&self, terminal: TerminalId) -> Option<(TerminalState, Option<i32>)>;
@@ -1313,6 +1315,14 @@ impl FleetView for StoreView {
             .iter()
             .find(|r| !r.deleted && r.body.id == session)?;
         Some(self.seen_session(record).body.state)
+    }
+
+    fn session_since(&self, session: SessionId) -> Option<u64> {
+        let record = self
+            .sessions
+            .iter()
+            .find(|r| !r.deleted && r.body.id == session)?;
+        self.seen_session(record).body.since
     }
 
     fn terminal(&self, terminal: TerminalId) -> Option<(TerminalState, Option<i32>)> {
@@ -1784,6 +1794,11 @@ pub trait HostSource: Send + Sync {
         None
     }
 
+    fn session_since(&self, session: SessionId) -> Option<u64> {
+        let _ = session;
+        None
+    }
+
     /// The newest turn of `session` when it is one of the host's.
     fn session_turn(&self, session: SessionId) -> Option<&SessionTurn> {
         let _ = session;
@@ -1866,6 +1881,13 @@ impl FleetView for HostedView<'_> {
         self.host
             .and_then(|(_, host)| host.session_state(session))
             .or_else(|| self.fleet.session_state(session))
+    }
+
+    fn session_since(&self, session: SessionId) -> Option<u64> {
+        match self.host {
+            Some((_, host)) if host.session_state(session).is_some() => host.session_since(session),
+            _ => self.fleet.session_since(session),
+        }
     }
 
     fn terminal(&self, terminal: TerminalId) -> Option<(TerminalState, Option<i32>)> {
@@ -5102,6 +5124,7 @@ mod tests {
     /// A host that has one session, of the workspace `id(5)`, which it says refused its launch.
     struct SessionSource {
         session: SessionId,
+        since: Option<u64>,
         turn: SessionTurn,
     }
 
@@ -5109,6 +5132,7 @@ mod tests {
         fn new() -> Self {
             Self {
                 session: SessionId(id(77)),
+                since: None,
                 turn: SessionTurn {
                     session: SessionId(id(77)),
                     workspace: WorkspaceId(id(5)),
@@ -5136,6 +5160,9 @@ mod tests {
         }
         fn session_state(&self, session: SessionId) -> Option<SessionState> {
             (session == self.session).then_some(SessionState::WaitingForYou)
+        }
+        fn session_since(&self, session: SessionId) -> Option<u64> {
+            self.since.filter(|_| session == self.session)
         }
         fn session_turn(&self, session: SessionId) -> Option<&SessionTurn> {
             (session == self.session).then_some(&self.turn)
@@ -5238,6 +5265,77 @@ mod tests {
             Some(SessionState::Working)
         );
         assert_eq!(hosted.session_refused(SessionId(id(40))), None);
+    }
+
+    mod when_a_session_last_changed_state {
+        use super::*;
+
+        fn fleet() -> StoreView {
+            let since = |session, at| {
+                session_record(
+                    machine(1),
+                    SessionId(id(session)),
+                    WorkspaceId(id(5)),
+                    SessionState::Idle,
+                )
+                .with(|body| body.since = Some(at))
+            };
+            StoreView::builder()
+                .online(machine(1))
+                .session(since(40, 1_000))
+                .session(since(77, 2_000))
+                .build()
+        }
+
+        #[test]
+        fn the_fleets_record_says_since_when() {
+            let fleet = fleet();
+            assert_eq!(fleet.session_since(SessionId(id(40))), Some(1_000));
+            assert_eq!(fleet.session_since(SessionId(id(41))), None);
+        }
+
+        #[test]
+        fn a_session_on_an_offline_machine_has_no_time() {
+            let offline = StoreView::builder()
+                .session(
+                    session_record(
+                        machine(1),
+                        SessionId(id(40)),
+                        WorkspaceId(id(5)),
+                        SessionState::Idle,
+                    )
+                    .with(|body| body.since = Some(1_000)),
+                )
+                .build();
+            let session = SessionId(id(40));
+            assert_eq!(
+                offline.session_state(session),
+                Some(SessionState::Unreachable)
+            );
+            assert_eq!(offline.session_since(session), None);
+        }
+
+        #[test]
+        fn a_hosts_own_session_is_never_read_from_the_fleet() {
+            let fleet = fleet();
+            for since in [Some(3_000), None] {
+                let host = SessionSource {
+                    since,
+                    ..SessionSource::new()
+                };
+                let hosted = HostedView {
+                    fleet: &fleet,
+                    host: Some((VIMS, &host)),
+                };
+                assert_eq!(hosted.session_since(SessionId(id(77))), since);
+                assert_eq!(hosted.session_since(SessionId(id(40))), Some(1_000));
+            }
+            let hosted = HostedView {
+                fleet: &fleet,
+                host: None,
+            };
+            assert_eq!(hosted.session_since(SessionId(id(77))), Some(2_000));
+        }
     }
 
     #[test]
