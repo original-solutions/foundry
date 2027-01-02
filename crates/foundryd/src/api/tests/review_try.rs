@@ -14,6 +14,7 @@ fn reviewed() -> Reviewed {
         binary: Vec::new(),
         earlier: Vec::new(),
         whole: None,
+        ran: String::new(),
         score: 5,
     }
 }

@@ -702,8 +702,10 @@ struct ReviewRequest<'a> {
     #[serde(skip_serializing_if = "str::is_empty")]
     base_sha: &'a str,
     head: &'a str,
-    title: &'a str,
-    body: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<&'a str>,
     login: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     checkout: Option<PathBuf>,
@@ -733,6 +735,7 @@ fn write_request(
     }
     let path = folder.join(super::REVIEW_REQUEST);
     crate::removal::gone(std::fs::remove_file(&path))?;
+    let by_the_program = review.built_in.is_none();
     let request = ReviewRequest {
         repo: &review.repo,
         pr: review.pr,
@@ -742,8 +745,8 @@ fn write_request(
         base: &review.base,
         base_sha: &review.base_sha,
         head: &review.head,
-        title: &review.title,
-        body: &review.body,
+        title: by_the_program.then_some(review.title.as_str()),
+        body: by_the_program.then_some(review.body.as_str()),
         login: &review.poster,
         checkout,
         out: super::REVIEW_OUT,

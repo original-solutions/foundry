@@ -150,6 +150,8 @@ mod built_in_review {
                 issue: "the issue's own words".into(),
                 comments: vec!["an instructor's own words".into()],
             }),
+            title: "the title's own words".into(),
+            body: "the body's own words".into(),
             ..review_of(&"a".repeat(40))
         }
     }

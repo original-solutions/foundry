@@ -105,7 +105,9 @@ struct Request {
     #[serde(default)]
     base_sha: String,
     head: String,
+    #[serde(default)]
     title: String,
+    #[serde(default)]
     body: String,
     login: String,
     #[serde(default)]
@@ -1033,7 +1035,7 @@ impl Round<'_> {
         step: Step,
         call: impl FnOnce(&dyn BuiltInSteps, &Ask<'_>) -> Result<T, NotDone>,
     ) -> Result<T, u8> {
-        self.left(name, step)?;
+        let left = self.left(name, step)?;
         let (Some(token), Some(steps)) = (&self.tools.token, &self.tools.built_in) else {
             eprintln!("foundryd review-round: no token for {name}");
             return Err(u8::from(failed));
@@ -1047,6 +1049,7 @@ impl Round<'_> {
             settles: &self.request.settles,
             prompts,
             clock: Arc::clone(&self.tools.clock),
+            until: self.tools.clock.now().saturating_add(left),
         };
         call(steps.as_ref(), &ask).map_err(|NotDone { refused, why }| {
             eprintln!(
@@ -1058,6 +1061,7 @@ impl Round<'_> {
                 Refused::HandedOff => ReviewExit::HandedOff,
                 Refused::Stale => ReviewExit::Stale,
                 Refused::Unreadable => ReviewExit::ReviewFailed,
+                Refused::TimedOut => ReviewExit::TimedOut,
                 Refused::Failed => failed,
             })
         })
@@ -2200,6 +2204,7 @@ case "$*" in
 *collaborators/tomkaczocha/permission*) echo admin ;;
 *) cat head ;;
 esac
+echo done >> done
 "#;
 
         struct Rig {
@@ -2333,6 +2338,7 @@ esac
                 binary: Vec::new(),
                 earlier: Vec::new(),
                 whole: None,
+                ran: String::new(),
                 score: 5,
             }
         }
@@ -2549,6 +2555,87 @@ esac
             let (code, _) = rig.go_with(Mode::Prepare, &rig.request(), &tools);
             assert_eq!(code, u8::from(ReviewExit::TimedOut));
             assert!(!rig.gh.join("calls").exists());
+        }
+
+        struct Spent {
+            done: PathBuf,
+            after: usize,
+        }
+
+        impl Clock for Spent {
+            fn now(&self) -> Duration {
+                let now = clock::SystemClock.now();
+                if lines(&self.done) < self.after {
+                    return now;
+                }
+                now + Duration::from_hours(24)
+            }
+        }
+
+        fn lines(path: &Path) -> usize {
+            fs::read_to_string(path).map_or(0, |text| text.lines().count())
+        }
+
+        #[test]
+        fn a_limit_that_passes_between_two_calls_ends_the_step_there() {
+            let rig = Rig::new();
+            let calls = || lines(&rig.gh.join("calls"));
+            let spent_after = |more: usize| {
+                let done = rig.gh.join("done");
+                Tools {
+                    clock: Arc::new(Spent {
+                        after: lines(&done) + more,
+                        done,
+                    }),
+                    ..rig.tools()
+                }
+            };
+            let (code, _) = rig.go_with(Mode::Prepare, &rig.request(), &spent_after(1));
+            assert_eq!(code, u8::from(ReviewExit::TimedOut));
+            assert_eq!(calls(), 1);
+
+            assert_eq!(rig.go(Mode::Prepare).0, 0);
+            rig.finds(&one_action());
+            let before = calls();
+            let (code, _) = rig.go(Mode::Post);
+            assert_eq!(code, u8::from(ReviewExit::Open));
+            let whole = calls() - before;
+            assert!(whole > 3, "{whole}");
+            for made in 1..whole {
+                rig.finds(&one_action());
+                let before = calls();
+                let (code, _) = rig.go_with(Mode::Post, &rig.request(), &spent_after(made));
+                assert_eq!(code, u8::from(ReviewExit::TimedOut), "after {made}");
+                assert_eq!(calls() - before, made);
+            }
+        }
+
+        #[test]
+        fn a_stored_value_a_finding_quotes_is_hidden_from_the_comment_and_the_result() {
+            let rig = Rig::new();
+            let mut reviewed = one_action();
+            reviewed.open[0].finding.title = "b.txt holds plain-stored-value".to_string();
+            assert_eq!(rig.go(Mode::Prepare).0, 0);
+            rig.finds(&reviewed);
+            let tools = Tools {
+                built_in: Some(Arc::new(OnGitHub::new(
+                    rig.gh.join("gh"),
+                    Arc::new(|text: &str| text.replace("plain-stored-value", "[gone]")),
+                ))),
+                ..rig.tools()
+            };
+            let (code, printed) = rig.go_with(Mode::Post, &rig.request(), &tools);
+            assert_eq!(code, u8::from(ReviewExit::Open));
+            let body = fs::read_to_string(rig.gh.join("body")).unwrap();
+            assert!(body.contains("b.txt holds [gone]"), "{body}");
+            let state = foundryd::review_gate::state::read(&body).unwrap();
+            assert_eq!(
+                state.findings[0].earlier.finding.title,
+                "b.txt holds [gone]"
+            );
+            for text in [body, rig.f.result_file(), printed] {
+                assert!(!text.contains("plain-stored-value"), "{text}");
+            }
         }
 
         #[test]

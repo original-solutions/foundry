@@ -32,6 +32,7 @@ pub(super) fn review(before: &Past) -> Reviewed {
         binary: Vec::new(),
         earlier: before.earlier(),
         whole: None,
+        ran: "what ran".to_owned(),
         score: 5,
     }
 }
@@ -166,6 +167,7 @@ fn what_is_written_reads_back_the_same() {
         ..review(&Past::default())
     };
     let mut first = Past::default().after(HEAD, &reviewed, &Prompts::built_in());
+    assert_eq!(first.ran, "what ran");
     first.last_comment = 12;
     first.findings[0].earlier.state = State::Settled;
     first.last_review = Some("2027-01-01T10:00:00Z".to_owned());

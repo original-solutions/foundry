@@ -689,6 +689,15 @@ mod whole {
     }
 
     async fn reviewed(pull: &Pull, host: Fake, prompts: Prompts) -> Result<Reviewed, String> {
+        reviewed_after(pull, host, prompts, None).await
+    }
+
+    async fn reviewed_after(
+        pull: &Pull,
+        host: Fake,
+        prompts: Prompts,
+        last_ran: Option<String>,
+    ) -> Result<Reviewed, String> {
         let settled = |id: &str, at: &str| earlier(id, State::Settled, Severity::Action, &[at]);
         let asked = Asked {
             workspace: WorkspaceId::random(),
@@ -706,6 +715,7 @@ mod whole {
             },
             earlier: vec![settled("f1", "a.txt:12"), settled("f2", "a.txt:30")],
             prompts,
+            last_ran,
             times: Times {
                 persona: MINUTE,
                 checker: MINUTE,
@@ -773,6 +783,55 @@ mod whole {
         assert_eq!(read.earlier[1].changed, [super::site("a.txt:30")]);
     }
 
+    async fn after(pull: &Pull, prompts: Prompts, last_ran: Option<String>) -> (Reviewed, String) {
+        let host = Fake::default()
+            .with("Security", vec![at_once(nothing())])
+            .with("Blind reader", vec![at_once(nothing())])
+            .with("Ours", vec![at_once(nothing())]);
+        let read = reviewed_after(pull, host.clone(), prompts, last_ran)
+            .await
+            .expect("a whole review");
+        (read, body_of(&host, "Security"))
+    }
+
+    #[tokio::test]
+    async fn only_a_review_that_ran_as_the_last_one_did_shows_what_is_new() {
+        let pull = pull();
+        let both = || only_on(&["security", "blind-reader"]);
+        let (first, _) = after(&pull, both(), None).await;
+        assert!(!first.ran.is_empty());
+
+        let (again, same) = after(&pull, both(), Some(first.ran.clone())).await;
+        assert!(part(&same, "new").contains("+changed 30"));
+        assert_eq!(again.ran, first.ran);
+        assert_eq!(again.whole, None);
+
+        let fewer = only_on(&["security"]);
+        let mut persona = both();
+        let security = persona.personas.iter_mut().find(|one| one.id == "security");
+        security.unwrap().prompt.push_str(" Be quick.");
+        let mut shared = both();
+        shared.shared.push_str(" Be quick.");
+        let mut checker = both();
+        checker.checker.push_str(" Be quick.");
+        let last = || Some(first.ran.clone());
+        for (prompts, last_ran) in [
+            (fewer, last()),
+            (persona, last()),
+            (shared, last()),
+            (checker, last()),
+            (both(), Some(String::new())),
+        ] {
+            let (read, body) = after(&pull, prompts, last_ran).await;
+            assert!(!body.contains("\n<new-"), "{body}");
+            assert!(part(&body, "no-new-part").contains("personas"));
+            let whole = part(&body, "patch");
+            assert!(whole.contains("+changed 5") && whole.contains("+changed 30"));
+            assert!(part(&body, "settled-on-changed-lines").contains("a.txt:30"));
+            assert!(read.whole.is_some());
+        }
+    }
+
     #[tokio::test]
     async fn a_review_goes_on_from_an_earlier_finding_with_no_site() {
         let host = Fake::default().with("Ours", vec![at_once(nothing())]).with(
@@ -794,6 +853,7 @@ mod whole {
             words: Words::default(),
             earlier: vec![earlier("f1", State::Open, Severity::Action, &[])],
             prompts: only_on(&[]),
+            last_ran: None,
             times: Times::default(),
         };
 
@@ -834,6 +894,7 @@ mod whole {
             words: Words::default(),
             earlier: vec![twice(), twice()],
             prompts: only_on(&["security"]),
+            last_ran: None,
             times: Times::default(),
         };
         review(host.clone(), asked, &Arc::default())

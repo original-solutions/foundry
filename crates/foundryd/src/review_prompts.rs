@@ -145,6 +145,12 @@ impl Prompts {
         self.ask_for_answers()
     }
 
+    #[must_use]
+    pub fn ran(&self, personas: &[Persona]) -> String {
+        let texts = serde_json::json!([self.shared, self.checker, personas]);
+        crate::factory::text::sha256(&texts.to_string())
+    }
+
     pub fn for_repo(&self, review_md: Option<&str>) -> Result<Vec<Persona>, String> {
         let mut personas = self.personas.clone();
         if let Some(text) = review_md.filter(|_| !self.chosen) {

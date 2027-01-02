@@ -17,6 +17,8 @@ The personas are sessions of the daemon. Terminals outlive a daemon's restart, b
 - **No fallback (RG1).** A machine that is below `BUILT_IN_REVIEW_SINCE`, or does not know a persona that is on, refuses, and the review could not run. It never runs the Python program or the other personas in its place.
 - **Review seats have a mark of their own.** The sessions of a review are marked `review-seat`, not as council seats. When the daemon starts it ends every session with that mark, since nothing reads its answer any more. A council's seats are left as they were.
 - **A refusal is shown without the token.** The worker's words go in the run's record for a built-in review, so the token of that start call is hidden in them by value. The store's hider does not know a token that was minted for the one round.
+- **The review's own files leave the worktree while personas read it.** The personas can read the whole worktree, and the blind reader must not see the pull request's words or the earlier findings. The round keeps the request and state files in memory, removes them before the first session, and puts them back for the post. A file found there when the last session ends is one a session wrote, and the review is lost. The request of a built-in review leaves out the title and the body.
+- **Every GitHub call is inside the step's time.** The post and the read of the state make many calls, so the limit is checked before each, and not only before the first. A post cut short there writes nothing twice on the next try (ADR 215).
 
 ## Consequences
 
@@ -35,4 +37,5 @@ The personas are sessions of the daemon. Terminals outlive a daemon's restart, b
 - `crates/foundryd/src/api/live_review.rs`: `LiveReview`
 - `crates/foundryd/src/sessions/factory.rs`: `ReviewSeat`, `end_review_seats`
 - `crates/foundryd/src/workspaces/built_in.rs`: `BuiltInSteps`
-- `crates/foundryd/src/review_gate/on_github.rs`: `OnGitHub`
+- `crates/foundryd/src/review_gate/on_github.rs`: `OnGitHub`, `Within`
+- `crates/foundryd/src/api/review_round.rs`: `Pinned`, `put_away`

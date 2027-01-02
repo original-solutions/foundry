@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::ReviewSettle;
 use crate::clock::Clock;
@@ -13,6 +14,7 @@ pub struct Ask<'a> {
     pub settles: &'a [ReviewSettle],
     pub prompts: &'a Prompts,
     pub clock: Arc<dyn Clock>,
+    pub until: Duration,
 }
 
 pub struct Before {
@@ -25,6 +27,7 @@ pub enum Refused {
     HandedOff,
     Stale,
     Unreadable,
+    TimedOut,
     Failed,
 }
 

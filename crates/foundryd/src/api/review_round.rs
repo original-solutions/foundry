@@ -11,7 +11,7 @@ use tokio::process::Command;
 
 use super::jobs::Jobs;
 use super::live_review::LiveReview;
-use super::session_job::{end_or_warn, start_unless_stopped, write_new};
+use super::session_job::{end_or_warn, remove_stale, start_unless_stopped, write_new};
 use crate::factory::messages::{Message, review_session_again, review_session_first};
 use crate::factory::worker::{ReviewRead, ReviewStart, ReviewState};
 use crate::lock::lock;
@@ -58,6 +58,7 @@ pub(crate) struct Panel {
     pub(crate) base: String,
     pub(crate) head: String,
     pub(crate) since: Option<String>,
+    pub(crate) last_ran: Option<String>,
     pub(crate) words: Words,
     pub(crate) earlier: Vec<Earlier>,
     pub(crate) prompts: Prompts,
@@ -86,6 +87,7 @@ impl Panel {
             },
             head: review.head.clone(),
             since: (past.round > 0).then(|| past.head.clone()),
+            last_ran: (past.round > 0).then(|| past.ran.clone()),
             words: Words {
                 pull_request: redact(&built_in.pull_request),
                 issue: redact(&built_in.issue),
@@ -380,6 +382,7 @@ impl RoundHost for LiveHost {
                 words: panel.words,
                 earlier: panel.earlier,
                 prompts: panel.prompts,
+                last_ran: panel.last_ran,
                 times: Times::default(),
             };
             review(host, asked, &stopped).await
@@ -643,8 +646,24 @@ async fn run(job: Job) {
     job.set(Phase::Reviewing);
     let why = match &review.built_in {
         Some(built_in) => {
+            if let Err(why) = put_away(&worktree).await {
+                return lost(&job, &why);
+            }
             let past = pinned.past.as_ref();
-            by_the_personas(&job, built_in, past, &worktree, folder.copies()).await
+            let read = by_the_personas(&job, built_in, past, &worktree, folder.copies()).await;
+            if read.is_ok() {
+                if !Pinned::read(&worktree)
+                    .await
+                    .is_ok_and(|now| now == Pinned::default())
+                {
+                    tracing::warn!(%workspace, "{TOUCHED}");
+                    return job.ends(Phase::Lost, TOUCHED);
+                }
+                if let Err(why) = pinned.put_back(&worktree).await {
+                    return lost(&job, &why);
+                }
+            }
+            read
         }
         None => by_the_program(&job, &program, &worktree, tree, &env).await,
     };
@@ -653,9 +672,8 @@ async fn run(job: Job) {
         Err(Ended) => return,
     };
     if !Pinned::read(&worktree).await.is_ok_and(|now| now == pinned) {
-        let why = "the review session changed the round's request or state";
-        tracing::warn!(%workspace, "{why}");
-        return job.ends(Phase::Lost, why);
+        tracing::warn!(%workspace, "{TOUCHED}");
+        return job.ends(Phase::Lost, TOUCHED);
     }
     job.set(Phase::Posting);
     let post = child(&program, "post", &worktree, tree, &env).await;
@@ -666,6 +684,27 @@ async fn run(job: Job) {
         Some(why) => job.ends(Phase::Done, &why),
         None => job.set(Phase::Done),
     }
+}
+
+const TOUCHED: &str = "the review session changed the round's request or state";
+
+async fn put_away(worktree: &Path) -> Result<(), String> {
+    for path in [
+        REVIEW_REQUEST,
+        REVIEW_STATE,
+        REVIEW_STATE_READ,
+        REVIEW_PAST,
+        REVIEW_FOUND,
+        REVIEW_REVIEWED,
+    ] {
+        remove_stale(worktree, path).await?;
+    }
+    Ok(())
+}
+
+fn lost(job: &Job, why: &str) {
+    tracing::warn!(workspace = %job.workspace, why, "a review's own files cannot be moved");
+    job.ends(Phase::Lost, "the review's own files cannot be moved");
 }
 
 struct Ended;
@@ -946,7 +985,7 @@ impl Watcher<'_> {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq)]
 struct Pinned {
     request: Option<Plain>,
     state: Option<Plain>,
@@ -962,6 +1001,20 @@ impl Pinned {
             state_read: Self::one(worktree, REVIEW_STATE_READ).await?,
             past: Self::one(worktree, REVIEW_PAST).await?,
         })
+    }
+
+    async fn put_back(&self, worktree: &Path) -> Result<(), String> {
+        for (path, kept) in [
+            (REVIEW_REQUEST, &self.request),
+            (REVIEW_STATE, &self.state),
+            (REVIEW_STATE_READ, &self.state_read),
+            (REVIEW_PAST, &self.past),
+        ] {
+            if let Some(kept) = kept {
+                write_new(worktree, path, &kept.head).await?;
+            }
+        }
+        Ok(())
     }
 
     async fn one(worktree: &Path, path: &str) -> std::io::Result<Option<Plain>> {
@@ -1098,6 +1151,7 @@ mod tests {
         answer: Mutex<Option<Result<Reviewed, String>>>,
         dropped: Arc<AtomicBool>,
         changes: Mutex<Option<PathBuf>>,
+        seen: Mutex<Vec<(&'static str, String)>>,
     }
 
     impl RoundHost for Host {
@@ -1226,6 +1280,7 @@ mod tests {
             _stopped: Arc<AtomicBool>,
         ) -> BoxFuture<'static, Result<Reviewed, String>> {
             self.panels.lock().unwrap().push(panel);
+            *self.seen.lock().unwrap() = built_in_review::own_files(&self.worktree);
             let answer = self.answer.lock().unwrap().take();
             if let Some(path) = self.changes.lock().unwrap().take() {
                 std::fs::write(path, "{}").unwrap();
@@ -1341,6 +1396,7 @@ mod tests {
                 answer: Mutex::default(),
                 dropped: Arc::default(),
                 changes: Mutex::default(),
+                seen: Mutex::default(),
             });
             let mut rounds = Rounds::new(host.clone());
             rounds.limit = Duration::from_secs(60);
@@ -3843,6 +3899,20 @@ mod tests {
             }
         }
 
+        pub(super) fn own_files(worktree: &Path) -> Vec<(&'static str, String)> {
+            [
+                REVIEW_REQUEST,
+                REVIEW_STATE,
+                REVIEW_STATE_READ,
+                REVIEW_PAST,
+                REVIEW_FOUND,
+                REVIEW_REVIEWED,
+            ]
+            .into_iter()
+            .filter_map(|path| Some((path, std::fs::read_to_string(worktree.join(path)).ok()?)))
+            .collect()
+        }
+
         const SECRET: &str = "a-password-in-a-url";
 
         fn start() -> ReviewStart {
@@ -3868,6 +3938,7 @@ mod tests {
                 binary: Vec::new(),
                 earlier: Vec::new(),
                 whole: None,
+                ran: String::new(),
                 score,
             }
         }
@@ -3966,6 +4037,7 @@ mod tests {
             assert_eq!((panel.pr, panel.round), (12, 1));
             assert_eq!((panel.base.as_str(), panel.head.as_str()), (OTHER, HEAD));
             assert_eq!(panel.since, None);
+            assert_eq!(panel.last_ran, None);
             assert!(panel.earlier.is_empty());
             assert_eq!(panel.prompts, Prompts::built_in());
             assert_eq!(panel.worktree, rig.host.worktree);
@@ -4010,6 +4082,7 @@ mod tests {
             let past = Past {
                 round: 2,
                 head: OTHER.into(),
+                ran: "what ran".into(),
                 findings: vec![Kept {
                     earlier: earlier.clone(),
                     class: "bug".into(),
@@ -4025,6 +4098,7 @@ mod tests {
             let panels = rig.host.panels.lock().unwrap();
             assert_eq!(panels[0].round, 3);
             assert_eq!(panels[0].since.as_deref(), Some(OTHER));
+            assert_eq!(panels[0].last_ran.as_deref(), Some("what ran"));
             assert_eq!(panels[0].earlier, [earlier]);
         }
 
@@ -4079,6 +4153,24 @@ mod tests {
             for file in std::fs::read_dir(folder).unwrap() {
                 let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
                 assert!(!text.contains(TOKEN), "{text}");
+            }
+        }
+
+        #[tokio::test]
+        async fn the_reviews_own_files_are_out_of_the_worktree_while_the_personas_read_it() {
+            let rig = rig(&Past::default(), Some(Ok(reviewed(5))));
+            rig.write(REVIEW_STATE, "the state");
+            rig.write(REVIEW_STATE_READ, "the state read");
+            rig.write(REVIEW_FOUND, "what an earlier round found");
+            let before = own_files(&rig.host.worktree);
+            begin(&rig);
+            rig.until(HEAD, ReviewState::Done).await;
+            assert_eq!(rig.host.seen.lock().unwrap()[..], []);
+            let after = own_files(&rig.host.worktree);
+            for (path, text) in before {
+                if path != REVIEW_FOUND {
+                    assert!(after.contains(&(path, text)), "{path} in {after:?}");
+                }
             }
         }
 

@@ -75,8 +75,12 @@ pub struct Reviewed {
     pub earlier: Vec<Earlier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whole: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ran: String,
     pub score: u8,
 }
+
+const OTHERS_RAN: &str = "the personas or their prompts are not those of the last review";
 
 pub(crate) struct Asked<'a> {
     pub(crate) workspace: WorkspaceId,
@@ -86,6 +90,7 @@ pub(crate) struct Asked<'a> {
     pub(crate) words: Words,
     pub(crate) earlier: Vec<Earlier>,
     pub(crate) prompts: Prompts,
+    pub(crate) last_ran: Option<String>,
     pub(crate) times: Times,
 }
 
@@ -105,7 +110,12 @@ pub(crate) async fn review<H: ReviewHost>(
         .await
         .map_err(|why: String| redact(&why))?;
     let personas = asked.prompts.for_repo(change.rules.as_deref())?;
-    let material = Material::of(&change, asked.words, earlier);
+    let mut material = Material::of(&change, asked.words, earlier);
+    let ran = asked.prompts.ran(&personas);
+    if material.since.is_some() && asked.last_ran.is_some_and(|last| last != ran) {
+        material.since = None;
+        material.whole = Some(OTHERS_RAN.to_owned());
+    }
     let issue = material.issue_texts();
     let review = Review {
         workspace: asked.workspace,
@@ -260,6 +270,7 @@ impl<H: ReviewHost> Run<H> {
             binary: material.binary.clone(),
             earlier: earlier.clone(),
             whole: material.whole.clone(),
+            ran: review.prompts.ran(&review.personas),
         })
     }
 

@@ -179,6 +179,7 @@ impl Tries {
                         },
                         earlier: asked.earlier,
                         prompts,
+                        last_ran: None,
                         times: Times::default(),
                     };
                     review(host, asked, &stopped).await
