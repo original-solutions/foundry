@@ -1,4 +1,4 @@
-use super::a_council_pass_the_factory_may_merge::council_passed;
+use super::a_council_pass_the_factory_may_merge::{council_passed, council_passed_on_a_machine};
 use super::*;
 use crate::factory::github::CodeHost;
 use crate::factory::github::fake::{FakeGitHub, FakeIssue, FakePull, Op, approval_history};
@@ -529,3 +529,5 @@ mod sending {
         assert_eq!((posts(&fleet), commented(&fleet)), (6, 1));
     }
 }
+
+mod a_failed_check;
