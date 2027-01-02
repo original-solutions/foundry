@@ -46,6 +46,8 @@ function CheckboxOver({
   label,
   checked,
   disabled,
+  pending = false,
+  landing,
   role = "switch",
   describedBy,
   outline,
@@ -55,6 +57,8 @@ function CheckboxOver({
   label?: string;
   checked: boolean;
   disabled: boolean;
+  pending?: boolean;
+  landing?: string;
   role?: "switch" | "checkbox";
   describedBy?: string;
   outline: string;
@@ -63,7 +67,7 @@ function CheckboxOver({
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (role !== "switch" || e.key !== "Enter") return;
     e.preventDefault();
-    if (!disabled) onChange(!checked);
+    if (!disabled && !pending) onChange(!checked);
   };
   return (
     <input
@@ -72,13 +76,18 @@ function CheckboxOver({
       role={role === "switch" ? "switch" : undefined}
       aria-label={label}
       aria-describedby={describedBy}
+      data-landing={landing}
       checked={checked}
       disabled={disabled}
+      aria-disabled={pending || undefined}
+      onClick={(e) => {
+        if (pending) e.preventDefault();
+      }}
       onChange={(e) => {
-        if (!disabled) onChange(e.target.checked);
+        if (!disabled && !pending) onChange(e.target.checked);
       }}
       onKeyDown={onKeyDown}
-      className={`absolute inset-0 z-10 m-0 size-full cursor-pointer appearance-none rounded-full focus-visible:outline-2 focus-visible:outline-(--set-accent) disabled:cursor-not-allowed ${outline}`}
+      className={`absolute inset-0 z-10 m-0 size-full cursor-pointer appearance-none rounded-full focus-visible:outline-2 focus-visible:outline-(--set-accent) disabled:cursor-not-allowed aria-disabled:cursor-default ${outline}`}
     />
   );
 }
@@ -102,6 +111,8 @@ export function PowerSwitch({
   label,
   checked,
   disabled = false,
+  pending,
+  landing,
   size,
   role = "switch",
   describedBy,
@@ -112,6 +123,8 @@ export function PowerSwitch({
   label?: string;
   checked: boolean;
   disabled?: boolean;
+  pending?: boolean;
+  landing?: string;
   size: keyof typeof SIZES;
   role?: "switch" | "checkbox";
   describedBy?: string;
@@ -121,7 +134,7 @@ export function PowerSwitch({
   const look = SIZES[size];
   return (
     <span className={`relative isolate inline-flex shrink-0 items-center ${look.box}`}>
-      <CheckboxOver id={id} label={label} checked={checked} disabled={disabled} role={role} describedBy={describedBy} outline="focus-visible:outline-offset-4" onChange={onChange} />
+      <CheckboxOver id={id} label={label} checked={checked} disabled={disabled} pending={pending} landing={landing} role={role} describedBy={describedBy} outline="focus-visible:outline-offset-4" onChange={onChange} />
       {children && (
         <span aria-hidden="true" className={disabled ? "opacity-40" : undefined}>
           {children}
