@@ -6062,3 +6062,70 @@ mod raise_own_versions {
         );
     }
 }
+
+mod review_seats_and_the_session_limit {
+    use foundry_proto::record::{ReviewOutcome, ReviewSession};
+
+    use super::*;
+
+    fn put(
+        store: &mut Store,
+        me: MachineId,
+        review: Option<(&str, Option<ReviewOutcome>)>,
+        resumed_from: Option<SessionId>,
+    ) {
+        let record = AnyRecord::Session(Record {
+            owner: me,
+            version: store.own_next_version().unwrap(),
+            deleted: false,
+            body: Session {
+                id: SessionId::random(),
+                state: SessionState::Working,
+                resumed_from,
+                review: review.map(|(persona, outcome)| ReviewSession {
+                    pull_request: Some(12),
+                    round: 3,
+                    persona: persona.into(),
+                    head: "a".repeat(40),
+                    outcome,
+                }),
+                ..Session::fixture()
+            },
+        });
+        store.apply(&record, me).unwrap();
+    }
+
+    #[test]
+    fn the_personas_and_the_checker_of_a_review_are_not_counted() {
+        let (_dir, mut store) = open();
+        let me = MachineId::random();
+        put(&mut store, me, None, None);
+
+        for persona in ["security", "blind", "checker"] {
+            put(&mut store, me, Some((persona, None)), None);
+            put(
+                &mut store,
+                me,
+                Some((persona, Some(ReviewOutcome::Finished))),
+                None,
+            );
+        }
+
+        assert_eq!(store.live_session_count(me).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_review_session_a_person_resumed_is_counted() {
+        let (_dir, mut store) = open();
+        let me = MachineId::random();
+
+        put(
+            &mut store,
+            me,
+            Some(("security", Some(ReviewOutcome::Finished))),
+            Some(SessionId::random()),
+        );
+
+        assert_eq!(store.live_session_count(me).unwrap(), 1);
+    }
+}

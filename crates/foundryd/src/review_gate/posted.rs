@@ -7,7 +7,6 @@ use serde_json::Value;
 
 use super::comment::{Detail, Sheet, closing, plain, stale, thread, thread_marker};
 use super::finding::State;
-use super::prompts::Prompts;
 use super::run::Reviewed;
 use super::state::{Kept, Past, Unread, blocks_without, fixed, joined_to, read};
 use crate::factory::github::read::{FindingThread, gh_pages};
@@ -16,6 +15,7 @@ use crate::factory::github::{Gh, Hider, IssueComment, Poster, TrackerError, as_p
 use crate::factory::pull_url;
 use crate::factory::review::{POSTED_HANDED_OFF, POSTED_MARKER};
 use crate::factory::text::{for_comment, is_commit_id, reason_line};
+use crate::review_prompts::Prompts;
 use crate::secrets::{if_read, is_login, redact};
 use crate::workspaces::{ReviewSettle, SETTLED_BY};
 
@@ -37,6 +37,12 @@ pub struct PullRequest<'a, G: Gh + ?Sized> {
 pub struct Posted {
     pub url: String,
     pub moved: bool,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Seen {
+    pub past: Past,
+    pub url: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -124,23 +130,44 @@ struct Author {
 
 impl<G: Gh + ?Sized> PullRequest<'_, G> {
     pub fn read(&self, settles: &[ReviewSettle]) -> Result<Past, Failure> {
+        let mut past = self.seen()?.past;
+        direct(&mut past, settles);
+        Ok(past)
+    }
+
+    pub fn seen(&self) -> Result<Seen, Failure> {
         let comments = self.comments()?;
-        let mut past = match self.own(&comments) {
-            Some(own) => read(&own.body).map_err(|why| self.unread(why))?,
-            None => Past::default(),
+        let (mut past, url) = match self.own(&comments) {
+            Some(own) => (
+                read(&own.body).map_err(|why| self.unread(why))?,
+                Some(self.url(own.id)),
+            ),
+            None => (Past::default(), None),
         };
         self.settle(&mut past, &comments)?;
-        for one in settles {
-            let reason = reason_line(&one.reason, REASON_CHARS);
-            settle(&mut past, &one.id, &format!("{SETTLED_BY}: {reason}"));
-        }
         past.last_comment = comments
             .iter()
             .map(|one| one.id)
             .max()
             .unwrap_or(0)
             .max(past.last_comment);
-        Ok(past)
+        Ok(Seen { past, url })
+    }
+
+    fn url(&self, id: u64) -> String {
+        format!("{}#issuecomment-{id}", pull_url(self.repo, self.number))
+    }
+
+    pub fn after(
+        &self,
+        head: &str,
+        reviewed: &Reviewed,
+        prompts: &Prompts,
+        past: &Past,
+    ) -> Result<Past, Failure> {
+        let mut now = past.after(head, reviewed, prompts);
+        now.findings = self.hidden(&now.findings)?;
+        Ok(now)
     }
 
     pub fn threads(&self) -> Result<Vec<Thread>, Failure> {
@@ -182,8 +209,7 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
         prompts: &Prompts,
         past: &Past,
     ) -> Result<Posted, Failure> {
-        let mut now = past.after(head, reviewed, prompts);
-        now.findings = self.hidden(&now.findings)?;
+        let now = self.after(head, reviewed, prompts, past)?;
         let sheet = self.hidden(&Sheet::of(&now, reviewed, prompts))?;
         let comments = self.comments()?;
         let own = self.own(&comments);
@@ -442,7 +468,7 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
             self.edit_comment(id, marked)?;
         }
         Ok(Posted {
-            url: format!("{}#issuecomment-{id}", pull_url(self.repo, self.number)),
+            url: self.url(id),
             moved,
         })
     }
@@ -545,6 +571,13 @@ fn handed_off() -> String {
 
 fn args<const N: usize>(parts: [&str; N]) -> Vec<String> {
     parts.iter().map(|part| (*part).to_owned()).collect()
+}
+
+pub fn direct(past: &mut Past, settles: &[ReviewSettle]) {
+    for one in settles {
+        let reason = reason_line(&one.reason, REASON_CHARS);
+        settle(past, &one.id, &format!("{SETTLED_BY}: {reason}"));
+    }
 }
 
 fn settle(past: &mut Past, id: &str, reason: &str) {

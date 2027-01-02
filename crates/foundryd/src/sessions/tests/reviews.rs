@@ -961,3 +961,77 @@ mod a_store_that_fails {
         assert!(replaced.iter().chain(&last).all(|made| kept(&f, made)));
     }
 }
+
+mod tries_in_one_workspace {
+    use super::*;
+
+    const PULLS: u64 = 8;
+
+    fn pair(
+        f: &Fixture,
+        pull_request: u64,
+        outcomes: [Option<ReviewOutcome>; 2],
+    ) -> (ProjectId, [Made; 2]) {
+        let pulls = Pulls {
+            pull_request: Some(pull_request),
+            ..Pulls::new(f)
+        };
+        let at = workspace(f, pulls.project, f.me);
+        let made = [(1, outcomes[0]), (2, outcomes[1])].map(|(round, outcome)| {
+            pulls.put(pulls.session(at, Some(pulls.of(round, "security", outcome))))
+        });
+        (pulls.project, made)
+    }
+
+    #[tokio::test]
+    async fn a_finished_try_replaces_an_incomplete_one_and_counts_as_the_last_round() {
+        let f = Fixture::new("[]").await;
+        let pairs: Vec<_> = (1..=PULLS)
+            .map(|number| (number, pair(&f, number, [INCOMPLETE, FINISHED])))
+            .collect();
+
+        f.sessions.expire_reviews().await;
+
+        for (number, (project, [first, second])) in pairs {
+            assert!(!kept(&f, &first), "{number}");
+            assert!(kept(&f, &second), "{number}");
+            assert_eq!(f.sessions.next_round(project, number).await.unwrap(), 3);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_try_leaves_the_finished_one_before_it() {
+        let f = Fixture::new("[]").await;
+        let pairs: Vec<_> = (1..=PULLS)
+            .map(|number| (number, pair(&f, number, [FINISHED, INCOMPLETE])))
+            .collect();
+
+        f.sessions.expire_reviews().await;
+
+        for (number, (_, made)) in pairs {
+            assert!(made.iter().all(|made| kept(&f, made)), "{number}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_older_try_that_lets_go_late_leaves_the_newer_one_running() {
+        let f = Fixture::new("[]").await;
+        let pulls = Pulls::new(&f);
+        let at = workspace(&f, pulls.project, f.me);
+        let made = pulls.put(pulls.session(at, Some(pulls.of(2, "security", None))));
+        let outcome = || {
+            let held = f.store.lock().unwrap().session(made.id).unwrap().unwrap();
+            held.body.review.unwrap().outcome
+        };
+        let older = f.sessions.review_running(at);
+        let newer = f.sessions.review_running(at);
+
+        drop(older);
+        f.sessions.expire_reviews().await;
+        assert_eq!(outcome(), None);
+
+        drop(newer);
+        f.sessions.expire_reviews().await;
+        assert_eq!(outcome(), INCOMPLETE);
+    }
+}

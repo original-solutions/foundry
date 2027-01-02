@@ -8,8 +8,8 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, BUILDER_SINCE,
-    CODEX_BUILDS_OPEN_SINCE, CODEX_SEATS_OPEN_SINCE, COUNCIL_GATE_SINCE, COUNCIL_LIST_SINCE,
-    COUNCIL_MEMBERS_SINCE, DIRECTOR_RESPONSES_SINCE, DIRECTOR_SETTINGS_SINCE,
+    BUILT_IN_REVIEW_SINCE, CODEX_BUILDS_OPEN_SINCE, CODEX_SEATS_OPEN_SINCE, COUNCIL_GATE_SINCE,
+    COUNCIL_LIST_SINCE, COUNCIL_MEMBERS_SINCE, DIRECTOR_RESPONSES_SINCE, DIRECTOR_SETTINGS_SINCE,
     GROK_SEATS_OPEN_SINCE, LESSONS_SINCE, MERGE_QUEUE_SINCE, MULTI_PROVIDER_SEATS_SINCE,
     OVERFLOW_SINCE, POOL_SINCE, PROJECT_DEFAULTS_SINCE, PROJECT_LOGIN_SINCE, PROJECT_MODEL_SINCE,
     QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE, REVIEW_PERSONAS_SINCE, SCHEDULE_CHANGES_SINCE,
@@ -416,7 +416,9 @@ pub(super) fn codex_listing_refusal(
         .project_factory
         .iter()
         .any(|(id, factory)| held.project(*id).is_some() && !factory.director_responses.is_empty());
+    let built_in = held.review_gate.built_in;
     let needs = [
+        built_in.then_some(BUILT_IN_REVIEW_SINCE),
         gate.then_some(COUNCIL_GATE_SINCE),
         responses.then_some(DIRECTOR_RESPONSES_SINCE),
         extra.then_some(COUNCIL_MEMBERS_SINCE),
@@ -429,7 +431,8 @@ pub(super) fn codex_listing_refusal(
     .flatten()
     .fold(AGENT_PROVIDERS_SINCE, u16::max);
     if protocol.is_some_and(|speaks| speaks >= needs)
-        || !(responses
+        || !(built_in
+            || responses
             || extra
             || list
             || agent.is_some()
@@ -620,6 +623,20 @@ pub(crate) fn codex_behind(
     behind(Runs::Agent(Provider::Codex), held, me, protocols, needs)
 }
 
+pub(super) fn built_in_review_behind(
+    held: &SharedSettings,
+    me: MachineId,
+    protocols: &BTreeMap<MachineId, u16>,
+) -> Option<String> {
+    behind(
+        Runs::BuiltInReview,
+        held,
+        me,
+        protocols,
+        BUILT_IN_REVIEW_SINCE,
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Runs {
     Agent(Provider),
@@ -631,6 +648,7 @@ pub(super) enum Runs {
     Gate,
     ProjectGate,
     Personas,
+    BuiltInReview,
 }
 
 impl Runs {
@@ -645,6 +663,7 @@ impl Runs {
             Self::Gate => "the council's review gate",
             Self::ProjectGate => "a project's review gate",
             Self::Personas => "the review personas you chose",
+            Self::BuiltInReview => "the built-in review",
         }
     }
 }
@@ -679,6 +698,11 @@ fn review_gate_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Opt
         &facts.protocols,
         REVIEW_PERSONAS_SINCE,
     )
+    .or_else(|| {
+        (change.built_in == Some(true))
+            .then(|| built_in_review_behind(held, facts.me, &facts.protocols))
+            .flatten()
+    })
     .or_else(|| {
         review_personas::refused(&held.review_gate, change).map(|refused| refused.why.to_owned())
     })?;

@@ -2,8 +2,8 @@ use super::super::answer::New;
 use super::super::finding::{Severity, State};
 use super::super::mark::Mark;
 use super::super::material::Material;
-use super::super::prompts::{Persona, Prompts};
 use super::{earlier, new, site};
+use crate::review_prompts::{Persona, Prompts};
 use crate::sessions::factory::BODY_PATH;
 use crate::sessions::message::{LINE_LIMIT, Message};
 
