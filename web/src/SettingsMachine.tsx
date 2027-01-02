@@ -32,6 +32,7 @@ import { Switch } from "./Switch";
 import { install, rowSays, useInstalls } from "./UpdateChecklist";
 import { useMachineOrder } from "./useMachineOrder";
 import { useSamples } from "./useSamples";
+import { useSaveAtOnce } from "./useSaveAtOnce";
 import { useSentOut } from "./useSentOut";
 
 const split = "@min-[60rem]:grid-cols-[minmax(17rem,round(29.4546%,1px))_minmax(0,1fr)]";
@@ -43,7 +44,13 @@ export function SettingsMachine({ state, machines, here, machineId }: PageProps 
   const sampleOf = useSamples(machines, state.records);
   const phone = usePhone();
   const adding = useAdding();
-  const pausing = usePause(machineId, state.settings.seq);
+  const pausing = useSaveAtOnce({
+    target: machineId,
+    seq: state.settings.seq,
+    saved: (id) => machines.find((m) => m.id === id)?.paused === true,
+    save: (id, paused) => pauseMachine({ id, paused }),
+    unsaved: "Pause was not saved.",
+  });
   if (!machine)
     return (
       <MachinesPage machines={machines} adding={adding}>
@@ -145,37 +152,13 @@ function Others({ state, machines, here, chosen }: Pick<PageProps, "state" | "ma
   );
 }
 
-interface PauseCall {
-  id: string;
-  pressed?: boolean;
-  sent?: { value: boolean; seq: number };
-  error?: string;
-}
-
-function usePause(id: string, seq: number) {
-  const [call, setCall] = useState<PauseCall>({ id });
-  if (call.id !== id) setCall({ id });
-  const press = async (paused: boolean) => {
-    const end = (ended: Omit<PauseCall, "id" | "pressed">) => setCall((c) => (c.id === id ? { id, sent: c.sent, ...ended } : c));
-    setCall((c) => ({ id, sent: c.sent, pressed: paused }));
-    try {
-      await pauseMachine({ id, paused });
-      end({ sent: { value: paused, seq } });
-    } catch (e) {
-      end({ error: e instanceof Error ? e.message : "Pause was not saved." });
-    }
-  };
-  return { shown: call.pressed ?? (call.sent?.seq === seq ? call.sent.value : undefined), busy: call.pressed !== undefined, error: call.error, press };
-}
-
-function Pause({ machine, pausing: { shown: pressed, busy, error, press }, access }: { machine: MachineView; pausing: ReturnType<typeof usePause>; access: Access }) {
+function Pause({ machine, pausing: { on: shown, pending, error, press }, access }: { machine: MachineView; pausing: ReturnType<typeof useSaveAtOnce>; access: Access }) {
   const id = useId();
-  const shown = pressed ?? machine.paused === true;
   const phone = usePhone();
   const control = (
     <>
       <span className={shown ? "text-(--set-warn)" : "text-(--set-muted)"}>{shown ? "Paused" : "Taking work"}</span>
-      <Switch id={`${id}-pause`} label={machinePauseCopy.label} checked={!shown} disabled={busy || !access.editable || !machine.listed} onChange={(taking) => void press(!taking)} />
+      <Switch id={`${id}-pause`} label={machinePauseCopy.label} checked={!shown} disabled={pending || !access.editable || !machine.listed} onChange={(taking) => void press(!taking)} />
     </>
   );
   const trouble = (
