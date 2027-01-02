@@ -771,6 +771,17 @@ describe("DirectorPage council", () => {
     expect(line.queryByText(/The council decided/)).toBeNull();
   });
 
+  it("says how many members ran and why the others did not, and nothing when all ran", async () => {
+    const members = votes.map(({ member: name, provider, model }) => ({ name, provider, model, effort: "high" }));
+    const partly = { ...agreed, council: { ...agreed.council, members, missing: [{ provider: "grok" as const, reason: "not signed in" }] } };
+    const full = { ...agreed, act: { ...council, question: "Is #13 still wanted?" }, council: { ...agreed.council, members } };
+    const voting = { ...partly, act: { ...council, question: "Is #14 still wanted?" }, state: "asked" as const, council: { ...partly.council, votes: [], decided: undefined } };
+    await openPage(threadOf(said(1, asked, "Tidy up."), acted(2, { actions: [partly, full, voting] })));
+    const lines = within(await screen.findByRole("list", { name: "Actions" })).getAllByRole("listitem", { name: "Ask the council" });
+    expect(within(lines[0]!).getByText("2 of 3 members ran. Grok: not signed in.")).toBeDefined();
+    for (const line of lines.slice(1)) expect(within(line).queryByText(/members ran/)).toBeNull();
+  });
+
   it("gives a comment that was not posted in its own words, not the Release Manager's", async () => {
     const result = "The council's decision was not posted on #12: GitHub did not answer.";
     await openPage(threadOf(said(1, asked, "Tidy up."), acted(2, { actions: [{ ...agreed, result }] })));

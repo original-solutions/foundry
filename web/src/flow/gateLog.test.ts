@@ -236,17 +236,18 @@ describe("the gate's record", () => {
     const seats = (...lenses: string[]) => JSON.stringify(lenses.map((lens) => ({ lens, model: "opus", effort: "high" })));
     const ended = (...ready: [string, boolean][]) => JSON.stringify({ seats: ready.map(([lens, is]) => ({ lens, ready: is })) });
     const four = ["correctness", "correctness", "shipping_risk", "intent"];
-    const council = (started: string[], end: string) => {
+    const part = (started: string[], end: string, open: string[] = []) => {
       const log = [
         ...local,
         step(20, `council-requested 1 3 ${HEAD} m3 w1 review-1`),
         ...started.map((text) => step(21, text)),
         step(22, "council-started 3"),
         step(25, `council-ended 3 ${end}`),
-        step(26, `council-saved 1 review review-1 ${HEAD} ${BASE} {"clean":true,"open":[],"closed":[],"settled":[]}`),
+        step(26, `council-saved 1 review review-1 ${HEAD} ${BASE} {"clean":${open.length === 0},"open":${JSON.stringify(open)},"closed":[],"settled":[]}`),
       ];
-      return gateLog(log)[0].parts.find((part) => part.key === "council")?.state;
+      return gateLog(log)[0].parts.find((part) => part.key === "council");
     };
+    const council = (started: string[], end: string) => part(started, end)?.state;
 
     it.each([
       ["four ready seats", four.map((lens) => [lens, true])],
@@ -273,6 +274,30 @@ describe("the gate's record", () => {
       const three = ended(["correctness", true], ["shipping_risk", true], ["intent", true]);
       expect(council([`council-seats shadow 3 ${seats("intent")}`], three)).toBe("passed");
       expect(council(["council-seats review 3 {"], three)).toBe("passed");
+    });
+
+    describe("some of whose seats did not run", () => {
+      const three = ["correctness", "correctness", "intent"];
+      const partly = (...missing: [string, string][]) => `council-seats review 3 ${JSON.stringify({ seats: JSON.parse(seats(...three)), missing: missing.map(([provider, reason]) => ({ provider, reason })) })}`;
+      const all = ended(...three.map((lens) => [lens, true] as [string, boolean]));
+
+      it("decides from the seats that ran, and says how many ran and why the others did not", () => {
+        expect(part([partly(["grok", "not signed in"])], all)).toMatchObject({ state: "passed", note: "3 of 4 seats ran. Grok: not signed in." });
+        expect(part([partly(["grok", "not signed in"])], ended(["correctness", true], ["correctness", true]))).toMatchObject({ state: "failed", note: "3 of 4 seats ran. Grok: not signed in." });
+      });
+
+      it("counts every missing seat and gives one agent's reason once", () => {
+        expect(part([partly(["grok", "not signed in"], ["grok", "not signed in"], ["codex", "at its limit"])], all)?.note).toBe("3 of 6 seats ran. Grok: not signed in. Codex: at its limit.");
+      });
+
+      it("keeps the count beside the findings", () => {
+        expect(part([partly(["grok", "not signed in"])], all, ["c1", "c2"])).toMatchObject({ state: "failed", note: "2 findings · 3 of 4 seats ran. Grok: not signed in." });
+      });
+
+      it("says nothing when every seat ran", () => {
+        expect(part([`council-seats review 3 ${seats(...three)}`], all)?.note).toBeUndefined();
+        expect(part([partly(["grok", "not signed in"]), `council-seats review 3 ${seats(...three)}`], all)?.note).toBeUndefined();
+      });
     });
 
     it("counts the seats of the review they belong to", () => {

@@ -96,6 +96,14 @@ describe("the council's members", () => {
     expect(screen.getByRole("link", { name: "Shadow review settings" }).getAttribute("href")).toBe("/settings/council-gate");
   });
 
+  it.each([1100, 358])("stays ready while some members can run, and says how many and what is missing, at %i pixels", async (width) => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width } as DOMRect);
+    const notice = "3 of 4 members can run now. Grok: no machine is signed in.";
+    await show({ members: [claude, codex] }, { "GET /api/council/members": () => json(200, { notice }) });
+    expect(await screen.findByText(notice)).toBeDefined();
+    expect(screen.getByRole("heading", { name: READY })).toBeDefined();
+  });
+
   it("says what the daemon finds missing, in its words", async () => {
     const missing = "The council cannot answer questions: it needs two members on different models.";
     await show({ members: [claude] }, { "GET /api/council/members": () => json(200, { missing }) });
@@ -581,6 +589,16 @@ describe("the newest decision", () => {
     await show({ members: [claude, codex] }, asks({ ...newest, decided: undefined, state: "refused", reason, votes: [newest.votes[0]!, { ...newest.votes[1]!, choice: undefined }] }));
     expect((await votes())[1]).toBe("Member 02Codex · gpt-5.4The personNothing links to it.");
     expect((await shown()).getByText("Council decision").parentElement?.textContent).toBe(`Council decisionNo decision${reason}`);
+  });
+
+  it("says how many members ran and why the others did not", async () => {
+    await show({ members: [claude, codex] }, asks({ ...newest, ran: 2, missing: [{ provider: "grok", reason: "not signed in" }] }));
+    expect((await shown()).getByText("2 of 3 members ran. Grok: not signed in.")).toBeDefined();
+  });
+
+  it("gives no count when every member ran", async () => {
+    await show({ members: [claude, codex] }, asks({ ...newest, ran: 2 }));
+    expect((await shown()).queryByText(/members ran/)).toBeNull();
   });
 
   it("says the members are voting while a question has no result", async () => {
