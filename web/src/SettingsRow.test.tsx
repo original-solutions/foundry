@@ -16,6 +16,17 @@ describe("Page", () => {
     expect(page.querySelector("header")!.contains(screen.getByText("body"))).toBe(false);
   });
 
+  it("keeps its name and description when its head is hidden", () => {
+    render(
+      <Page title="Skills" intro="Skills kept for the whole fleet." action={<button type="button">Add skills</button>} headless>
+        body
+      </Page>,
+    );
+    const page = screen.getByRole("region", { name: "Skills" });
+    expect(page.querySelector("header")!.classList.contains("hidden")).toBe(true);
+    expect(document.getElementById(page.getAttribute("aria-describedby")!)?.textContent).toBe("Skills kept for the whole fleet.");
+  });
+
   it("has no description without an intro", () => {
     render(<Page title="Vims">body</Page>);
     expect(screen.getByRole("region", { name: "Vims" }).getAttribute("aria-describedby")).toBeNull();
