@@ -609,7 +609,7 @@ Leaving or reloading the page stops the machines not yet reached. A machine that
 
 ### Tokens for other services
 
-A token stored under **GitLab**, **Bitbucket** or **Other services** is for cloning and fetching projects on that host. A machine that holds one uses it for each project whose repo is there ([Projects](getting-started.md#projects) says which token is used when there are several). Nothing else uses it: the factory, issues and pull requests work with GitHub only.
+A token stored under **GitLab**, **Bitbucket** or **Other services** is for cloning and fetching projects on that host. A machine that holds one uses it for a project there only when the project's repo address starts with `https://`, has no port and no password in it, and its factory is off. Every other project on that host keeps using the machine's own git credentials. [Projects](getting-started.md#projects) says which token is used when there are several. Nothing else uses it: the factory, issues and pull requests work with GitHub only.
 
 | Service | What to type | The token |
 |---------|--------------|-----------|
