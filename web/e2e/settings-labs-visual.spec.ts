@@ -43,6 +43,14 @@ async function turnOn(pane: Locator) {
   await pane.page().mouse.move(0, 0);
 }
 
+const undrawn = {
+  reference: { blank: ["Try new features in this browser. Every "] },
+  app: (pane: Locator) => ({
+    remove: [pane.getByRole("region", { name: "On every machine" })],
+    blank: [pane.getByText(/^Try new features before they change Foundry for everyone\./)],
+  }),
+};
+
 const box = async (part: Locator) => (await part.boundingBox())!;
 
 async function expectDrawn(pane: Locator, name: string, part: Locator, drawn: { x: number; width: number; height?: number }) {
@@ -56,7 +64,7 @@ async function expectDrawn(pane: Locator, name: string, part: Locator, drawn: { 
 
 for (const theme of themes) {
   test(`${theme}: Settings → Labs matches its frame`, async ({ page, guard }) => {
-    await compareSettings(page, guard, { theme, frame: "labs", open: "/settings/labs" });
+    await compareSettings(page, guard, { theme, frame: "labs", open: "/settings/labs", ...undrawn });
   });
 
   test(`${theme}: Settings → Labs with the experiment on matches its frame`, async ({ page, guard }) => {
@@ -68,6 +76,7 @@ for (const theme of themes) {
         await turnOn(pane);
         return pane;
       },
+      ...undrawn,
     });
   });
 
@@ -80,7 +89,7 @@ for (const theme of themes) {
     const open = card.getByRole("link", { name: "Open Up next" });
     const parts = {
       heading: pane.getByRole("heading", { name: "Labs", exact: true }),
-      intro: pane.getByText(/^Try new features in this browser\./),
+      intro: pane.getByText(/^Try new features before they change Foundry for everyone\./),
       place: card.getByText("UP NEXT", { exact: true }),
       toggle: toggle(pane),
       title: card.getByRole("heading", { name: "What this unlocks" }),
