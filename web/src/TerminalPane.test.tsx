@@ -1301,12 +1301,13 @@ describe("the last screen of a session that ends while it is watched", () => {
     readOnly?: boolean;
     factory?: Record<string, FactoryStatus>;
     finding?: number;
+    running?: boolean;
   }
-  const page = ({ records, kept, look, online = [ME], readOnly, factory, finding }: Shown, client: QueryClient) => {
+  const page = ({ records, kept, look, online = [ME], readOnly, factory, finding, running = !records.includes(closed) }: Shown, client: QueryClient) => {
     const state = { ...emptyState, synced: true, records, ...(factory && { factory }) };
     return withFleet(
       <QueryClientProvider client={client}>
-        <TerminalPane id="t1" running={!records.includes(closed)} name="opus" here look={look} kept={kept} readOnly={readOnly} finding={finding} />
+        <TerminalPane id="t1" running={running} name="opus" here look={look} kept={kept} readOnly={readOnly} finding={finding} />
       </QueryClientProvider>,
       { state, sent: state, machines: fleet(records, settings(), {}, online) },
     );
@@ -1367,6 +1368,44 @@ describe("the last screen of a session that ends while it is watched", () => {
     show(ended);
     act(() => vi.advanceTimersByTime(120_000));
     expect(FakeSocket.all).toHaveLength(1);
+  });
+
+  it.each([1000, 1006, 1011])("does not retry on close code %i while the board still lists its terminal as running", (code) => {
+    const { socket, show } = watch();
+    show({ ...ended, running: true });
+    act(() => socket.end(code));
+    act(() => vi.advanceTimersByTime(120_000));
+    expect(FakeSocket.all).toHaveLength(1);
+  });
+
+  it("drops a waiting retry while the board still lists its terminal as running", () => {
+    const { socket, show } = watch();
+    act(() => socket.end(1006));
+    show({ ...ended, running: true });
+    act(() => vi.advanceTimersByTime(120_000));
+    expect(FakeSocket.all).toHaveLength(1);
+  });
+
+  const reconnecting = () => {
+    const shown = watch();
+    act(() => shown.socket.end(1006));
+    act(() => vi.advanceTimersByTime(120_000));
+    expect(FakeSocket.all).toHaveLength(2);
+    return { ...shown, second: FakeSocket.last() };
+  };
+
+  it("closes a socket that was still connecting when it ended", () => {
+    const { show, second } = reconnecting();
+    show(ended);
+    expect(second.live).toBe(false);
+  });
+
+  it("keeps its last screen when a reconnected socket's first bytes come after it ended", () => {
+    const { show, second } = reconnecting();
+    act(() => second.open());
+    show(ended);
+    act(() => second.deliver(bytes("")));
+    expect(screenOps.ops.filter((op) => op === "reset")).toHaveLength(1);
   });
 
   it("opens the find bar over the last screen", () => {

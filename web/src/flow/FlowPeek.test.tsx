@@ -1,9 +1,10 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Changes, type HeldUp, type LiveRun, type Mark, type Project, type SessionState, type RunFinding, type RunFindings, startShell, type TerminalState } from "../api";
 import type { AttentionItem } from "../attention/attention";
+import { archiveOf } from "../Archive";
 import { emptyState, type MachineView, type ShellView, type WorkspaceView } from "../fleet";
 import { Shell, type ShellValue } from "../pages";
 import { TerminalActions } from "../TerminalMenu";
@@ -131,8 +132,10 @@ describe("flow peek drawer", () => {
 
 describe("the last screen of a session that ends while its row is open in the peek", () => {
   let swap: (card: Placed, records?: AnyRecord[]) => void = () => {};
+  let client: QueryClient;
   const machinesOf = (card: Placed): MachineView[] => [{ ...studio, workspaces: card.workspaces.map((w) => w.workspace) }];
   function Moving({ first }: { first: Placed }) {
+    client = useQueryClient();
     const [{ card, records }, set] = useState<{ card: Placed; records: AnyRecord[] }>({ card: first, records: [] });
     swap = (next, rest = []) => act(() => set({ card: next, records: rest }));
     return withFleet(
@@ -220,6 +223,26 @@ describe("the last screen of a session that ends while its row is open in the pe
     expect(pane()).toBe("t9");
     expect(kept()).toBeUndefined();
     expect(rows()).toHaveLength(2);
+  });
+
+  it("follows the session into its new terminal while its old row is still listed", async () => {
+    await show(gating());
+    openRow("t5");
+    const old = sessionRow("finished", { terminal: "t5", session: "s5", workspace: "w2", settled: true });
+    swap(after({ terminals: [builder, old] }));
+    expect(pane()).toBe("t5");
+    swap(gating({ terminals: [builder, old, sessionRow("working", { terminal: "t9", session: "s5", workspace: "w2" })] }));
+    expect(pane()).toBe("t9");
+    expect(kept()).toBeUndefined();
+  });
+
+  it("lets the row of a session without a conversation go when its workspace is archived from this page", async () => {
+    await show(gating());
+    openRow("t5");
+    act(() => void client.getMutationCache().build(client, { ...archiveOf("w2"), mutationFn: () => new Promise<null>(() => {}) }).execute(false));
+    swap(after());
+    expect(pane()).toBe("t1");
+    expect(rows()).toHaveLength(1);
   });
 
   it("keeps a factory setup terminal, and lets a person's own shell go to the lead", async () => {
