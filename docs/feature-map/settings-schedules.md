@@ -2,7 +2,7 @@
 
 A user sees today's run times and every scheduled task of the fleet, grouped by task, at `/settings/schedules`, then pauses, resumes, runs now, edits or removes each one. Schedules are made in the New task dialog, which this page opens already set to repeat.
 
-Source: web/src/SettingsSchedules.tsx, web/src/ScheduleToday.tsx, web/src/ScheduleParts.tsx, web/src/todayOfSchedules.ts, web/src/scheduleGroups.ts, web/src/projectTone.ts, web/src/ScheduleEdit.tsx, web/src/ScheduleWeek.tsx, web/src/weekOfSchedules.ts, web/src/ScheduleFields.tsx, web/src/scheduleApi.ts
+Source: web/src/SettingsSchedules.tsx, web/src/ScheduleToday.tsx, web/src/ScheduleParts.tsx, web/src/todayOfSchedules.ts, web/src/scheduleGroups.ts, web/src/ProjectChip.tsx, web/src/projectTone.ts, web/src/ScheduleEdit.tsx, web/src/ScheduleWeek.tsx, web/src/weekOfSchedules.ts, web/src/ScheduleFields.tsx, web/src/scheduleApi.ts
 
 ## Sub-features
 

@@ -136,7 +136,9 @@ export const appInstallUrl = (slug: string) => `https://github.com/apps/${encode
 
 export const needsActionOnProject = (entry: { id: string }, problem: Problem): boolean => !!problem.line && problem.todo.act && !problem.cards.includes(cardKey("credential_login", entry.id));
 
-export const stoppedCount = ({ shown }: Reading): number => shown.filter(({ entry, facts }) => facts.problems.some((problem) => needsActionOnProject(entry, problem) && !problem.cards.includes(cardKey("owner_ignored", entry.id)))).length;
+export const stopsFactory = (entry: { id: string }, problem: Problem): boolean => needsActionOnProject(entry, problem) && !problem.cards.includes(cardKey("owner_ignored", entry.id));
+
+export const stoppedCount = ({ shown }: Reading): number => shown.filter(({ entry, facts }) => facts.problems.some((problem) => stopsFactory(entry, problem))).length;
 
 function credentialTodo(status: FactoryStatus | undefined): Todo | undefined {
   const credential = status?.credential;
