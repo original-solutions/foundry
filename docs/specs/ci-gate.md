@@ -84,7 +84,7 @@ When a run reaches the gate, a project with `gate_in_ci` decides for each attemp
 5. Any path under `.github/`, or a list of 3,000 files or more (where GitHub stops listing): gated locally.
 6. Otherwise: gated in CI, on the head commit read in step 1.
 
-A read that fails records nothing and is asked again next pass. An attempt gated locally runs exactly as today, required checks included. With `review_gate` on, a local attempt does not also wait for `required_checks`.
+A read that fails records nothing and is asked again next pass. An attempt gated locally runs exactly as today, required checks included. With `review_gate` on, a local attempt does not also wait for `required_checks`. So a required check can be red, or turn red, when the run is already at Ready for merge. On a project whose merge queue is on, the queue then acts on it or the card offers to ([merge-queue.md](merge-queue.md), "A failed check").
 
 ### An attempt gated in CI
 
