@@ -1433,6 +1433,13 @@ mod fits_one_comment {
             let of = |text: &str| fields(last_state_block(text).unwrap());
             assert_eq!(of(&cut), of(&full));
             assert_eq!(fields(more(&cut)), fields(more(&full)));
+            for block in [last_state_block(&cut).unwrap(), more(&cut)] {
+                let state = crate::base64::decode(block).unwrap();
+                let state: Value = serde_json::from_slice(&state).unwrap();
+                for (at, row) in state["findings"].as_array().unwrap().iter().enumerate() {
+                    assert_eq!(row["sites"] == json!([]), at < count, "{at} {row}");
+                }
+            }
         }
         for state in [State::Fixed, State::Open] {
             past.findings[3].earlier.state = state;
