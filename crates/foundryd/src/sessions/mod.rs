@@ -1204,6 +1204,9 @@ impl Inner {
                 } else {
                     claude::person_settings_json(&curl)
                 };
+                if shared.detailed_sessions {
+                    claude::show_details(&mut json);
+                }
                 for path in &credentials {
                     claude::deny_read(&mut json, path, &worktree, seen.as_ref());
                 }
