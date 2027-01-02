@@ -14,6 +14,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const THIS_ACCOUNT = "Only models available on this account are listed.";
+const MACHINE_WIDE = "Models offered by the Grok accounts on this account's machines are listed.";
 const WAITING = "Members saved. Foundry cannot ask them yet.";
 const overview: FactoryOverview = { settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" }, projects: [] };
 const account = (provider: "claude" | "codex", identity: string, email: string, owner = ME): AccountRecord => ({ id: `${owner}-${identity}`, owner, provider, identity, email, directory: "/d", status: "ok", kind: "api_key" }) as unknown as AccountRecord;
@@ -310,6 +312,17 @@ describe("the council's members", () => {
       } as unknown as FleetState["held"],
     };
     const offered = (select: HTMLSelectElement) => [...select.options].map((o) => o.textContent);
+
+    it("says the listed models are of the Grok accounts on the account's machines, not of this account", async () => {
+      await show({}, {}, { accounts: [...more.accounts, ...accounts], held: { ...more.held, other: held.other! } });
+      const dialog = await openAdd();
+      await choose(pick(dialog, "Agent & connected account"), "grok|g-work");
+      expect(dialog.getByText(MACHINE_WIDE)).toBeDefined();
+      expect(dialog.queryByText(THIS_ACCOUNT)).toBeNull();
+      await choose(pick(dialog, "Agent & connected account"), "codex|x-home");
+      expect(dialog.getByText(THIS_ACCOUNT)).toBeDefined();
+      expect(dialog.queryByText(MACHINE_WIDE)).toBeNull();
+    });
 
     it("offers the models of the machine that holds the account, and every effort", async () => {
       const { posts } = await show({}, {}, more);
