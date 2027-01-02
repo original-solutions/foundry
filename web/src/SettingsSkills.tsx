@@ -169,7 +169,7 @@ function WriteHereCommand() {
         <code ref={command} className="min-w-0 font-flow-mono text-xs wrap-anywhere text-(--set-text) @3xl:text-[13px]">
           {WRITE_HERE}
         </code>
-        <button type="button" onClick={() => void copy(WRITE_HERE)} aria-label={`${label} ${WRITE_HERE}`} className={rowButton}>
+        <button type="button" onClick={() => void copy(WRITE_HERE)} aria-label={`${label} ${WRITE_HERE}`} className={`${rowButton} bg-(--set-card)`}>
           {label}
         </button>
       </div>
