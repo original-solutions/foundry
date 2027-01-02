@@ -4473,6 +4473,19 @@ factory:
         const HELPERS: &str = "cargo build -p foundry-holder -p foundry-fake-agent --locked";
         const FIRST: &str = "cargo test --no-run -p foundryd -p foundry-holder --locked --bins";
         const FRESH: &str = "cargo nextest list";
+        const SOURCE: &str = "crates/foundryd/src/lib.rs";
+        const PAGE: &str = "web/dist/index.html";
+        const ASSET: &str = "web/dist/assets/app.js";
+        const EMBEDDED: &str = "\u{1}<p>new page</p>\u{2}new script\u{3}";
+        const UNIT: &str = "target/debug/deps/foundryd-1";
+        const DAEMON: &str = "target/debug/deps/daemon-1";
+        const BINARIES: [&str; 5] = [
+            UNIT,
+            DAEMON,
+            "target/debug/foundryd",
+            "target/debug/foundry-holder",
+            "target/debug/foundry-fake-agent",
+        ];
         const CARGO: &str = "cargo() {\n\
                              (IFS=$'\\x1f'; printf '%s\\n' \"$*\") >> \"$CALLS\"\n\
                              [ \"$2\" != list ] || printf '%s' \"$LISTED\"\n\
@@ -4504,7 +4517,48 @@ factory:
             found[0]
         }
 
-        fn script(tree: &Value, step: &Value, temp: &Path) -> Command {
+        fn put(root: &Path, file: &str, text: &str, age: u64) {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000 - age);
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(time).unwrap();
+        }
+
+        fn fresh_tree(root: &Path) -> String {
+            put(root, SOURCE, "source", 100);
+            put(root, PAGE, "<p>new page</p>", 90);
+            put(root, ASSET, "new script", 90);
+            for binary in BINARIES {
+                put(root, binary, EMBEDDED, 50);
+            }
+            for args in [&["init", "-q"][..], &["add", "crates"]] {
+                let git = Command::new("git").args(args).current_dir(root).status();
+                assert!(git.unwrap().success());
+            }
+            serde_json::json!({
+                "rust-build-meta": { "target-directory": root.join("target") },
+                "rust-binaries": {
+                    "foundryd": { "binary-path": root.join(UNIT) },
+                    "foundryd::daemon": { "binary-path": root.join(DAEMON) },
+                },
+            })
+            .to_string()
+        }
+
+        struct Ran {
+            passed: bool,
+            calls: Vec<Vec<String>>,
+            said: String,
+        }
+
+        fn run_step(tree: &Value, step: &Value, fails: &str, change: impl FnOnce(&Path)) -> Ran {
+            let (root, temp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let listed = fresh_tree(root.path());
+            change(root.path());
+            let calls = temp.path().join("calls");
+            std::fs::write(&calls, "").unwrap();
             let mut script = Command::new("bash");
             script.args(["--noprofile", "--norc", "-e", "-c"]);
             script.arg(format!("{CARGO}{}", step["run"].as_str().unwrap()));
@@ -4517,30 +4571,23 @@ factory:
                     script.env(name.as_str().unwrap(), value.as_str().unwrap());
                 }
             }
-            script
-                .env("RUNNER_TEMP", temp)
-                .env("CALLS", temp.join("calls"))
-                .env("LISTED", "");
-            script
-        }
-
-        fn run_step(tree: &Value, step: &Value, fails: &str) -> (bool, Vec<Vec<String>>) {
-            let temp = tempfile::tempdir().unwrap();
-            let calls = temp.path().join("calls");
-            std::fs::write(&calls, "").unwrap();
-            let mut script = script(tree, step, temp.path());
-            let passed = script
+            let ran = script
+                .current_dir(root.path())
+                .env("RUNNER_TEMP", temp.path())
+                .env("CALLS", &calls)
                 .env("FAILS", fails)
+                .env("LISTED", listed)
                 .output()
-                .unwrap()
-                .status
-                .success();
-            let calls = std::fs::read_to_string(calls)
-                .unwrap()
-                .lines()
-                .map(|call| call.split('\u{1f}').map(str::to_string).collect())
-                .collect();
-            (passed, calls)
+                .unwrap();
+            Ran {
+                passed: ran.status.success(),
+                calls: std::fs::read_to_string(calls)
+                    .unwrap()
+                    .lines()
+                    .map(|call| call.split('\u{1f}').map(str::to_string).collect())
+                    .collect(),
+                said: String::from_utf8_lossy(&ran.stderr).into_owned(),
+            }
         }
 
         fn words(line: &str) -> Vec<String> {
@@ -4579,8 +4626,12 @@ factory:
                 if step["continue-on-error"] != Value::Null || step["shell"] != Value::Null {
                     return Err(format!("a failure may not count in: {run}"));
                 }
-                for call in run_step(tree, step, "").1 {
-                    if run_step(tree, step, &call[0]).0 {
+                let ran = run_step(tree, step, "", |_| ());
+                if !ran.passed {
+                    return Err(format!("the step fails when nothing does: {}", ran.said));
+                }
+                for call in ran.calls {
+                    if run_step(tree, step, &call[0], |_| ()).passed {
                         return Err(format!("the step passes when this fails: {call:?}"));
                     }
                     calls.push(call);
@@ -4719,100 +4770,70 @@ factory:
             }
         }
 
-        const SOURCE: &str = "crates/foundryd/src/lib.rs";
-        const PAGE: &str = "web/dist/index.html";
-        const UNIT: &str = "target/debug/deps/foundryd-1";
-        const DAEMON: &str = "target/debug/deps/daemon-1";
-        const BINARIES: [&str; 5] = [
-            UNIT,
-            DAEMON,
-            "target/debug/foundryd",
-            "target/debug/foundry-holder",
-            "target/debug/foundry-fake-agent",
-        ];
-
-        fn put(root: &Path, file: &str, text: &str, age: u64) {
-            let path = root.join(file);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, text).unwrap();
-            let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000 - age);
-            let file = std::fs::File::options().write(true).open(&path).unwrap();
-            file.set_modified(time).unwrap();
-        }
-
-        fn checks_fresh(change: impl FnOnce(&Path)) -> (bool, String) {
-            let (root, temp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-            let root = root.path();
-            put(root, SOURCE, "source", 100);
-            put(root, PAGE, "<p>new page</p>", 90);
-            for binary in BINARIES {
-                put(root, binary, "\u{1}<p>new page</p>\u{2}", 50);
-            }
-            for args in [&["init", "-q"][..], &["add", "crates"]] {
-                let git = Command::new("git").args(args).current_dir(root).status();
-                assert!(git.unwrap().success());
-            }
-            change(root);
-            let listed = serde_json::json!({
-                "rust-build-meta": { "target-directory": root.join("target") },
-                "rust-binaries": {
-                    "foundryd": { "binary-path": root.join(UNIT) },
-                    "foundryd::daemon": { "binary-path": root.join(DAEMON) },
-                },
-            });
+        fn checks_fresh(change: impl FnOnce(&Path)) -> Ran {
             let mut tree = workflow();
             let at = at(&mut tree, FRESH);
             let step = steps(&mut tree)[at].clone();
-            let ran = script(&tree, &step, temp.path())
-                .current_dir(root)
-                .env("FAILS", "")
-                .env("LISTED", listed.to_string())
-                .output()
-                .unwrap();
-            let said = String::from_utf8_lossy(&ran.stderr).into_owned();
-            (ran.status.success(), said)
+            run_step(&tree, &step, "", change)
         }
 
-        fn stale(name: &str, change: impl FnOnce(&Path)) {
-            let (passed, said) = checks_fresh(change);
-            assert!(!passed, "a stale {name} passes");
-            assert!(said.contains(name), "{name} is not named in: {said}");
+        fn stale(names: &[&str], change: impl FnOnce(&Path)) {
+            let ran = checks_fresh(change);
+            assert!(!ran.passed, "a stale {names:?} passes");
+            for name in names {
+                assert!(ran.said.contains(name), "{name} is not in: {}", ran.said);
+            }
         }
 
         #[test]
         fn binaries_built_from_the_current_sources_and_web_files_pass() {
-            assert_eq!(checks_fresh(|_| ()), (true, String::new()));
+            let ran = checks_fresh(|_| ());
+            assert!(ran.passed, "{}", ran.said);
         }
 
         #[test]
         fn a_binary_older_than_a_source_or_web_change_fails_the_job() {
             for binary in BINARIES {
-                stale(binary, |root| {
-                    put(root, binary, "\u{1}<p>new page</p>\u{2}", 95);
-                });
-                stale(binary, |root| {
-                    put(root, binary, "\u{1}<p>new page</p>\u{2}", 110);
+                stale(&[binary], |root| put(root, binary, EMBEDDED, 95));
+                stale(&[binary, SOURCE], |root| {
+                    put(root, binary, EMBEDDED, 110);
                     put(root, PAGE, "<p>new page</p>", 120);
+                    put(root, ASSET, "new script", 120);
                 });
             }
-            stale(SOURCE, |root| put(root, SOURCE, "changed", 10));
-            stale(PAGE, |root| put(root, PAGE, "<p>new page</p>", 10));
+            stale(&[SOURCE], |root| put(root, SOURCE, "changed", 10));
+            stale(&[PAGE], |root| put(root, PAGE, "<p>new page</p>", 10));
+            stale(&[ASSET], |root| put(root, ASSET, "new script", 10));
         }
 
         #[test]
         fn a_new_binary_that_embeds_an_old_web_file_fails_the_job() {
             for binary in [UNIT, "target/debug/foundryd"] {
-                stale(binary, |root| {
-                    put(root, binary, "\u{1}<p>old page</p>\u{2}", 50);
-                });
+                for (file, current) in [(PAGE, "new page"), (ASSET, "new script")] {
+                    stale(&[binary, file], |root| {
+                        put(root, binary, &EMBEDDED.replace(current, "old"), 50);
+                    });
+                }
             }
         }
 
         #[test]
         fn a_missing_binary_or_web_build_fails_the_job() {
             for file in BINARIES.into_iter().chain([PAGE]) {
-                stale(file, |root| std::fs::remove_file(root.join(file)).unwrap());
+                stale(&[file], |root| {
+                    std::fs::remove_file(root.join(file)).unwrap()
+                });
             }
+        }
+
+        #[test]
+        fn a_failed_list_that_leaves_usable_output_is_refused() {
+            refused("a list command whose failure is ignored", |tree| {
+                let at = at(tree, FRESH);
+                let run = steps(tree)[at]["run"].as_str().unwrap();
+                let run = run.replace("binaries.json\"\n", "binaries.json\" || true\n");
+                steps(tree)[at]["run"] = run.into();
+            });
         }
 
         #[test]
