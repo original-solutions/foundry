@@ -1310,6 +1310,54 @@ describe("the tests that ran", () => {
     }
   });
 
+  test("work that moved to another platform is unverified", () => {
+    const whole = { steps: [MAC_RUN], lines: MAC.slice(MAC_TESTS) };
+    const moved = macs("200", macLint, whole);
+    job(moved, "macos-check (1)").labels = ["ubuntu-latest"];
+    unverified(moved, /macos-check: step cargo clippy on the macOS targets ran on linux, not macos/);
+    unverified(moved, /macos-check: command cargo clippy [^\n]* ran on linux, not macos/);
+    const lint = evidence("200");
+    job(lint, "lint").labels = ["macos-15"];
+    unverified(lint, /lint: step cargo fmt --all --check ran on macos, not linux/);
+    const custom = evidence("200");
+    job(custom, "web").labels = ["big-runner"];
+    unverified(custom, /web: its runner labels name no platform/);
+    const newer = evidence("200");
+    job(newer, "macos-check").labels = ["macos-26"];
+    assert.deepEqual(only(judge(newer)).reasons, []);
+  });
+
+  const BUILD = { steps: ["cargo build --workspace"], lines: group("cargo build --workspace") };
+  const become = (item, name, { steps, lines }) => {
+    const part = job(item, name);
+    const kept = part.steps.filter((entry) => !STEPS[name.split(" ")[0]].some((title) => entry.name.startsWith(title)));
+    part.steps = [...kept, ...steps.map((title) => ({ name: title, status: "completed", conclusion: "success", number: 9 }))];
+    item.logs[part.id] = stamp(lines);
+  };
+
+  test("a build part beside the partitions of the Linux tests is not a partition", () => {
+    const item = evidence("200");
+    const jobs = jobsOf(item);
+    for (const number of [4, 3, 2, 1]) job(item, `test (${number})`).name = `test (${number + 1})`;
+    jobs.push({ ...structuredClone(job(item, "test (2)")), id: 20099, name: "test (1)" });
+    item.attempts[1].jobs.total_count += 1;
+    become(item, "test (1)", BUILD);
+    item.config = configOf([...REQUIRED, "test (5)"]);
+    const run = only(judge(item));
+    assert.deepEqual(run.reasons, []);
+    assert.equal(run.verdict, "met");
+    assert.equal(suiteOf(run, "nextest linux dev/default").ignored, 3);
+  });
+
+  test("a build part beside the release-profile tests is not a partition", () => {
+    const required = [...REQUIRED, "release-cfg (2)"];
+    const item = evidence("200", { required, config: configOf(required) });
+    become(item, "release-cfg (1)", BUILD);
+    const run = only(judge(item));
+    assert.deepEqual(run.reasons, []);
+    assert.equal(run.verdict, "met");
+  });
+
   test("a test part is known by its log, its number and a quoted partition too", () => {
     const named = { steps: ["Test on macOS"], lines: MAC.slice(MAC_TESTS) };
     assert.deepEqual(only(judge(macs("200", macLint, named), [macs("100", macLint, named)])).reasons, []);
@@ -1626,7 +1674,7 @@ if [ -n "$name" ] && [[ " $FAIL " != *" $name "* ]]; then cat "$SENT/$name"; els
       assert.equal(failed.status, 1);
       assert.match(failed.stderr, /run 7 was not collected/);
       assert.deepEqual(readdirSync(path.join(root, "base")), []);
-      collect(["check.yml", "logs/5.log"]);
+      assert.equal(collect(["check.yml", "logs/5.log"]).status, 0);
       const { "check.yml": workflow, "logs/5.log": log, ...rest } = files;
       assert.deepEqual(saved(), inRun(rest));
       assert.ok(workflow && log);

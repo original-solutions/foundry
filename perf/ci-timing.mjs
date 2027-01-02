@@ -411,6 +411,11 @@ function testingParts(kind, jobs, logs) {
   return testing.map((job) => job.name).sort((a, b) => partitionOf(a) - partitionOf(b));
 }
 
+function platformOf(job) {
+  const named = (job.labels ?? []).join(" ").match(/macos|ubuntu|linux/i)?.[0].toLowerCase();
+  return named?.replace("ubuntu", "linux") ?? "unknown";
+}
+
 function nextestSuites(jobs, logs, suites, gaps) {
   const shares = new Map();
   const built = findArchive(jobs, logs);
@@ -424,9 +429,6 @@ function nextestSuites(jobs, logs, suites, gaps) {
       gaps.push(`${job.name}: no log`);
       continue;
     }
-    const labels = (job.labels ?? []).join(" ");
-    const platform = labels.match(/macos|ubuntu|linux/i)?.[0].toLowerCase().replace("ubuntu", "linux");
-    if (!platform) gaps.push(`${job.name}: its runner labels name no platform`);
     let found = false;
     for (const section of log.sections) {
       if (!/\bcargo nextest run\b/.test(section.command)) continue;
@@ -440,7 +442,7 @@ function nextestSuites(jobs, logs, suites, gaps) {
         gaps.push(...built.gaps);
         cargo = archive ? cargoProfile(archive.command) : "unknown";
       }
-      const key = `nextest ${platform ?? "unknown"} ${cargo}/${run.profile}`;
+      const key = `nextest ${platformOf(job)} ${cargo}/${run.profile}`;
       if (!suites.has(key)) suites.set(key, newSuite(key));
       const suite = suites.get(key);
       suite.problems.push(...run.problems);
@@ -612,10 +614,13 @@ function suppliedSuites(item, suites, gaps) {
   }
 }
 
-function collectSuites(item, jobs, kinds, logs, required) {
+function collectSuites(item, jobs, kinds, logs) {
   const suites = new Map();
   const gaps = [];
   const full = jobs.filter((job) => job.name !== "changes" && kinds[job.name] === "full");
+  for (const job of full) {
+    if (platformOf(job) === "unknown") gaps.push(`${job.name}: its runner labels name no platform`);
+  }
   nextestSuites(full, logs, suites, gaps);
   for (const job of full) {
     const log = logs.get(job.name);
@@ -725,7 +730,7 @@ function assess(item, side, { required: checks, workflow, config }) {
   }
   const logs = readLogs(item, jobs);
   const { kinds, reasons, work } = classifyWork(jobs, logs, graph, lane);
-  const { suites, gaps } = collectSuites(item, jobs, kinds, logs, required);
+  const { suites, gaps } = collectSuites(item, jobs, kinds, logs);
   Object.assign(result, { status: "first-attempt green", timing, work, reasons });
   for (const job of timing.jobs) job.kind = kinds[job.name];
   return Object.assign(internal, { suites, gaps, jobs, kinds, logs });
@@ -788,24 +793,30 @@ function compareSuite(suite, baseSuites) {
 const partsOf = ({ result, jobs, kinds, logs }, name) =>
   jobs
     .filter((job) => baseName(job.name) === name && kinds[job.name] === "full")
-    .map((job) => ({ id: result.id, name: job.name, steps: workSteps(job), log: logs.get(job.name) }));
+    .map((job) => ({ id: result.id, name: job.name, platform: platformOf(job), steps: workSteps(job), log: logs.get(job.name) }));
 
-function missingWork(parts, baseRuns, listOf, describe) {
+function missingWork(parts, baseRuns, listOf, kind, absent) {
   const names = (run) => run.map((part) => part.name).join();
   const alike = baseRuns.every((run) => names(run) === names(parts));
   const label = parts.length === 1 ? parts[0].name : baseName(parts[0].name);
-  const done = parts.map((part) => ({ name: part.name, items: new Set(listOf(part)) }));
-  const before = baseRuns.map((run) => run.map((part) => new Set(listOf(part))));
-  return unique(before.flat().flatMap((items) => [...items])).flatMap((item) => {
-    const everywhere = alike && before.some((run) => run.every((items) => items.has(item)));
-    if (everywhere) return done.filter(({ items }) => !items.has(item)).map(({ name }) => describe(name, item));
-    return done.some(({ items }) => items.has(item)) ? [] : [describe(label, item)];
+  const placed = (part) => new Set(listOf(part).map((item) => `${part.platform} ${item}`));
+  const done = parts.map((part) => ({ name: part.name, platform: part.platform, items: placed(part) }));
+  const before = baseRuns.map((run) => run.map(placed));
+  const describe = (name, entry, candidates) => {
+    const [, platform, item] = entry.match(/^(\S+) ([^]*)$/);
+    const moved = candidates.find((part) => part.items.has(`${part.platform} ${item}`));
+    return `${name}: ${kind} ${item} ${moved ? `ran on ${moved.platform}, not ${platform}` : absent}`;
+  };
+  return unique(before.flat().flatMap((items) => [...items])).flatMap((entry) => {
+    const everywhere = alike && before.some((run) => run.every((items) => items.has(entry)));
+    if (everywhere) return done.filter(({ items }) => !items.has(entry)).map((part) => describe(part.name, entry, [part]));
+    return done.some(({ items }) => items.has(entry)) ? [] : [describe(label, entry, done)];
   });
 }
 
 function compareWork(parts, baseRuns) {
   if (baseRuns.length === 0) return parts.map((part) => `${part.name}: no base run did this work`);
-  const reasons = missingWork(parts, baseRuns, (part) => part.steps, (name, step) => `${name}: step ${step} did not run`);
+  const reasons = missingWork(parts, baseRuns, (part) => part.steps, "step", "did not run");
   if (!STEP_OUTCOME_CHECKS.includes(baseName(parts[0].name)) || parts.some((part) => !part.log)) return reasons;
   for (const { name, steps, log } of parts) {
     for (const hidden of hiddenCommands(steps, log)) reasons.push(`${name}: its log does not show ${hidden}`);
@@ -815,7 +826,7 @@ function compareWork(parts, baseRuns) {
     else for (const hidden of hiddenCommands(steps, log)) reasons.push(`${name}: base run ${id}'s log does not show ${hidden}`);
   }
   const commandsOf = ({ log }) => (log ? gateCommands(log) : []);
-  return [...reasons, ...missingWork(parts, baseRuns, commandsOf, (name, command) => `${name}: command ${command} is not in the log`)];
+  return [...reasons, ...missingWork(parts, baseRuns, commandsOf, "command", "is not in the log")];
 }
 
 function compareRun(run, base) {
