@@ -13,6 +13,7 @@ const REVIEW = "<!-- review-gate-v2:comment -->";
 const STATE = /<!-- review-gate-v2:state (\S+) -->/;
 const READS_ONLY = "Read,Grep,Glob";
 const QUESTION = "what did you judge?";
+const ENDED: Session["state"][] = ["finished", "failed"];
 const HALF_DONE = "The change is half done.";
 
 const sentIn = (prompt: string) => readFileSync(prompt.slice(prompt.lastIndexOf(" ") + 1).trim(), "utf8");
@@ -94,12 +95,13 @@ async function archived(k: number, part: string): Promise<Session> {
     .poll(
       async () => {
         const places = new Set((await records<Workspace>("workspace")).map(({ id }) => id));
-        [found] = (await ofGate(k, part)).filter(({ workspace, state }) => !places.has(workspace) && state === "finished");
-        return found?.conversation;
+        const seats = await ofGate(k, part);
+        found = seats.find(({ workspace, state, conversation }) => !places.has(workspace) && ENDED.includes(state) && conversation);
+        return found ? "archived" : seats.map(({ workspace, state, conversation }) => ({ state, conversation, archived: !places.has(workspace) }));
       },
       { timeout: 60_000 },
     )
-    .toBeTruthy();
+    .toBe("archived");
   return found!;
 }
 
