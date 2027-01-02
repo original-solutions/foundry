@@ -151,6 +151,11 @@ impl Secrets for Flaky {
         self.inner.update(name, edit)
     }
 
+    fn remove(&self, name: &str) -> Result<Option<String>, crate::secrets::SecretsError> {
+        self.failed()?;
+        self.inner.remove(name)
+    }
+
     fn names(&self) -> Result<Vec<String>, crate::secrets::SecretsError> {
         self.inner.names()
     }
@@ -963,6 +968,7 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
         }),
         review: false,
         notify_webhook: None,
+        service_tokens: None,
         session_keys: None,
         claude: None,
         hub: None,
@@ -2442,6 +2448,7 @@ async fn a_factory_session_marked_with_another_project_still_holds_an_unforced_a
         project: ProjectId::random(),
         model: MODEL.into(),
         effort: "high".into(),
+        run: None,
     };
     let first = crate::factory::messages::Message {
         line: "Review the pull request.".into(),
@@ -6416,6 +6423,8 @@ mod account_sign_in_cancel {
 
 mod account_sign_in_routes;
 
+mod compile_queue;
+
 mod github_sign_in_routes;
 
 mod github_repos_routes;
@@ -6443,6 +6452,7 @@ mod review_session_nudges {
             project,
             model: MODEL.into(),
             effort: "high".into(),
+            run: None,
         };
         let report = ".factory/review-out/report.md";
         let first = crate::factory::messages::review_session_first(report);
@@ -6726,6 +6736,8 @@ mod start_choice {
 mod gateway_url;
 
 mod clearing_gateway_keys;
+
+mod host_tokens;
 
 mod login_in_another_case;
 

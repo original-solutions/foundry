@@ -71,6 +71,13 @@ export function upNextOrder(cards: FlowCard[], opts: QueueOpts): FlowCard[] {
   return [...(queue.next === undefined ? [] : [queue.next]), ...queue.then, ...queue.postponed.rows, ...(queue.waiting?.groups ?? []).flatMap((group) => group.cards)];
 }
 
+const namesUnder = ({ next, then }: Queue, cards: FlowCard[], projects: Project[]): Map<FlowCard, Unlocked[]> =>
+  new Map([...(next === undefined ? [] : [next]), ...then].map((card) => [card, unlockedBy(card, cards, projects).filter((one) => one.card.project === card.project)]));
+
+export function firstNamed(cards: FlowCard[], projects: Project[], opts: QueueOpts): FlowCard | undefined {
+  return [...namesUnder(upNextQueue(cards, opts), cards, projects)].find(([, names]) => names.length > 0)?.[0];
+}
+
 function Unlocks({ count }: { count: number | undefined }) {
   if (count === undefined) return null;
   return <span className="shrink-0 rounded-[10px] px-[7px] py-px text-[11px] leading-[normal] font-medium text-(--flow-accent-text) outline-1 outline-offset-[-0.5px] outline-(--flow-accent-line) outline-solid">{`unlocks ${count}`}</span>;
@@ -171,7 +178,7 @@ type Shared = {
   selected: string | undefined;
   onPick: (card: FlowCard, event: MouseEvent) => void;
   counts: Map<string, number>;
-  unlocked: ((card: FlowCard) => Unlocked[]) | undefined;
+  unlocked: Map<FlowCard, Unlocked[]> | undefined;
   starts: Ahead["starts"];
   choices: (card: FlowCard) => LabelChoices | undefined;
   picked: Set<string> | undefined;
@@ -216,7 +223,7 @@ function SelectBar({ count, busy, onBulk, onDone }: { count: number; busy: boole
 const GIVES_WAY = "pointer-fine:md:max-xl:group-focus-within/column:hidden pointer-fine:md:max-xl:group-hover/column:hidden";
 
 function Row({ card, place, shared }: { card: FlowCard; place?: number; shared: Shared }) {
-  const names = place === undefined ? undefined : shared.unlocked?.(card);
+  const names = shared.unlocked?.get(card);
   const count = countOf(card, shared, names);
   const high = card.ready?.high_priority === true;
   const starts = shared.starts.get(card.key);
@@ -258,7 +265,7 @@ function Rows({ cards, from, shared, label }: { cards: FlowCard[]; from?: number
 
 function Next({ card, shared }: { card: FlowCard; shared: Shared }) {
   const choices = shared.choices(card);
-  const names = shared.unlocked?.(card);
+  const names = shared.unlocked?.get(card);
   const meta = card.ready?.high_priority ? "high priority" : "normal";
   return (
     <Entry
@@ -330,7 +337,8 @@ export function UpNext({
   const [picked, setPicked] = useState<Set<string>>();
   const [busy, setBusy] = useState(false);
   const naming = useExperiment("unlocks");
-  const { next, then, more, postponed, waiting } = upNextQueue(cards, { phone, open, shown });
+  const queue = upNextQueue(cards, { phone, open, shown });
+  const { next, then, more, postponed, waiting } = queue;
   const selecting = picked !== undefined;
   useEffect(() => {
     if (!selecting) return;
@@ -359,7 +367,7 @@ export function UpNext({
       if (!now.delete(card.key)) now.add(card.key);
       return now;
     });
-  const shared: Shared = { projects, machines, selected, onPick, counts: unlocks(cards, projects), unlocked: naming ? (card) => unlockedBy(card, cards, projects).filter((one) => one.card.project === card.project) : undefined, starts, choices, picked, onCheck };
+  const shared: Shared = { projects, machines, selected, onPick, counts: unlocks(cards, projects), unlocked: naming ? namesUnder(queue, cards, projects) : undefined, starts, choices, picked, onCheck };
   const top = waiting === undefined ? undefined : topBlocker(waiting.cards);
   const onBulk = (bulk: Bulk) => {
     if (picked === undefined) return;

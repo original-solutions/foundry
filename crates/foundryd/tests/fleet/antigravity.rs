@@ -204,3 +204,129 @@ async fn a_start_for_a_machine_older_than_antigravity_is_refused_and_never_sent(
     );
     assert_eq!(dials.load(Ordering::SeqCst), 0, "a link was dialled");
 }
+
+mod added_accounts {
+    use foundry_proto::factory::{
+        AccountKind, AccountRecord, AccountStatus, FactoryBody, IdentityKey, Plan,
+    };
+    use foundry_proto::ids::AccountId;
+
+    use super::*;
+
+    const SEES: &str = "
+- print_env: HOME
+- wait_prompt
+- stop: {last_assistant_message: All done.}
+- wait_prompt
+";
+
+    fn added(served: &Served, daemon: &Daemon, label: &str) -> AccountRecord {
+        let id = AccountId::random();
+        let home = served.accounts().join(id.to_string());
+        let kept = home.join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("fake-auth-status.json"), r#"{"loggedIn": true}"#).unwrap();
+        std::fs::write(kept.join("antigravity-oauth-token"), "a").unwrap();
+        let record = AccountRecord {
+            kind: AccountKind::Subscription,
+            id,
+            owner: daemon.id,
+            provider: Provider::Antigravity,
+            identity: IdentityKey::new("antigravity", &id.to_string()),
+            email: label.into(),
+            plan: Plan::default(),
+            directory: home.display().to_string(),
+            default_login: false,
+            status: AccountStatus::Ready,
+            at_limit: None,
+            removed: false,
+        };
+        let body = FactoryBody::Account(record.clone());
+        lock(&daemon.store)
+            .write_own_factory(daemon.id, body)
+            .unwrap();
+        record
+    }
+
+    async fn saw(served: &Served, held: &Session, home: &Path) {
+        let line = format!("HOME={}", home.display());
+        let started = Instant::now();
+        loop {
+            let (kept, _output) = served.terminals.attach(held.terminal).await.unwrap();
+            let text = String::from_utf8_lossy(&kept.bytes).into_owned();
+            if text.lines().any(|shown| shown.trim_end() == line) {
+                return;
+            }
+            assert!(started.elapsed() < STEP_BOUND, "no {line} in {text}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_machines_own_login_and_two_added_accounts_run_at_once_and_each_resumes() {
+        let fleet = Fleet::start_coordinated(2);
+        let (a, b) = (&fleet.daemons[0], &fleet.daemons[1]);
+        let on_a = Served::of(a, "a@example.com").await;
+        let on_b = Served::of(b, "b@example.com").await;
+        on_a.sessions.open_antigravity_accounts();
+        on_b.sessions.open_antigravity_accounts();
+        on_b.signed_in_with(SEES);
+        let accounts = [added(&on_b, b, "Work"), added(&on_b, b, "Home")];
+        linked(&fleet).await;
+        let remotes = tempfile::tempdir().unwrap();
+        let project = project(&fleet, remotes.path()).await;
+        let workspace = made(
+            &on_a,
+            "/api/workspaces",
+            json!({"project": project, "base": "main", "name": "far work", "machine": b.id}),
+        )
+        .await;
+        let own = (None, on_b.data.path().join("agy-home"));
+        let added = accounts
+            .iter()
+            .map(|record| (Some(record), PathBuf::from(&record.directory)));
+        let wanted: Vec<_> = std::iter::once(own).chain(added).collect();
+
+        let mut running = Vec::new();
+        for (account, home) in &wanted {
+            let mut body = json!({
+                "model": "gemini-4-neon-low", "provider": "antigravity", "prompt": "fix it",
+            });
+            if let Some(record) = account {
+                body["account"] = json!(record.identity);
+            }
+            let path = format!("/api/workspaces/{workspace}/sessions");
+            let id = made(&on_a, &path, body).await;
+            let held = shows(a, &id, SessionState::Idle).await;
+            let on = held.account.as_ref().map(|on| &on.identity);
+            assert_eq!(on, account.map(|record| &record.identity));
+            saw(&on_b, &held, home).await;
+            running.push(id);
+        }
+        for id in &running {
+            let state = session(b, id).unwrap().body.state;
+            assert_eq!(state, SessionState::Idle, "they run at the same time");
+        }
+
+        for (id, (_, home)) in running.iter().zip(&wanted) {
+            let held = session(b, id).unwrap().body;
+            on_b.types(held.terminal, "/exit").await;
+            let ended = shows(a, id, SessionState::Finished).await;
+            let path = format!("/api/terminals/{}/close", ended.terminal);
+            let (status, text) = on_a.post(&path, "").await;
+            assert_eq!(status, 204, "{text}");
+            let (status, text) = on_a.post(&format!("/api/sessions/{id}/unsettle"), "").await;
+            assert_eq!(status, 200, "{text}");
+            let next = lock(&b.store)
+                .sessions_of(b.id)
+                .unwrap()
+                .into_iter()
+                .find(|held| held.body.resumed_from == Some(ended.id))
+                .expect("the session that goes on from it")
+                .body;
+            assert_eq!(next.account, ended.account);
+            assert_eq!(next.conversation, ended.conversation);
+            saw(&on_b, &next, home).await;
+        }
+    }
+}

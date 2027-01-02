@@ -36,8 +36,9 @@ impl Makes for Api {
         project: ProjectId,
         base: &'a str,
         name: &'a str,
+        scheduled: bool,
     ) -> BoxFuture<'a, Result<Created, CallError>> {
-        make_on(self, machine, project, base, name).boxed()
+        make_on(self, machine, project, base, name, scheduled).boxed()
     }
 
     fn start_on<'a>(

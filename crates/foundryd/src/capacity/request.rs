@@ -6,9 +6,9 @@ use serde::Serialize;
 
 use super::rules::Place;
 
-const PLACE: &str = "FOUNDRY_PLACE";
-const PLACE_SINCE: &str = "FOUNDRY_PLACE_SINCE";
-const PROJECT: &str = "FOUNDRY_PROJECT";
+pub(super) const PLACE: &str = "FOUNDRY_PLACE";
+pub(super) const PLACE_SINCE: &str = "FOUNDRY_PLACE_SINCE";
+pub(super) const PROJECT: &str = "FOUNDRY_PROJECT";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Kind {

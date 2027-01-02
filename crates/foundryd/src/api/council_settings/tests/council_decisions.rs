@@ -816,3 +816,61 @@ mod what_a_save_leaves_out {
         }
     }
 }
+
+mod what_the_members_lack {
+    use super::*;
+
+    async fn lacks(served: &Served) -> Value {
+        let (status, answer) = served.ask("GET /api/council/members", String::new()).await;
+        assert_eq!(status, 200, "{answer}");
+        answer
+    }
+
+    fn missing(text: &str) -> Value {
+        json!({ "missing": format!("The council cannot answer questions: {text}.") })
+    }
+
+    #[tokio::test]
+    async fn two_members_on_different_models_are_asked_for_first() {
+        let served = Served::new().await;
+        let too_few = missing("it needs at least two members on different models");
+        assert_eq!(lacks(&served).await, too_few);
+
+        able(&served, &["one@example.com"]);
+        let mut council = whole_council();
+        council.members = vec![on_grok(), on_grok()];
+        served.hold(council);
+        assert_eq!(lacks(&served).await, too_few);
+    }
+
+    #[tokio::test]
+    async fn the_agent_or_account_no_machine_has_is_named() {
+        let served = Served::new().await;
+        served.hold(whole_council());
+        able(&served, &[]);
+        assert_eq!(
+            lacks(&served).await,
+            missing("no Grok account is signed in")
+        );
+
+        able(&served, &["two@example.com"]);
+        assert_eq!(lacks(&served).await, json!({}));
+
+        let mut council = whole_council();
+        council.members[1] = with_account(on_grok());
+        served.hold(council);
+        assert_eq!(
+            lacks(&served).await,
+            missing("one@example.com is not signed in")
+        );
+    }
+
+    #[tokio::test]
+    async fn only_the_members_are_read_and_not_the_seats() {
+        let served = Served::new().await;
+        able(&served, &["two@example.com"]);
+        let council = whole_council().with(CouncilLens::Intent, with_account(on_grok()));
+        served.hold(council);
+        assert_eq!(lacks(&served).await, json!({}));
+    }
+}

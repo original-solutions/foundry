@@ -411,3 +411,86 @@ fn the_files_that_quotes_name_are_asked_for() {
     let wanted: Vec<_> = wanted(&checked).into_iter().collect();
     assert_eq!(wanted, ["a/b.rs", "c.rs", "d.rs", "issue"]);
 }
+
+mod left {
+    use super::super::super::rules::{How, Left};
+    use super::*;
+
+    fn of(outcome: &Outcome) -> Vec<(&str, Option<&Left>)> {
+        let all = outcome.did.iter();
+        all.map(|did| (did.id.as_str(), did.left.as_ref()))
+            .collect()
+    }
+
+    fn left(how: How, into: &str, why: &str, quotes: Vec<Quote>) -> Left {
+        Left {
+            how,
+            into: into.to_owned(),
+            why: why.to_owned(),
+            quotes,
+        }
+    }
+
+    #[test]
+    fn a_dropped_finding_says_why_and_quotes() {
+        let outcome = dropped(drop("n1", " if locked(user) { ", "src/login.rs:2"), &[]);
+        let quotes = vec![quote("if locked(user) {", "src/login.rs:2", false)];
+        let want = left(How::Dropped, "", "it cannot happen", quotes);
+        assert_eq!(of(&outcome), [("n1", Some(&want))]);
+    }
+
+    #[test]
+    fn a_drop_that_is_not_shown_leaves_nothing_out() {
+        let outcome = dropped(drop("n1", "no such line", "src/login.rs:2"), &[]);
+        assert_eq!(of(&outcome), [("n1", None)]);
+    }
+
+    #[test]
+    fn a_finding_dropped_as_settled_names_what_it_is_settled_as() {
+        let mut by_settle = drop("n1", "", "");
+        by_settle.settled = "f2".to_owned();
+        let before = [earlier("f2", State::Settled, Action, &["src/login.rs:2"])];
+        let outcome = dropped(by_settle, &before);
+        let want = left(How::Dropped, "", "it is settled as f2", Vec::new());
+        assert_eq!(of(&outcome), [("n1", Some(&want))]);
+    }
+
+    #[test]
+    fn a_lowered_finding_says_from_what_to_what() {
+        let mut lower = keep(&["n1"], Action);
+        lower.quote = "return refuse();".to_owned();
+        lower.at = "src/login.rs:3".to_owned();
+        let checked = Checked {
+            keep: vec![lower],
+            ..Checked::default()
+        };
+        let all = [new("n1", Blocker, &["src/login.rs:2"])];
+        let outcome = settle(&checked, &all, &[], &texts());
+        let quotes = vec![quote("return refuse();", "src/login.rs:3", false)];
+        let why = "lowered from blocker to action";
+        let want = left(How::Lowered, "f1", why, quotes);
+        assert_eq!(of(&outcome), [("n1", Some(&want))]);
+    }
+
+    #[test]
+    fn a_fixed_finding_keeps_the_quotes_that_show_it() {
+        let mut fixed = again("f3", Status::Fixed, &[]);
+        fixed.why = " it refuses now ".to_owned();
+        fixed.quotes = vec![quote("return refuse();", "src/login.rs:3", false)];
+        let want = left(How::Fixed, "", "it refuses now", fixed.quotes.clone());
+        let outcome = looked_at(fixed, &[open_one()], &[]);
+        assert_eq!(of(&outcome), [("f3", Some(&want))]);
+    }
+
+    #[test]
+    fn an_earlier_finding_joined_to_another_names_it() {
+        let other = earlier("f4", State::Open, Action, &["src/login.rs:3"]);
+        let outcome = looked_at(
+            again("f3", Status::Open, &["f4"]),
+            &[open_one(), other],
+            &[],
+        );
+        let want = left(How::Joined, "f3", "", Vec::new());
+        assert_eq!(of(&outcome), [("f3", None), ("f4", Some(&want))]);
+    }
+}

@@ -1,6 +1,6 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { expect, vi } from "vitest";
 import type { Briefs, IssueSearch } from "./api";
@@ -9,8 +9,9 @@ import { ComposerDraftsProvider } from "./composerDraft";
 import { emptyState } from "./fleet";
 import { FleetViewContext, type FleetViewValue } from "./FleetView";
 import { FlowBoardContext, useFlowBoard } from "./flow/useFlowBoard";
-import type { CleanupsAnswer, FactoryConfig, MachineList, MergeQueueGate, Placement, PlacementPreview, ReadyPull, RunFindings, Shipping, StorageAnswer, UsageAnswer } from "./generated/rest";
+import type { CleanupsAnswer, CouncilMembers, FactoryConfig, MachineList, MergeQueueGate, Placement, PlacementPreview, ReadyPull, RunFindings, Shipping, StorageAnswer, UsageAnswer } from "./generated/rest";
 import { buttonShape, fieldLook } from "./Modal";
+import { createListeners } from "./listeners";
 import { makeQueryClient } from "./queryClient";
 import { paths, rootSearch } from "./routing";
 import type { PageProps } from "./SettingsRow";
@@ -43,6 +44,25 @@ export async function renderApp(ui: ReactNode, path = "/") {
   return { ...view, client, router };
 }
 
+export function resizable() {
+  let wide = true;
+  const heard = createListeners();
+  const leave = new Map<() => void, () => void>();
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    get matches() {
+      return wide;
+    },
+    media: query,
+    addEventListener: (_: string, heed: () => void) => leave.set(heed, heard.subscribe(heed)),
+    removeEventListener: (_: string, heed: () => void) => leave.get(heed)?.(),
+  }));
+  return (to: boolean) =>
+    act(() => {
+      wide = to;
+      heard.tell();
+    });
+}
+
 export type Call = { url: string; method: string; body: unknown };
 
 export function expectButtonShape(element: HTMLElement) {
@@ -73,6 +93,7 @@ const daemonDefaults: Routes = {
   "/api/machines/:id/usage": () => json(200, { bucket_seconds: 3600, from: 0, to: 3600, points: [] } satisfies UsageAnswer),
   "/api/machines/:id/storage": () => json(200, { measured: null, workspaces: [], unclaimed: [], outside: [] } satisfies StorageAnswer),
   "/api/machines/:id/cleanups": () => json(200, { rows: [], freed: 0 } satisfies CleanupsAnswer),
+  "GET /api/council/members": () => json(200, {} satisfies CouncilMembers),
   "GET /api/projects/:id/factory-config": () => json(200, { text: "", head: "", branch: "main", errors: [] } satisfies FactoryConfig),
   "GET /api/projects/:id/merge-queue": () => json(200, { open: false } satisfies MergeQueueGate),
   "/api/factory/runs/:id/findings": () => json(200, { findings: [] } satisfies RunFindings),

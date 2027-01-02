@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use foundry_proto::ids::SessionId;
 use serde_json::{Map, Value, json};
 
+use super::antigravity_shell::AccountShell;
 use super::state::Hook;
 use super::{SessionError, claude, codex};
 use crate::git_auth::GH_TOKEN_VAR;
@@ -31,6 +32,7 @@ pub struct Launch {
     pub conversation: Option<String>,
     pub first: Option<String>,
     pub ssh: bool,
+    pub account: Option<AccountShell>,
 }
 
 impl Launch {
@@ -38,8 +40,10 @@ impl Launch {
         let folder = self.folder.to_string_lossy().into_owned();
         let settings = self.folder.join(SETTINGS).to_string_lossy().into_owned();
         let mut argv = Vec::new();
-        if self.ssh {
-            argv.push(format!("{SSH}=1"));
+        match &self.account {
+            Some(account) => argv.extend(account.argv()),
+            None if self.ssh => argv.push(format!("{SSH}=1")),
+            None => {}
         }
         argv.extend_from_slice(command);
         argv.extend(["--dangerously-skip-permissions", "--no-server"].map(String::from));
@@ -507,6 +511,7 @@ mod tests {
             conversation: None,
             first: Some("fix it".into()),
             ssh,
+            account: None,
         }
     }
 

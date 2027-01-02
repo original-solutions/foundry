@@ -722,6 +722,65 @@ mod gateway_url_clear {
         assert_eq!(held(&home, "gateway").as_deref(), Some("sk-kept"));
     }
 
+    mod host_tokens {
+        use super::*;
+
+        #[test]
+        fn a_clear_removes_one_and_exits_0_when_none_is_held() {
+            let home = tempfile::tempdir().unwrap();
+            store(&home, "gitlab:alice", "glpat-kept");
+            store(&home, "gitlab:bob", "glpat-other");
+            for _ in 0..2 {
+                let out = isolated(&["secret", "clear", "gitlab:alice"], &home)
+                    .output()
+                    .expect("foundryd runs");
+                assert_eq!(out.status.code(), Some(0), "exit: {:?}", out.status);
+                assert_eq!(
+                    String::from_utf8_lossy(&out.stdout),
+                    "foundryd secret clear gitlab:alice: cleared; no restart is needed\n"
+                );
+                assert_eq!(held(&home, "gitlab:alice"), None);
+            }
+            assert_eq!(held(&home, "gitlab:bob").as_deref(), Some("glpat-other"));
+        }
+
+        #[test]
+        fn a_name_that_breaks_the_rule_is_told_the_rule_by_set_and_by_clear() {
+            for command in ["set", "clear"] {
+                for name in ["gitlab:Alice", "service:git.test:8443"] {
+                    let home = tempfile::tempdir().unwrap();
+                    let out = isolated(&["secret", command, name], &home)
+                        .output()
+                        .expect("foundryd runs");
+                    assert_eq!(out.status.code(), Some(1), "exit: {:?}", out.status);
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    assert!(
+                        stderr.starts_with(&format!(
+                            "foundryd secret {command}: a token for a git host is named gitlab:<login>,"
+                        )),
+                        "{stderr}"
+                    );
+                    assert!(!stderr.contains(name), "{stderr}");
+                }
+            }
+        }
+
+        #[test]
+        fn the_help_of_set_and_of_clear_names_all_three() {
+            for command in ["set", "clear"] {
+                let out = foundryd(&["secret", command, "--help"]);
+                let help = words(&out.stdout);
+                for name in [
+                    "`gitlab:<login>`",
+                    "`bitbucket:<account>`",
+                    "`service:<hostname>`",
+                ] {
+                    assert_eq!(help.matches(name).count(), 2, "{command} {name}: {help}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn secret_clear_of_any_other_name_exits_1_and_clears_nothing() {
         for name in ["vims", "github:octocat", "gateway-url2"] {

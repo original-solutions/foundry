@@ -73,6 +73,16 @@ pub struct Poster {
     pub token: String,
 }
 
+impl Poster {
+    pub(crate) fn without_token(&self, text: &str) -> String {
+        if self.token.is_empty() {
+            text.to_owned()
+        } else {
+            text.replace(&self.token, "***")
+        }
+    }
+}
+
 impl std::fmt::Debug for Poster {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Poster")

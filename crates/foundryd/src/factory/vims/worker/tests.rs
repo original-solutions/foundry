@@ -8025,6 +8025,7 @@ mod gate_session {
             project: project(),
             model: "m".into(),
             effort: "high".into(),
+            run: None,
         };
         let first = Message {
             line: "go".into(),

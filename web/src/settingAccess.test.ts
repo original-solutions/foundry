@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MachineView } from "./fleet";
-import { ACCOUNTS_SINCE, AWAY_SINCE, BUILDER_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, FLEET_LIMITS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, REVIEW_PERSONAS_SINCE } from "./generated/limits";
+import { ACCOUNTS_SINCE, AWAY_SINCE, BUILDER_SINCE, COUNCIL_MEMBERS_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, FLEET_LIMITS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, REVIEW_PERSONAS_SINCE } from "./generated/limits";
 import { actingCoordinator, FAMILIES, settingAccess, type Family } from "./settingAccess";
 
 const PEER = "machine-2";
@@ -17,6 +17,7 @@ const since: Record<Family, number> = {
   learning: LEARNINGS_SINCE,
   pause: MACHINE_PAUSE_SINCE,
   council: COUNCIL_SETTINGS_SINCE,
+  council_members: COUNCIL_MEMBERS_SINCE,
   away: AWAY_SINCE,
   project_model: PROJECT_MODEL_SINCE,
   project_defaults: PROJECT_DEFAULTS_SINCE,
@@ -36,6 +37,7 @@ const reason: Record<Family, string> = {
   learning: `A learning can be edited once the acting coordinator speaks protocol ${LEARNINGS_SINCE}`,
   pause: `A machine pause can be edited once the acting coordinator speaks protocol ${MACHINE_PAUSE_SINCE}`,
   council: `A council setting can be edited once the acting coordinator speaks protocol ${COUNCIL_SETTINGS_SINCE}`,
+  council_members: `A council member can be edited once the acting coordinator speaks protocol ${COUNCIL_MEMBERS_SINCE}`,
   away: `A notification setting can be edited once the acting coordinator speaks protocol ${AWAY_SINCE}`,
   project_model: `A project's own model or effort can be edited once the acting coordinator speaks protocol ${PROJECT_MODEL_SINCE}`,
   project_defaults: `A default for every project can be edited once the acting coordinator speaks protocol ${PROJECT_DEFAULTS_SINCE}`,
@@ -48,7 +50,7 @@ const peer = { machine: PEER, here: false };
 
 describe("settingAccess", () => {
   it("lists each family the daemon gates", () => {
-    expect([...FAMILIES].sort()).toEqual(["account", "away", "council", "director", "factory", "fleet_limits", "host", "learning", "lesson", "pause", "project_builder", "project_defaults", "project_model", "review_gate", "schedule", "skill"]);
+    expect([...FAMILIES].sort()).toEqual(["account", "away", "council", "council_members", "director", "factory", "fleet_limits", "host", "learning", "lesson", "pause", "project_builder", "project_defaults", "project_model", "review_gate", "schedule", "skill"]);
   });
 
   describe.each(FAMILIES)("the %s family", (family) => {

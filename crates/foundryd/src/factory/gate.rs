@@ -2,8 +2,8 @@
 //!
 //! A gate is a workspace of its own, `fac/<N>-<attempt>-g<k>`, detached at the pull request's
 //! head commit with no branch. Its setup is the default branch's `provision` and then `gate`,
-//! each command stopped after 30 minutes, so a pull request cannot change what gates it: the
-//! commands come from the config the caller gives, never from the worktree.
+//! each stopped after 30 minutes, less its wait for memory, or after 60. A pull request cannot
+//! change what gates it: the commands are from the caller's config, never from the worktree.
 //!
 //! The wording of the results comment is the runner's `src/gate.ts`, less its merge: the
 //! runner gated the head merged with the base branch's tip, and Foundry's gate checks out the
@@ -23,7 +23,7 @@ use crate::factory::text::{code_span, command_line, digits, short_sha};
 use crate::factory::worker::{CreateWorkspace, WorkerError};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
-/// How long each `provision` and `gate` command may run: the runner's 30 minutes.
+/// How long each `provision` and `gate` command may run, less its wait for memory: 30 minutes.
 pub const COMMAND_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 /// The exit code of a setup whose command ran past [`COMMAND_LIMIT`] and was stopped.
@@ -114,7 +114,7 @@ pub fn carried_line(reviewed: &str, head: &str) -> String {
 }
 
 /// The workspace for the `k`-th gate of `run` on commit `sha` of `project`: detached at `sha`
-/// with no branch, its setup `config.provision` then `config.gate`, each stopped after
+/// with no branch, its setup `config.provision` then `config.gate`, each held to
 /// [`COMMAND_LIMIT`]. `config` is the default branch's, never the worktree's.
 pub fn request(
     config: &ProjectConfig,
@@ -696,6 +696,41 @@ pub(in crate::factory) mod tests {
                     "running 2 tests\ntest a ... FAILED\n"
                 )
             );
+        }
+
+        #[test]
+        fn a_build_and_the_test_run_after_it_each_fail_under_their_own_name() {
+            let build = "cargo nextest run --workspace --locked --no-run";
+            let tests = "cargo nextest run --workspace --locked";
+            let compile_error = "error: could not compile `foundryd`\n";
+            let test_failure = "FAIL foundryd a\n";
+            for (code, ending, how) in [
+                (101, "exited 101", "exit code 101"),
+                (124, "ran past 1800 s and was stopped", RAN_TOO_LONG),
+            ] {
+                let build_failed = tail(
+                    &[(build, compile_error)],
+                    &format!("setup failed: {build} {ending}\n"),
+                );
+                let tests_failed = tail(
+                    &[(build, "Finished\n"), (tests, test_failure)],
+                    &format!("setup failed: {tests} {ending}\n"),
+                );
+                for (text, command, output) in [
+                    (&build_failed, build, compile_error),
+                    (&tests_failed, tests, test_failure),
+                ] {
+                    assert_eq!(
+                        result(
+                            TerminalState::Exited,
+                            Some(code),
+                            text,
+                            &strs(&[build, tests])
+                        ),
+                        failed(command, how, output)
+                    );
+                }
+            }
         }
 
         #[test]
