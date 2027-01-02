@@ -83,8 +83,8 @@ test("turn the switch on and find it on after a reload, then a run that misses i
   await expect(first(page)).toBeChecked();
 
   factory.github.label(REPO, ISSUE, "factory:ready", OWNER);
-  await expect.poll(() => factory.github.labels(REPO, ISSUE), { timeout: 120_000 }).toContain("factory:needs-info");
-  await expect.poll(() => asked, { timeout: 120_000 }).toBe(2);
+  await factory.advancing(() => expect.poll(() => factory.github.labels(REPO, ISSUE), { timeout: 120_000 }).toContain("factory:needs-info"));
+  await factory.advancing(() => expect.poll(() => asked, { timeout: 120_000 }).toBe(2));
 
   await page.goto(`${factory.ui}/`);
   await page.getByRole("region", { name: "Need you", exact: true }).getByRole("article", { name: TITLE, exact: true }).click();
@@ -98,8 +98,8 @@ test("turn the switch on and find it on after a reload, then a run that misses i
   expect(directed).toHaveLength(1);
 
   vote();
-  await expect(council).toContainText(`The council decided: 1. ${CHOICES[0]}`, { timeout: 120_000 });
-  await expect(peek.getByText(DRAFT).first()).toBeVisible({ timeout: 120_000 });
+  await factory.advancing(() => expect(council).toContainText(`The council decided: 1. ${CHOICES[0]}`, { timeout: 120_000 }));
+  await factory.advancing(() => expect(peek.getByText(DRAFT).first()).toBeVisible({ timeout: 120_000 }));
   expect(directed).toHaveLength(2);
   expect(directed[1]).toContain("## The council's decision");
   expect(JSON.stringify(factory.github.commentsOn(REPO, ISSUE))).not.toContain(DRAFT);
