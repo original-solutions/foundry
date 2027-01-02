@@ -14,7 +14,7 @@ use super::jobs::Jobs;
 use super::live_review::{LiveReview, ended};
 use super::session_job::{end_or_warn, remove_all, start_unless_stopped, write_new};
 use crate::factory::messages::{Message, review_session_again, review_session_first};
-use crate::factory::worker::{ReviewRead, ReviewStart, ReviewState};
+use crate::factory::worker::{FactoryFile, ReviewRead, ReviewStart, ReviewState};
 use crate::lock::lock;
 use crate::plain_file::{Plain, WHOLE, plain_file, read_plain};
 use crate::review_gate::finding::Earlier;
@@ -665,6 +665,10 @@ async fn run(job: Job) {
     job.set(Phase::Reviewing);
     let why = match &review.built_in {
         Some(built_in) => {
+            let receipt = match Pinned::one(&worktree, RECEIPT).await {
+                Ok(receipt) => receipt,
+                Err(error) => return lost(&job, &format!("{RECEIPT} cannot be read: {error}")),
+            };
             if let Err(why) = put_away(&worktree).await {
                 return lost(&job, &why);
             }
@@ -679,6 +683,11 @@ async fn run(job: Job) {
                     return job.ends(Phase::Lost, TOUCHED);
                 }
                 if let Err(why) = pinned.put_back(&worktree).await {
+                    return lost(&job, &why);
+                }
+                if let Some(receipt) = receipt
+                    && let Err(why) = write_new(&worktree, RECEIPT, &receipt.head).await
+                {
                     return lost(&job, &why);
                 }
             }
@@ -707,6 +716,8 @@ async fn run(job: Job) {
 
 const TOUCHED: &str = "the review session changed the round's request or state";
 
+const RECEIPT: &str = FactoryFile::AcReceipt.path();
+
 async fn put_away(worktree: &Path) -> Result<(), String> {
     let own = [
         REVIEW_REQUEST,
@@ -715,6 +726,7 @@ async fn put_away(worktree: &Path) -> Result<(), String> {
         REVIEW_PAST,
         REVIEW_FOUND,
         REVIEW_REVIEWED,
+        RECEIPT,
     ];
     remove_all(worktree, &own).await
 }
@@ -3987,6 +3999,7 @@ mod tests {
                 REVIEW_PAST,
                 REVIEW_FOUND,
                 REVIEW_REVIEWED,
+                RECEIPT,
             ]
             .into_iter()
             .filter_map(|path| Some((path, std::fs::read_to_string(worktree.join(path)).ok()?)))
@@ -4242,6 +4255,7 @@ mod tests {
             rig.write(REVIEW_STATE, "the state");
             rig.write(REVIEW_STATE_READ, "the state read");
             rig.write(REVIEW_FOUND, "what an earlier round found");
+            rig.write(RECEIPT, "the issue's criteria");
             let before = own_files(&rig.host.worktree);
             begin(&rig);
             rig.until(HEAD, ReviewState::Done).await;
