@@ -449,7 +449,7 @@ pub(super) fn numbered(choices: &[String]) -> String {
         .join("\n")
 }
 
-fn council_said(act: &DirectorAct, asked: Option<&CouncilAsked>) -> String {
+pub fn council_said(act: &DirectorAct, asked: Option<&CouncilAsked>) -> String {
     let DirectorAct::Council { choices, .. } = act else {
         return String::new();
     };

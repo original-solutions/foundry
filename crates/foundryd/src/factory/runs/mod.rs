@@ -49,6 +49,7 @@ pub mod resume;
 pub mod resumed;
 mod round;
 pub mod ruling;
+pub mod ruling_council;
 pub mod shadow;
 pub mod start;
 pub mod stop;

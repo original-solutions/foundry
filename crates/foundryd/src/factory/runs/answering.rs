@@ -607,7 +607,15 @@ fn open_question(asked: &Asked, question: &decision::Question) -> OpenQuestion {
         question: question.text.clone(),
         site: of(|about| &about.site),
         title: of(|about| &about.title),
-        reasoning: of(|about| &about.reasoning),
+        reasoning: about.and_then(|about| {
+            filled(
+                &[about.reasoning.as_str(), about.council.as_str()]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            )
+        }),
         objection: of(|about| &about.objection),
         choices: question
             .choices

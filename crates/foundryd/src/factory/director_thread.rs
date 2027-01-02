@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use foundry_proto::director_thread::{
-    CouncilPlace, DirectorAct, DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage,
-    DirectorMessageId, DirectorQuote, DirectorReply, DirectorSummary, DirectorWork,
-    ProposedLearning, in_thread_order,
+    CouncilPlace, DirectorAct, DirectorAction, DirectorAnswer, DirectorEvent, DirectorEventKind,
+    DirectorMessage, DirectorMessageId, DirectorQuote, DirectorReply, DirectorSummary,
+    DirectorWork, ProposedLearning, in_thread_order,
 };
 use foundry_proto::factory::{FactoryBody, IssueKey, RunId};
 use foundry_proto::ids::{MachineId, ProjectId};
@@ -17,7 +17,7 @@ use crate::store::{Applied, Store, StoreError};
 use self::acts::Due;
 
 pub mod acts;
-mod asking;
+pub mod asking;
 pub mod body;
 pub mod conversation;
 pub mod hand_off;
@@ -105,6 +105,10 @@ pub struct DirectorThread {
     wall: WallClock,
 }
 
+pub struct EventActs {
+    pub acts: Vec<(DirectorAct, Option<DirectorAction>)>,
+}
+
 impl DirectorThread {
     pub fn new(store: Arc<Mutex<Store>>, me: MachineId, hide: Hide, wall: WallClock) -> Self {
         Self {
@@ -117,6 +121,35 @@ impl DirectorThread {
 
     pub fn read(&self) -> Result<Vec<FactoryBody>, StoreError> {
         self.lock().director_thread()
+    }
+
+    pub fn asked_by(&self, run: &RunId) -> Result<Option<EventActs>, StoreError> {
+        let (thread, actions) = {
+            let store = self.lock();
+            (store.director_thread()?, store.director_actions()?)
+        };
+        let results = acts::Results::of(actions);
+        Ok(thread
+            .into_iter()
+            .filter_map(|entry| match entry {
+                FactoryBody::DirectorEvent(event)
+                    if event.event == DirectorEventKind::RulingSaved
+                        && event.run.as_ref() == Some(run) =>
+                {
+                    Some(event)
+                }
+                _ => None,
+            })
+            .max_by_key(|event| event.place)
+            .map(|event| EventActs {
+                acts: (0..)
+                    .zip(event.actions)
+                    .map(|(index, act)| {
+                        let held = results.held_at(&event.place, index).cloned();
+                        (act, held)
+                    })
+                    .collect(),
+            }))
     }
 
     pub fn entry(&self, happened: Happened) -> impl FnOnce(Stamp) -> FactoryBody + use<> {

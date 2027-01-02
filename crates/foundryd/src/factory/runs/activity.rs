@@ -241,7 +241,11 @@ pub fn ruling_now(events: &[RunEvent]) -> Option<RunRuling> {
 }
 
 pub fn decision_now(events: &[RunEvent]) -> Option<RunDecision> {
-    let (asked, answers) = match question::last(events)? {
+    let last = question::last(events)?;
+    if matches!(last, question::Told::Asked(_)) && ruling::waits_on_the_council(events) {
+        return None;
+    }
+    let (asked, answers) = match last {
         question::Told::Asked(asked) => (asked, Vec::new()),
         question::Told::Answered(answered) => (answered.asked, answered.answers),
     };

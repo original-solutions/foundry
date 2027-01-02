@@ -11,7 +11,7 @@ use crate::factory::decision::{self, Answer, Asked, ChoiceKind};
 use crate::factory::github::read::FeedbackKind;
 use crate::factory::github::{DirectorPoster, IssueComment, NoPoster, PullRequest};
 use crate::factory::ledger::events::Event;
-use crate::factory::ledger::steps::Step;
+use crate::factory::ledger::steps::{Ruled, Step};
 use crate::factory::lifecycle::State;
 use crate::factory::messages;
 use crate::factory::placing::{self, Reach};
@@ -82,17 +82,38 @@ fn told(events: &[RunEvent]) -> impl DoubleEndedIterator<Item = Told> + '_ {
         .iter()
         .filter(|event| !copied(event))
         .filter_map(step_text)
-        .filter_map(|step| match Step::parse(&step) {
-            Step::DirectorAsked { asked } => serde_json::from_str(&asked).ok().map(Told::Asked),
-            Step::DirectorAnswered { answered } => {
-                serde_json::from_str(&answered).ok().map(Told::Answered)
-            }
-            _ => None,
-        })
+        .filter_map(|step| told_by(Step::parse(&step)))
+}
+
+fn told_by(step: Step) -> Option<Told> {
+    match step {
+        Step::DirectorAsked { asked } => serde_json::from_str(&asked).ok().map(Told::Asked),
+        Step::DirectorAnswered { answered } => {
+            serde_json::from_str(&answered).ok().map(Told::Answered)
+        }
+        _ => None,
+    }
 }
 
 pub fn last(events: &[RunEvent]) -> Option<Told> {
-    told(events).next_back()
+    let mut told: Vec<Told> = Vec::new();
+    for step in events
+        .iter()
+        .filter(|event| !copied(event))
+        .filter_map(step_text)
+    {
+        match Step::parse(&step) {
+            Step::RulingSaved { k, rulings, .. }
+                if rulings.iter().all(|ruling| ruling.ruling != Ruled::Unsure) =>
+            {
+                while matches!(told.last(), Some(Told::Asked(asked)) if asked.k == k) {
+                    told.pop();
+                }
+            }
+            step => told.extend(told_by(step)),
+        }
+    }
+    told.pop()
 }
 
 pub(crate) fn waits(events: &[RunEvent], seen: &Seen) -> bool {
@@ -233,6 +254,46 @@ fn waive(
     if asked.decided.iter().all(|ruling| ruling.stands) {
         return Ok(Ok(()));
     }
+    let rulings: Vec<Ruling> = asked
+        .decided
+        .iter()
+        .map(|ruling| Ruling {
+            id: ruling.id.clone(),
+            verdict: if ruling.stands {
+                Verdict::Stands
+            } else {
+                Verdict::Wrong
+            },
+            reason: ruling.reason.clone(),
+        })
+        .collect();
+    let owed = Owed {
+        k: asked.k,
+        head: &asked.head,
+        pr: asked.pr,
+        url: &asked.url,
+        rulings: &rulings,
+        note: "",
+    };
+    Ok(post(ctx, shared, run, &owed, false)?.map(|_| ()))
+}
+
+pub(super) struct Owed<'a> {
+    pub(super) k: u32,
+    pub(super) head: &'a str,
+    pub(super) pr: u64,
+    pub(super) url: &'a str,
+    pub(super) rulings: &'a [Ruling],
+    pub(super) note: &'a str,
+}
+
+pub(super) fn post(
+    ctx: &RunContext<'_>,
+    shared: &SharedSettings,
+    run: &RunId,
+    asked: &Owed<'_>,
+    standing_too: bool,
+) -> Result<Result<Option<String>, String>, RunError> {
     if let Some(why) = ruling::refusal(ctx) {
         return Ok(Err(why));
     }
@@ -261,32 +322,32 @@ fn waive(
                 .is_some_and(|author| author.eq_ignore_ascii_case(poster.login()))
         })
         .collect();
+    let found = |ruling: &Ruling| {
+        posted
+            .iter()
+            .rev()
+            .find(|comment| arbiter::is_posted(ruling, &comment.body, run, asked.head))
+    };
     let owed: Vec<Ruling> = asked
-        .decided
+        .rulings
         .iter()
-        .map(|ruling| Ruling {
-            id: ruling.id.clone(),
-            verdict: if ruling.stands {
-                Verdict::Stands
-            } else {
-                Verdict::Wrong
-            },
-            reason: ruling.reason.clone(),
-        })
-        .filter(|ruling| {
-            !posted
-                .iter()
-                .any(|comment| arbiter::is_posted(ruling, &comment.body, run, &asked.head))
-        })
+        .filter(|ruling| found(ruling).is_none())
+        .cloned()
         .collect();
-    if owed.iter().any(|ruling| ruling.verdict == Verdict::Wrong) {
-        poster.post_pr_comment(
+    if owed
+        .iter()
+        .any(|ruling| standing_too || ruling.verdict == Verdict::Wrong)
+    {
+        let url = poster.post_pr_comment(
             ctx.repo(),
             asked.pr,
-            &arbiter::comment(run, asked.k, &asked.head, &owed),
+            &arbiter::comment_noting(run, asked.k, asked.head, &owed, asked.note),
         )?;
+        return Ok(Ok(Some(url)));
     }
-    Ok(Ok(()))
+    Ok(Ok(asked.rulings.iter().find_map(found).map(|comment| {
+        format!("{}#issuecomment-{}", asked.url, comment.id)
+    })))
 }
 
 pub(super) fn answered_paragraph(
