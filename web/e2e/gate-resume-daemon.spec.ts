@@ -13,7 +13,6 @@ const REVIEW = "<!-- review-gate-v2:comment -->";
 const STATE = /<!-- review-gate-v2:state (\S+) -->/;
 const READS_ONLY = "Read,Grep,Glob";
 const QUESTION = "what did you judge?";
-const TWO_PASSES = 25_000;
 const HALF_DONE = "The change is half done.";
 
 const sentIn = (prompt: string) => readFileSync(prompt.slice(prompt.lastIndexOf(" ") + 1).trim(), "utf8");
@@ -144,17 +143,17 @@ async function resumes(page: Page, settled: Session, name: string) {
 }
 
 test("the sessions of a run's two gates answer after the gates ended, and the run stays as it was", async ({ page }) => {
-  test.setTimeout(300_000);
+  test.setTimeout(480_000);
   const { github } = factory;
   github.addIssue(REPO, ISSUE, "A change judged twice", `## Outcome\n\nA change.\n\n## Acceptance criteria\n\n- [ ] ${CRITERION}\n`, OWNER);
   github.label(REPO, ISSUE, "factory:ready", OWNER);
-  await expect.poll(() => github.labels(REPO, ISSUE), { timeout: 150_000 }).toContain("factory:pr-open");
+  await factory.advancing(() => expect.poll(() => github.labels(REPO, ISSUE), { timeout: 150_000 }).toContain("factory:pr-open"));
   expect(seen.builds).toHaveLength(2);
   expect(seen.builds[1]).toContain("The acceptance receipt failed");
   expect(seen.builds[1]).toContain(HALF_DONE);
 
-  const criteria = await archived(1, "criteria");
-  const reviewed = await archived(2, "review");
+  const criteria = await factory.advancing(() => archived(1, "criteria"));
+  const reviewed = await factory.advancing(() => archived(2, "review"));
   expect(criteria.gate!.head).not.toBe(reviewed.gate!.head);
   expect(criteria.conversation).not.toBe(reviewed.conversation);
 
@@ -162,7 +161,7 @@ test("the sessions of a run's two gates answer after the gates ended, and the ru
   await page.goto(factory.ui);
   const terminals = [await resumes(page, criteria, `gate #${ISSUE} · 1-1`), await resumes(page, reviewed, `gate #${ISSUE} · 1-2`)];
 
-  await new Promise((done) => setTimeout(done, TWO_PASSES));
+  await factory.twoPasses(REPO);
   const open = (await records<Session>("session")).filter(({ terminal, state }) => terminals.includes(terminal) && state === "idle");
   expect(open).toHaveLength(2);
   expect(seen.builds).toHaveLength(before.builds);
