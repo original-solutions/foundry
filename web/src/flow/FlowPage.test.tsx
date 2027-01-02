@@ -16,6 +16,7 @@ import { heldUp, liveRun, ME, OTHER, sample, session, settings, terminal, worksp
 import { fakeDaemon, FakeSocket, json, renderApp, withBoard, withFleet } from "../test-utils";
 import { forgetExperiments, setExperiment } from "../experiments";
 import { forgetColumn } from "./columnInView";
+import { forgetPeekDrafts } from "./peekDraft";
 import { setFlowFilter, toggleMachine } from "./filter";
 import { FlowRoute } from "./FlowPage";
 import { RECENT_KEY } from "./recent";
@@ -75,6 +76,7 @@ const sockets = (path: string) => FakeSocket.all.filter((s) => s.url.split("?")[
 beforeEach(() => {
   localStorage.clear();
   forgetExperiments();
+  forgetPeekDrafts();
   forgetColumn();
   launchpads.seen = [];
   FakeSocket.install();
@@ -1962,6 +1964,19 @@ describe("director edit from the card", () => {
     expect((field as HTMLTextAreaElement).value).toBe(ANSWER);
     await waitFor(() => expect(document.activeElement).toBe(field));
     await waitFor(() => expect(router.state.location.search).toEqual({}));
+  });
+
+  it("keeps an answer typed in the peek when a click on its card closes it and the next click opens it", async () => {
+    await showFlow(fleet({ factory: { p1: status("p1", { held_up: [held] }) } }), undefined, {}, { "/api/attention": () => json(200, { items: [asking] }) });
+    const card = await screen.findByRole("article", { name: "five" });
+    fireEvent.click(await within(card).findByRole("button", { name: "Edit" }));
+    const peek = await screen.findByRole("complementary", { name: "Peek at five" });
+    fireEvent.change(await within(peek).findByRole("textbox", { name: "Edited answer" }), { target: { value: "1. Drop them." } });
+    fireEvent.click(card);
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Peek at five" })).toBeNull());
+    fireEvent.click(card);
+    const again = await screen.findByRole("complementary", { name: "Peek at five" });
+    expect(within(again).getByRole<HTMLTextAreaElement>("textbox", { name: "Edited answer" }).value).toBe("1. Drop them.");
   });
 
   it("opens the peek again without the field once the edit was cancelled", async () => {

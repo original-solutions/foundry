@@ -13,6 +13,7 @@ import type { RunQueue, RunRuling } from "../generated/wire";
 import { FlowCard } from "./FlowCard";
 import { FactoryContext } from "../factory";
 import { FlowPeek } from "./FlowPeek";
+import { forgetPeekDrafts } from "./peekDraft";
 import type { Column, FlowCard as Placed, FlowSession, FlowShadow, FlowTerminal } from "./place";
 import { RECENT_KEY, recordViewed } from "./recent";
 
@@ -116,6 +117,7 @@ const stageLine = (name: string) => stage(name).querySelector("[data-line]") as 
 const rows = () => within(screen.getByRole("list", { name: "Terminals" })).queryAllByRole("listitem");
 
 beforeEach(() => {
+  forgetPeekDrafts();
   panes.seen = [];
   fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) });
 });
@@ -729,6 +731,26 @@ describe("settle_from_foundry", () => {
     expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /c1/ }).checked).toBe(false);
     expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reason" }).value).toBe("");
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Settle" }).disabled).toBe(true);
+  });
+
+  it("keeps the picked findings and the reason typed when the peek closes, until they are settled", async () => {
+    fakeDaemon({ [FINDINGS]: says(finding("c1"), finding("c2")), [`POST ${SETTLE}`]: says(settled("c1"), finding("c2")) });
+    await peek(stuck());
+    await block();
+    pick(/c1/);
+    because("known");
+    cleanup();
+    await peek(stuck());
+    await block();
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /c1/ }).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /c2/ }).checked).toBe(false);
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reason" }).value).toBe("known");
+    press();
+    await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(1));
+    cleanup();
+    await peek(stuck());
+    await block();
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reason" }).value).toBe("");
   });
 
   it("says every finding is settled once none is open, with no list, reason or button", async () => {
@@ -2498,6 +2520,75 @@ describe("flow peek director", () => {
       const drawer = await peekAs(card(drafted()));
       expect(learningOf(drawer)).toBeNull();
       expect(learned(daemon)).toEqual([]);
+    });
+
+    const reopened = async () => {
+      cleanup();
+      return peekAs(card(drafted()));
+    };
+
+    it("keeps an edited answer that was not sent when the peek closes", async () => {
+      const { drawer } = await editing();
+      fireEvent.change(field(drawer), { target: { value: EDITED } });
+      expect(field(await reopened()).value).toBe(EDITED);
+    });
+
+    it("keeps the edited answer when the address asks to edit the card again", async () => {
+      const { drawer } = await editing();
+      fireEvent.change(field(drawer), { target: { value: EDITED } });
+      cleanup();
+      fakeDaemon({});
+      await renderApp(withFleet(<Shell.Provider value={noShell}><FlowPeek card={card(drafted())} projects={projects} here={ME} onClose={vi.fn()} /></Shell.Provider>, { connected: true }), "/?edit=o__r__42__1");
+      expect(field(screen.getByRole("complementary")).value).toBe(EDITED);
+    });
+
+    it("keeps no edited answer after Cancel", async () => {
+      const { drawer } = await editing();
+      fireEvent.change(field(drawer), { target: { value: EDITED } });
+      fireEvent.click(within(drawer).getByRole("button", { name: "Cancel" }));
+      expect(within(await reopened()).queryByRole("textbox", { name: "Edited answer" })).toBeNull();
+    });
+
+    it("keeps no edited answer once it was sent, even when the peek closed while it was on its way", async () => {
+      let answer: (reply: Response) => void = () => {};
+      const { daemon, drawer } = await editing({ "POST /api/attention/:id/send": () => new Promise<Response>((done) => (answer = done)) });
+      fireEvent.change(field(drawer), { target: { value: EDITED } });
+      fireEvent.click(sendEdited(drawer));
+      await waitFor(() => expect(sends(daemon)).toHaveLength(1));
+      cleanup();
+      await act(async () => answer(new Response(null, { status: 204 })));
+      await waitFor(async () => expect(within(await reopened()).queryByRole("textbox", { name: "Edited answer" })).toBeNull());
+    });
+
+    it("keeps a learning that was typed and not added when the peek closes, until it is added", async () => {
+      const { drawer } = await sentEdited({ "POST /api/director/learnings": () => json(200, { number: 12 }) });
+      fireEvent.change(within(learningOf(drawer)!).getByRole("textbox", { name: "Learning" }), { target: { value: LEARNING } });
+      const again = await reopened();
+      expect(within(learningOf(again)!).getByRole<HTMLTextAreaElement>("textbox", { name: "Learning" }).value).toBe(LEARNING);
+      fireEvent.click(within(learningOf(again)!).getByRole("button", { name: "Add learning" }));
+      expect(await within(again).findByText("Learning 12 added")).toBeDefined();
+      expect(learningOf(await reopened())).toBeNull();
+    });
+
+    it("keeps no learning after Skip", async () => {
+      const { drawer } = await sentEdited();
+      fireEvent.change(within(learningOf(drawer)!).getByRole("textbox", { name: "Learning" }), { target: { value: LEARNING } });
+      fireEvent.click(within(learningOf(drawer)!).getByRole("button", { name: "Skip" }));
+      expect(learningOf(await reopened())).toBeNull();
+    });
+
+    it("adds a kept learning under the id its first try used", async () => {
+      const { daemon, drawer } = await sentEdited({ "POST /api/director/learnings": () => json(500, { error: "the write failed" }) });
+      const add = async (block: HTMLElement) => {
+        fireEvent.click(within(block).getByRole("button", { name: "Add learning" }));
+        await within(block).findByRole("alert");
+      };
+      fireEvent.change(within(learningOf(drawer)!).getByRole("textbox", { name: "Learning" }), { target: { value: LEARNING } });
+      await add(learningOf(drawer)!);
+      await add(learningOf(await reopened())!);
+      const ids = learned(daemon).map((c) => (c.body as { id: string }).id);
+      expect(ids).toHaveLength(2);
+      expect(ids[1]).toBe(ids[0]);
     });
 
     it("offers the learning once the edited send is answered, even when the draft turned sent while it was on its way", async () => {
