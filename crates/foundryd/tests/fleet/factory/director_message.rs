@@ -37,7 +37,7 @@ impl Cards for NoCards {
     }
 }
 
-fn whole(scripts: &Path, name: &str, steps: &str) {
+pub(super) fn whole(scripts: &Path, name: &str, steps: &str) {
     let path = scripts.join(name);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let partial = path.with_extension("partial");
@@ -45,7 +45,7 @@ fn whole(scripts: &Path, name: &str, steps: &str) {
     std::fs::rename(partial, path).unwrap();
 }
 
-fn first_turn(conversation: &str, said: &str) -> String {
+pub(super) fn first_turn(conversation: &str, said: &str) -> String {
     let said = serde_json::to_string(said).unwrap();
     let at = format!("session_id: {conversation}, transcript_path: /t/{conversation}.jsonl");
     format!(
@@ -97,7 +97,7 @@ async fn a_persons_session(h: &Harness, machine: usize) -> (SessionId, TerminalI
     (session, terminal)
 }
 
-struct Director {
+pub(super) struct Director {
     url: String,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -112,6 +112,10 @@ impl Drop for Director {
 
 impl Director {
     async fn start(h: &Harness) -> Self {
+        Self::start_with(h, Arc::new(NoCards)).await
+    }
+
+    pub(super) async fn start_with(h: &Harness, cards: Arc<dyn Cards>) -> Self {
         let daemon = &h.fleet.daemons[0];
         let (me, store, peers) = (daemon.id, daemon.store.clone(), daemon.peers.clone());
         let secrets: Arc<dyn Secrets> = Held::new(true);
@@ -136,7 +140,7 @@ impl Director {
             clock: h.clock.clone(),
             acts: daemon.coordinator(),
             sessions: threads.clone(),
-            cards: Arc::new(NoCards),
+            cards,
         });
         let routes = director_thread::messages(daemon.coordinator(), store.clone(), peers, hide)
             .merge(director_thread::router(
@@ -156,7 +160,7 @@ impl Director {
         }
     }
 
-    async fn call(&self, path: &str, body: Option<Value>) -> Value {
+    pub(super) async fn call(&self, path: &str, body: Option<Value>) -> Value {
         let url = format!("{}{path}", self.url);
         tokio::task::spawn_blocking(move || {
             let agent: ureq::Agent = ureq::Agent::config_builder()

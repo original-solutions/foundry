@@ -11,6 +11,7 @@ use tokio::time::Instant;
 
 use super::diff_facts::{FACTS_LIMIT, facts, fill, git, run};
 use super::live_seat;
+use super::seat_turns::{LOOK_EVERY, NoRun, TURN_LIMIT, Turns, Words, snapshot, unchanged};
 use super::session_job::{
     self, Failed, Look, Running, Unprepared, clear_result, first_lines, holds_result,
     plain_factory, put_result, write_new,
@@ -47,18 +48,14 @@ pub(crate) fn run_name(repo: &str, run: &str) -> Option<(RunId, u32)> {
 pub(super) const RESULT_PATH: &str = FactoryFile::CouncilResult.path();
 const RESULT_WRITING: &str = ".factory/council-result.json.part";
 const COUNCILS: &str = "councils";
-const LOOK_EVERY: Duration = Duration::from_secs(10);
-const TURN_LIMIT: Duration = Duration::from_secs(20 * 60);
 const NOTES: &str = ".dw/council.md";
 const STOPPED: &str = "the council review was stopped";
 const CAP: &str = "the council review ran past its 50-minute cap";
-const SERVER_ERROR: &str = "server_error";
-const SERVER_ERROR_RETRY: &str = "The last turn was cut off by an API error, so its response may be incomplete. Carry on from where it stopped, and end your answer with the verdict block.";
-const RETRY_WAITS: [Duration; 3] = [
-    Duration::ZERO,
-    Duration::from_secs(60),
-    Duration::from_secs(120),
-];
+const WORDS: Words = Words {
+    seat: "seat",
+    cap: CAP,
+    retry: "The last turn was cut off by an API error, so its response may be incomplete. Carry on from where it stopped, and end your answer with the verdict block.",
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Files {
@@ -132,7 +129,7 @@ pub(crate) trait CouncilHost: Send + Sync + 'static {
     fn end(&self, session: SessionId) -> BoxFuture<'static, ()>;
 }
 
-struct Hosted(Arc<dyn CouncilHost>);
+pub(super) struct Hosted(pub(super) Arc<dyn CouncilHost>);
 
 impl SeatHost for Hosted {
     type Start = CouncilStart;
@@ -490,25 +487,6 @@ pub(crate) fn read_result(text: &str, run: &str, head: &str) -> Option<CouncilRe
     session_job::json_result(text, run, head)
 }
 
-async fn snapshot(worktree: &Path) -> Result<Vec<u8>, String> {
-    let mut head = git(worktree);
-    head.args(["rev-parse", "HEAD"]);
-    let mut seen = run(head, "the worktree's git rev-parse").await?;
-    seen.push(0);
-    let mut status = git(worktree);
-    status.args([
-        "status",
-        "--porcelain=v1",
-        "-z",
-        "--untracked-files=all",
-        "--",
-        ".",
-        ":(exclude).factory",
-    ]);
-    seen.extend(run(status, "the worktree's git status").await?);
-    Ok(seen)
-}
-
 type Remembered = Arc<Mutex<HashMap<WorkspaceId, (String, String, CouncilReviewRead)>>>;
 
 #[derive(Clone)]
@@ -617,6 +595,17 @@ struct Job {
     look_every: Duration,
     turn_limit: Duration,
     cap: Duration,
+}
+
+impl From<NoRun> for CouncilReviewRead {
+    fn from(no: NoRun) -> Self {
+        CouncilReviewRead::CouldNotRun {
+            kind: no.kind,
+            reason: no.reason,
+            quoted: Some(no.quoted),
+            turn: no.turn,
+        }
+    }
 }
 
 fn could(kind: CouncilNoRun, reason: impl Into<String>, turn: Option<u64>) -> CouncilReviewRead {
@@ -833,7 +822,7 @@ impl Job {
             let start = CouncilStart {
                 provider: seat.provider,
                 project: self.start.project,
-                lens: seat.lens,
+                lens: Some(seat.lens),
                 added: seat.added.clone(),
                 label: labels[at].clone(),
                 model: seat.model.clone(),
@@ -864,15 +853,22 @@ impl Job {
         let begun = Instant::now();
         let cap = begun + self.cap;
         let mut session_turns = vec![1; sessions.len()];
-        let one = match self
-            .turn(&sessions, &mut session_turns, 1, begun, cap)
+        let turns = Turns {
+            host: self.host.clone(),
+            look_every: self.look_every,
+            turn_limit: self.turn_limit,
+            words: WORDS,
+        };
+        let mut answers = Vec::new();
+        let one = match turns
+            .turn(&sessions, &mut session_turns, 1, begun, cap, &mut answers)
             .await
         {
             Ok(answers) => answers,
-            Err(read) => return read,
+            Err(no) => return no.into(),
         };
-        if let Err(read) = self.unchanged(worktree, &before, 1).await {
-            return read;
+        if let Err(no) = unchanged(worktree, &before, 1).await {
+            return no.into();
         }
         let held = |state: CouncilFindingState| -> Vec<String> {
             self.start
@@ -911,22 +907,29 @@ impl Job {
         };
         for (at, session) in sessions.iter().enumerate() {
             let message = Message::new(council::follow_up_line(count), follow_up.clone());
-            if let Err(read) = self.send(*session, message, cap, at + 1).await {
-                return read;
+            if let Err(no) = turns.send(*session, message, cap, at + 1).await {
+                return no.into();
             }
         }
         for session_turn in &mut session_turns {
             *session_turn += 1;
         }
-        let two = match self
-            .turn(&sessions, &mut session_turns, 2, Instant::now(), cap)
+        let two = match turns
+            .turn(
+                &sessions,
+                &mut session_turns,
+                2,
+                Instant::now(),
+                cap,
+                &mut answers,
+            )
             .await
         {
             Ok(answers) => answers,
-            Err(read) => return read,
+            Err(no) => return no.into(),
         };
-        if let Err(read) = self.unchanged(worktree, &before, 2).await {
-            return read;
+        if let Err(no) = unchanged(worktree, &before, 2).await {
+            return no.into();
         }
         let new_ids: Vec<String> = (self.start.next_free..after_one)
             .map(|n| format!("c{n}"))
@@ -951,190 +954,6 @@ impl Job {
             after_two,
             facts,
         )
-    }
-
-    async fn turn(
-        &self,
-        sessions: &[SessionId],
-        session_turns: &mut [u64],
-        turn: u64,
-        from: Instant,
-        cap: Instant,
-    ) -> Result<Vec<String>, CouncilReviewRead> {
-        let until = (from + self.turn_limit).min(cap);
-        let mut answers: Vec<Option<String>> = vec![None; sessions.len()];
-        let mut retries = vec![0; sessions.len()];
-        let mut due: Vec<Option<Instant>> = vec![None; sessions.len()];
-        loop {
-            for (at, session) in sessions.iter().enumerate() {
-                if answers[at].is_some() || due[at].is_some() {
-                    continue;
-                }
-                match self.host.look(*session, session_turns[at]).await {
-                    Ok(Look::Ended(message)) => answers[at] = Some(message),
-                    Ok(Look::Running) => {}
-                    Err(FailedTurn(cause)) => {
-                        let mut after = String::new();
-                        if cause == SERVER_ERROR {
-                            if let Some(wait) = RETRY_WAITS.get(retries[at]) {
-                                due[at] = Some(Instant::now() + *wait);
-                                continue;
-                            }
-                            after = format!(" after {} retries", RETRY_WAITS.len());
-                        }
-                        let seat = at + 1;
-                        tracing::warn!(%session, seat, turn, %cause, "a council seat's turn failed");
-                        return Err(could_quoting(
-                            CouncilNoRun::Ended,
-                            format!("seat {seat}'s turn {turn} failed{after}: {cause}"),
-                            cause,
-                            Some(turn),
-                        ));
-                    }
-                    Ok(Look::Gone) => {
-                        return Err(could_quoting(
-                            CouncilNoRun::Ended,
-                            format!("seat {} ended before its turn {turn} answer", at + 1),
-                            "",
-                            Some(turn),
-                        ));
-                    }
-                }
-            }
-            for (at, session) in sessions.iter().enumerate() {
-                if self.host.reads_refused(*session) > 0 {
-                    return Err(could_quoting(
-                        CouncilNoRun::ReadRefused,
-                        format!("seat {} tried to read outside its workspace", at + 1),
-                        "",
-                        Some(turn),
-                    ));
-                }
-            }
-            if answers.iter().all(Option::is_some) {
-                return Ok(answers.into_iter().flatten().collect());
-            }
-            let now = Instant::now();
-            if now >= cap {
-                return Err(could_quoting(CouncilNoRun::TimedOut, CAP, "", None));
-            }
-            if now >= until {
-                return Err(could_quoting(
-                    CouncilNoRun::TimedOut,
-                    format!("turn {turn} did not end in its time"),
-                    "",
-                    Some(turn),
-                ));
-            }
-            for (at, session) in sessions.iter().enumerate() {
-                if due[at].is_some_and(|due| due <= now)
-                    && self.retried(*session, turn, at + 1).await?
-                {
-                    due[at] = None;
-                    retries[at] += 1;
-                    session_turns[at] += 1;
-                    tracing::warn!(
-                        %session,
-                        seat = at + 1,
-                        turn,
-                        retry = retries[at],
-                        "a council seat cut off by a server error was asked to carry on"
-                    );
-                }
-            }
-            let left = until.saturating_duration_since(Instant::now());
-            tokio::time::sleep(self.look_every.min(left)).await;
-        }
-    }
-
-    async fn retried(
-        &self,
-        session: SessionId,
-        turn: u64,
-        seat: usize,
-    ) -> Result<bool, CouncilReviewRead> {
-        let message = Message {
-            line: SERVER_ERROR_RETRY.to_owned(),
-            body: None,
-        };
-        let (reason, quoted) = match self.host.send(session, message).await {
-            Ok(()) => return Ok(true),
-            Err(Unsent::Busy) => return Ok(false),
-            Err(Unsent::Gone) => (
-                format!("seat {seat} ended before its turn {turn} answer"),
-                String::new(),
-            ),
-            Err(Unsent::Failed(why)) => (
-                format!("seat {seat} was not sent its turn {turn} retry: {why}"),
-                why,
-            ),
-        };
-        Err(could_quoting(
-            CouncilNoRun::Ended,
-            reason,
-            quoted,
-            Some(turn),
-        ))
-    }
-
-    async fn send(
-        &self,
-        session: SessionId,
-        message: Message,
-        cap: Instant,
-        seat: usize,
-    ) -> Result<(), CouncilReviewRead> {
-        loop {
-            match self.host.send(session, message.clone()).await {
-                Ok(()) => return Ok(()),
-                Err(Unsent::Busy) => {
-                    let now = Instant::now();
-                    if now >= cap {
-                        return Err(could_quoting(CouncilNoRun::TimedOut, CAP, "", None));
-                    }
-                    tokio::time::sleep(self.look_every.min(cap - now)).await;
-                }
-                Err(Unsent::Gone) => {
-                    return Err(could_quoting(
-                        CouncilNoRun::Ended,
-                        format!("seat {seat} ended before its turn 2"),
-                        "",
-                        Some(2),
-                    ));
-                }
-                Err(Unsent::Failed(why)) => {
-                    return Err(could_quoting(
-                        CouncilNoRun::Ended,
-                        format!("seat {seat} was not sent its turn 2: {why}"),
-                        why,
-                        Some(2),
-                    ));
-                }
-            }
-        }
-    }
-
-    async fn unchanged(
-        &self,
-        worktree: &Path,
-        before: &[u8],
-        turn: u64,
-    ) -> Result<(), CouncilReviewRead> {
-        match snapshot(worktree).await {
-            Ok(now) if now == before => Ok(()),
-            Ok(_) => Err(could_quoting(
-                CouncilNoRun::Wrote,
-                format!("the worktree changed during turn {turn}"),
-                "",
-                Some(turn),
-            )),
-            Err(why) => Err(could_quoting(
-                CouncilNoRun::Wrote,
-                format!("the worktree could not be read after turn {turn}: {why}"),
-                why,
-                Some(turn),
-            )),
-        }
     }
 }
 
@@ -2320,7 +2139,7 @@ mod tests {
             let started = host.started();
             assert_eq!(started.len(), 3);
             for ((_, start, first), lens) in started.iter().zip(CouncilLens::ALL) {
-                assert_eq!(start.lens, lens);
+                assert_eq!(start.lens, Some(lens));
                 assert_eq!(start.model, format!("model-{}", lens.as_str()));
                 assert_eq!(start.effort, "high");
                 assert_eq!(start.project, ProjectId(uuid::Uuid::from_u128(5)));
@@ -2344,7 +2163,7 @@ mod tests {
             assert!(matches!(done, CouncilReviewRead::Done(_)), "{done:?}");
             let worktree = std::fs::canonicalize(&repo.path).unwrap();
             let mut started = host.started();
-            started.sort_by_key(|(_, start, _)| start.lens.place());
+            started.sort_by_key(|(_, start, _)| start.lens.map(CouncilLens::place));
             for ((_, start, first), lens) in started.iter().zip(CouncilLens::ALL) {
                 let (provider, brief) = if lens == CouncilLens::ALL[1] {
                     (Provider::Codex, council::codex_brief(lens, 3, &worktree))
@@ -2388,15 +2207,20 @@ mod tests {
                 assert!(matches!(done, CouncilReviewRead::Done(_)), "{done:?}");
                 let worktree = std::fs::canonicalize(&repo.path).unwrap();
                 let started = host.started();
-                let order: Vec<CouncilLens> =
-                    started.iter().map(|(_, start, _)| start.lens).collect();
+                let order: Vec<CouncilLens> = started
+                    .iter()
+                    .filter_map(|(_, start, _)| start.lens)
+                    .collect();
                 let [first, second, third] = CouncilLens::ALL;
                 assert_eq!(order, [second, third, first]);
                 for (_, start, message) in started {
-                    let (provider, brief) = if start.lens == first {
+                    let (provider, brief) = if start.lens == Some(first) {
                         (Provider::Grok, council::grok_brief(first, 3, &worktree))
                     } else {
-                        (Provider::Claude, council::brief(start.lens, 3))
+                        (
+                            Provider::Claude,
+                            council::brief(start.lens.expect("a lens"), 3),
+                        )
                     };
                     assert_eq!(start.provider, provider);
                     assert_eq!(message, Message::new(council::SEAT_LINE.to_owned(), brief));
@@ -2492,7 +2316,7 @@ mod tests {
                 assert!(matches!(done, CouncilReviewRead::Done(_)), "{done:?}");
                 let worktree = std::fs::canonicalize(&repo.path).unwrap();
                 let mut started = host.started();
-                started.sort_by_key(|(_, start, _)| start.lens.place());
+                started.sort_by_key(|(_, start, _)| start.lens.map(CouncilLens::place));
                 for ((_, start, first), lens) in started.iter().zip(CouncilLens::ALL) {
                     let (provider, brief) = if lens == CouncilLens::ALL[1] {
                         let brief = council::antigravity_brief(lens, 3, &worktree);
@@ -3007,7 +2831,9 @@ mod tests {
                     let mut started: Vec<_> = host
                         .started()
                         .into_iter()
-                        .map(|(_, start, _)| (start.lens, start.provider, start.account))
+                        .filter_map(|(_, start, _)| {
+                            Some((start.lens?, start.provider, start.account))
+                        })
                         .collect();
                     started.sort_by_key(|(lens, ..)| {
                         CouncilLens::ALL.iter().position(|named| named == lens)
@@ -3316,7 +3142,7 @@ mod tests {
                 ]
             );
             for ((_, start, first), lens) in started.iter().zip(FIVE) {
-                assert_eq!(start.lens, lens);
+                assert_eq!(start.lens, Some(lens));
                 assert_eq!(
                     *first,
                     Message::new(council::SEAT_LINE.to_owned(), council::brief(lens, 5))

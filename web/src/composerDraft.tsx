@@ -16,6 +16,7 @@ export interface Draft {
   codexEffort?: string;
   codexAccount?: string;
   antigravityModel?: string;
+  antigravityAccounts?: Record<string, string>;
   grokModel?: string;
   grokEffort?: string;
   grokAccount?: string;

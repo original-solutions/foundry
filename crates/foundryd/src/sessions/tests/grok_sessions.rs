@@ -1124,11 +1124,20 @@ mod grok_seat {
         }
 
         async fn try_start(&self) -> Result<SessionId, SessionError> {
+            let lens = Some(CouncilLens::Correctness);
+            self.try_start_as(lens, "correctness").await
+        }
+
+        async fn try_start_as(
+            &self,
+            lens: Option<CouncilLens>,
+            label: &str,
+        ) -> Result<SessionId, SessionError> {
             let start = CouncilStart {
                 provider: Provider::Grok,
                 project: self.project,
-                lens: CouncilLens::Correctness,
-                label: "correctness".into(),
+                lens,
+                label: label.into(),
                 model: MODEL.into(),
                 effort: "high".into(),
                 account: None,
@@ -1702,6 +1711,36 @@ mod grok_seat {
             assert_eq!((status, decision(&body).as_str()), (StatusCode::OK, "deny"));
             assert_eq!(f.sessions.seat_reads_refused(id) as usize, at + 1, "{tool}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_council_member_starts_as_a_seat_and_is_held_to_a_seats_reads() {
+        let seats = Seats::new(&script(WAITS)).await;
+        let record = seats.grok.account("work", AccountStatus::Ready);
+        let home = Path::new(&record.directory);
+
+        let id = seats.try_start_as(None, "Member 01").await.unwrap();
+
+        let cwd = seats.messages(id);
+        seats
+            .assert_a_seat(id, home, &[&cwd.to_string_lossy()])
+            .await;
+        assert_eq!(seats.written(id), seats.profile(id, home, None));
+        let f = &seats.grok.f;
+        let inside = f.worktree.path().canonicalize().unwrap();
+        let link = inside.join("link");
+        std::os::unix::fs::symlink("/etc/passwd", &link).unwrap();
+        for (tool, path, wanted) in [
+            ("read_file", inside.as_path(), "allow"),
+            ("read_file", Path::new("/etc/passwd"), "deny"),
+            ("read_file", link.as_path(), "deny"),
+            ("search_replace", inside.as_path(), "deny"),
+        ] {
+            let (status, body) = checked(f, id, &read(&cwd, tool, path), true).await;
+            assert_eq!(status, StatusCode::OK, "{tool} {path:?}");
+            assert_eq!(decision(&body), wanted, "{tool} {path:?}");
+        }
+        assert_eq!(f.sessions.seat_reads_refused(id), 3);
     }
 
     #[tokio::test]

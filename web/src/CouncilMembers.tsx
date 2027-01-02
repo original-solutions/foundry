@@ -1,122 +1,39 @@
-import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Dialog, Popover } from "radix-ui";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { Dialog } from "radix-ui";
+import { useId, useRef, useState } from "react";
 import { CheckCircleIcon, CheckIcon, InfoIcon, PlusIcon } from "./accountIcons";
 import { BackTo, compactCancelButton, compactPrimaryButton, focusRing, Foot, outlined, Shell } from "./AccountDialog";
-import { get } from "./api";
+import { narrowButton, outlineButton } from "./gateParts";
 import { ShieldIcon, TrashIcon, VoteIcon } from "./councilIcons";
+import { useCouncilCheck } from "./councilReadiness";
 import { saveCouncil } from "./councilSave";
-import type { CouncilMembers as Checked } from "./generated/rest";
-import type { CouncilGate, CouncilSeat, CouncilSettings } from "./generated/wire";
+import { choiceOf, voterOf } from "./councilVote";
+import { issueShown } from "./factory";
+import type { CouncilQuestion } from "./generated/rest";
+import type { CouncilSeat, CouncilSettings } from "./generated/wire";
 import { plural } from "./labels";
 import { MD, useMediaQuery, useWidth } from "./media";
-import { agentChoices, agentValue, memberMissing, memberName, memberSent, memberTexts, NEW_MEMBER, offeredEfforts, offeredModels, readinessFacts, withAgent, withModel, type MemberTexts } from "./memberFields";
+import { memberMissing, memberName, memberSent, memberTexts, NEW_MEMBER, offeredModels, ordinal, type MemberTexts } from "./memberFields";
+import { accentLink, AgentField, Alert, card, EffortField, gateWords, heading, kept, ModelField, narrowHeading, providerBar, small, type Fleet } from "./memberParts";
 import { useReturnFocus } from "./Modal";
-import { ModelPicker } from "./ModelPicker";
+import { BOARD_BUSY_EVERY } from "./poll";
 import type { Access } from "./settingAccess";
-import { SettingEffort, SettingInput, SettingPick, SettingSelect, type MemberLook } from "./SettingSelect";
-import { CHOOSE_MODEL, LockedReason } from "./SettingsFactory";
-import { Page, pageAction, type PageProps } from "./SettingsRow";
+import { LockedReason } from "./SettingsFactory";
+import { Page, pageAction } from "./SettingsRow";
 import { ArrowUpRightIcon, ChevronRightIcon } from "./workflowIcons";
 
-const WAITING = "Members saved. Foundry cannot ask them yet.";
+const QUESTIONS = "Ready for questions";
+const VOTES = "Council can already vote on questions.";
 const QUESTION = "Should the demo seed keep the original bill amounts?";
 const DECISION = "Keep the bill amounts";
 const REASON = "Raise the seeded funding to cover them.";
 const MEMBER_MOVED = "This member changed elsewhere. Close this and open it again.";
 const LIST_MOVED = "The members changed since you opened this. Close it and check the list.";
-const GATES = { off: "is off", advises: "advises", decides: "decides" } as const;
-const SEATS = "Read-only sessions review each pull request on their own, one per seat, and must all agree. A seat with no model or effort of its own uses Settings → Factory's.";
 const NARROW = 700;
 
-const small = "text-[13px] font-medium text-(--set-muted)";
-const heading = "text-[18px] leading-[normal] font-semibold text-(--set-text)";
-const narrowHeading = "ml-0.5 text-[17px] leading-[21px] text-(--set-text)";
-const card = `bg-(--set-card) ${outlined}`;
-const accentLink = "text-[13px] font-semibold text-(--set-accent-text)";
 const columns = "grid grid-cols-[141px_minmax(0,325fr)_minmax(0,274fr)_minmax(0,316fr)_44px]";
 
-const providerBar: Record<MemberTexts["provider"], string> = { claude: "bg-(--set-accent)", codex: "bg-(--set-codex)", antigravity: "bg-(--set-antigravity)", grok: "bg-(--set-grok)" };
-
-const gateWords = (gate: CouncilGate) => GATES[gate] ?? "is on";
-const ordinal = (at: number) => String(at + 1).padStart(2, "0");
-const factorys = (value: string | undefined) => (value ? `Factory (${value})` : "Factory");
-const kept = (member: CouncilSeat): CouncilSeat => ({ ...member, account: member.account ?? "" });
 const reason = (error: unknown) => (error instanceof Error ? error.message : "The member was not saved.");
-
-interface Labelled {
-  "aria-label"?: string;
-  "aria-labelledby"?: string;
-}
-
-interface Fleet {
-  state: PageProps["state"];
-  machines: PageProps["machines"];
-  factoryModel?: string;
-  factoryEffort?: string;
-}
-
-interface Part extends Fleet, Labelled {
-  texts: MemberTexts;
-  onChange: (next: MemberTexts) => void;
-  disabled?: boolean;
-  member: MemberLook;
-}
-
-function AgentField({ texts, state, machines, onChange, ...control }: Omit<Part, "factoryModel" | "factoryEffort">) {
-  return <SettingSelect {...control} value={agentValue(texts)} options={agentChoices(state, texts)} onChange={(event) => onChange(withAgent(texts, event.target.value, (on) => offeredModels(on, state, machines)))} />;
-}
-
-function ModelField({ texts, state, machines, factoryModel, onChange, ...control }: Omit<Part, "factoryEffort">) {
-  const offered = offeredModels(texts, state, machines);
-  const pick = (model: string) => onChange(withModel(texts, model, offered));
-  if (texts.provider === "claude") {
-    return (
-      <ModelPicker
-        model={texts.model || factoryModel || ""}
-        onModel={pick}
-        disabled={control.disabled}
-        trigger={() => <SettingPick {...control}>{texts.model || factorys(factoryModel)}</SettingPick>}
-      >
-        {texts.model && (
-          <Popover.Close onClick={() => pick("")} className="w-full border-t border-(--set-border) px-4 py-2.5 text-left text-[13px] text-(--set-muted)">
-            {factorys(factoryModel)}
-          </Popover.Close>
-        )}
-      </ModelPicker>
-    );
-  }
-  if (offered.length === 0) {
-    return (
-      <SettingInput
-        {...control}
-        key={texts.model}
-        defaultValue={texts.model}
-        placeholder={CHOOSE_MODEL}
-        onBlur={(event) => event.target.value.trim() !== texts.model && pick(event.target.value.trim())}
-        onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
-      />
-    );
-  }
-  const models = [...new Set(["", ...offered.map((o) => o.model), texts.model])];
-  return <SettingSelect {...control} value={texts.model} options={models.map((model) => ({ value: model, label: model || CHOOSE_MODEL }))} onChange={(event) => pick(event.target.value)} />;
-}
-
-function EffortField({ texts, state, machines, factoryEffort, onChange, disabled, ...control }: Omit<Part, "factoryModel">) {
-  const none = texts.provider === "antigravity";
-  const unset = none ? "None" : texts.provider === "claude" ? factorys(factoryEffort) : "Choose an effort";
-  const efforts = none ? [] : offeredEfforts(texts, offeredModels(texts, state, machines));
-  return <SettingEffort {...control} value={texts.effort} unset={unset} efforts={efforts} disabled={disabled || none} onChange={(effort) => onChange({ ...texts, effort })} />;
-}
-
-function Alert({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return (
-    <p role="alert" className={`text-[13px] leading-[18px] break-words text-(--set-err) ${className}`}>
-      {children}
-    </p>
-  );
-}
 
 function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubmit, onRemove }: { fleet: Fleet; member?: CouncilSeat; pending: boolean; problem?: string; onClose: () => void; onEdit: () => void; onSubmit: (texts: MemberTexts) => void; onRemove: () => void }) {
   const id = useId();
@@ -313,11 +230,52 @@ function NarrowExample() {
   );
 }
 
+function outcomeOf(asked: CouncilQuestion): { decision: string; detail: string } {
+  const { choices, votes, decided } = asked;
+  if (decided !== undefined) return { decision: choices[decided - 1] ?? choiceOf(choices, decided), detail: `All ${votes.length} members chose it.` };
+  if (asked.state === "asked") return { decision: "No decision yet", detail: "The members are voting." };
+  return { decision: "No decision", detail: asked.state === "refused" || asked.state === "unknown" ? asked.reason : "A newer Foundry wrote the result." };
+}
+
+function Newest({ asked, narrow = false }: { asked: CouncilQuestion; narrow?: boolean }) {
+  const { question, choices, votes, project_name, issue } = asked;
+  const { decision, detail } = outcomeOf(asked);
+  const label = "text-[13px] leading-4 font-semibold text-(--set-muted)";
+  return (
+    <section aria-label="Newest decision" data-testid="newest-decision" className={`${narrow ? "mt-6 rounded-xl" : "mt-8 grid grid-cols-[minmax(0,666fr)_minmax(0,434fr)] rounded-[10px]"} ${card}`}>
+      <div className={narrow ? "px-4 pt-3.5 pb-4" : "min-w-0 px-[22px] pt-[18px] pb-6"}>
+        <p className={label}>Newest decision</p>
+        <p className={`mt-4 font-semibold break-words text-(--set-text) ${narrow ? "text-[15px] leading-[20px]" : "text-[18px] leading-[22px]"}`}>{question}</p>
+        <p className={`mt-3 leading-4 break-words ${small}`}>{["Director", project_name, issue !== undefined && issueShown(issue)].filter(Boolean).join(" · ")}</p>
+        {votes.length > 0 && (
+          <ul aria-label="Votes" className="mt-5 flex flex-col gap-2">
+            {votes.map((vote) => (
+              <li key={vote.member} className="rounded-[7px] bg-(--set-raised) px-3 py-2.5">
+                <p className="flex flex-wrap gap-x-3 gap-y-1">
+                  <span className={small}>{vote.member}</span>
+                  <span className={`min-w-0 break-words ${small}`}>{voterOf(vote)}</span>
+                  <span className="min-w-0 text-[13px] font-semibold break-words text-(--set-accent-text)">{choiceOf(choices, vote.choice)}</span>
+                </p>
+                <p className={`mt-1 break-words ${small}`}>{vote.why}</p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <div className={narrow ? "mx-4 border-t border-(--set-border) py-4" : "my-5 min-w-0 border-l border-(--set-border) pr-[22px] pl-[33px]"}>
+        <p className={label}>Council decision</p>
+        <p className={`mt-3 font-semibold break-words text-(--set-text) ${narrow ? "text-[15px] leading-[20px]" : "text-[19px] leading-[23px]"}`}>{decision}</p>
+        <p className={`mt-[11px] break-words ${small}`}>{detail}</p>
+      </div>
+    </section>
+  );
+}
+
 function Notice({ name, className }: { name: string; className: string }) {
   return (
     <div role="status" data-testid="member-saved" className={`flex min-h-[74px] items-center gap-[15px] rounded-[10px] px-[22px] py-4 ${card} ${className}`}>
       <CheckCircleIcon size={19} className="shrink-0 text-(--set-ok)" />
-      <p className="min-w-0 text-[14px] font-medium break-words text-(--set-text)">{name} is saved.</p>
+      <p className="min-w-0 text-[14px] font-medium break-words text-(--set-text)">{name} will vote on the next question sent to Council.</p>
     </div>
   );
 }
@@ -332,7 +290,7 @@ interface Open {
   members: CouncilSeat[];
 }
 
-export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fleet: Fleet; saved: CouncilSettings; access: Access; onSaved: (settings: CouncilSettings) => void; children: ReactNode }) {
+export function CouncilMembers({ fleet, saved, access, onSaved }: { fleet: Fleet; saved: CouncilSettings; access: Access; onSaved: (settings: CouncilSettings) => void }) {
   const { state } = fleet;
   const members = saved.members ?? [];
   const root = useRef<HTMLDivElement>(null);
@@ -342,15 +300,11 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
   const [notice, setNotice] = useState<string>();
   const [problem, setProblem] = useState<{ at?: number; list: string; message: string }>();
   const [drafts, setDrafts] = useState<Record<number, Draft | undefined>>({});
-  const checked = useQuery({
-    queryKey: ["council-members", state.settings.seq, members, readinessFacts(state)],
-    queryFn: async () => (await get("/api/council/members")) as Checked,
-    retry: false,
-    placeholderData: (previous) => previous,
-  });
+  const checked = useCouncilCheck("members", state, members, BOARD_BUSY_EVERY);
+  const newest = checked.data?.newest;
   const list = JSON.stringify(members);
   const ready = checked.isSuccess && !checked.data.missing;
-  const readiness = checked.isError ? "Foundry could not check the members." : checked.isSuccess ? (checked.data.missing ?? WAITING) : "Checking the members…";
+  const readiness = checked.isError ? "Foundry could not check the members." : checked.isSuccess ? (checked.data.missing ?? QUESTIONS) : "Checking the members…";
   const providers = [...new Set(members.map((m) => memberTexts(m).provider))];
   const held = members.map((member, at) => {
     const draft = drafts[at];
@@ -415,6 +369,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
   };
 
   const locking = <LockedReason reason={access.editable ? undefined : access.reason} className="mt-3" />;
+  const gateLink = { to: "/settings/$category", params: { category: "council-gate" } } as const;
   const accountsLink = { to: "/settings/$category", params: { category: "accounts" } } as const;
   const empty = <p className={`px-[22px] py-7 ${small}`}>No voting members yet.</p>;
   const fleetGate = saved.gate ?? "off";
@@ -427,7 +382,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
 
   const wide = () => (
     <>
-      <section aria-labelledby="council-readiness" className={`mt-[29px] flex min-h-[84px] items-start gap-4 rounded-[10px] bg-(--set-raised) py-4 pr-6 pl-[21px] ${outlined}`}>
+      <section aria-labelledby="council-readiness" className={`mt-[30px] flex min-h-[84px] items-start gap-4 rounded-[10px] bg-(--set-raised) py-4 pr-6 pl-[21px] ${outlined}`}>
         <VoteIcon className="mt-3 shrink-0 text-(--set-accent-text)" />
         <div className="min-w-0 flex-1">
           <h2 id="council-readiness" className="text-[16px] leading-[normal] font-semibold break-words text-(--set-text)">
@@ -443,7 +398,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
         </Link>
       </section>
       <h2 className={`mt-[39px] ${heading}`}>Voting members</h2>
-      <p className={`mt-[9px] leading-4 ${small}`}>Every member receives the same question and context.</p>
+      <p className={`mt-2.5 leading-4 ${small}`}>Every member receives the same question and context.</p>
       <div data-testid="voting-roster" className={`mt-5 overflow-hidden rounded-[10px] pb-px ${card}`}>
         <div aria-hidden="true" className={`${columns} h-[45px] items-center pt-px bg-(--set-raised) text-[12px] font-semibold text-(--set-muted)`}>
           <span className="pl-5">Member</span>
@@ -469,16 +424,19 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
         {members.length === 0 && empty}
       </div>
       {locking}
-      {notice ? <Notice name={notice} className="mt-7" /> : <Example />}
-      <section aria-label="Council Review Gate" className={`${notice ? "mt-[30px]" : "mt-[39px]"} flex min-h-[90px] items-start gap-[18px] rounded-[10px] bg-(--set-raised) px-5 pt-[18px] pb-5 ${outlined}`}>
-        <ShieldIcon className="mt-3.5 shrink-0 text-(--set-muted)" />
-        <div className="min-w-0">
+      {notice ? <Notice name={notice} className="mt-7" /> : newest ? <Newest asked={newest} /> : <Example />}
+      <section aria-label="Council Review Gate" className={`${notice ? "mt-[30px]" : "mt-[39px]"} flex min-h-[90px] items-start gap-[18px] rounded-[10px] bg-(--set-raised) pt-[19px] pr-6 pb-5 pl-5 ${outlined}`}>
+        <ShieldIcon className="mt-[13px] shrink-0 text-(--set-muted)" />
+        <div className="min-w-0 flex-1">
           <p className="text-[15px] leading-[18px] font-semibold text-(--set-text)">
             Council Review Gate {gateWords(fleetGate)}
             {byDefault}
           </p>
-          <p className={`mt-2.5 leading-4 break-words ${small}`}>{[...differing, off && "Enable shadow reviews alongside Review Gate.", ready && WAITING].filter(Boolean).join(" ")}</p>
+          <p className={`mt-[9px] leading-4 break-words ${small}`}>{[...differing, off && "Enable shadow reviews alongside Review Gate.", ready && VOTES].filter(Boolean).join(" ")}</p>
         </div>
+        <Link {...gateLink} className={`mt-2 h-[35px] w-[184px] shrink-0 ${outlineButton}`}>
+          Shadow review settings
+        </Link>
       </section>
     </>
   );
@@ -520,7 +478,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
         Add member
       </button>
       {locking}
-      {notice ? <Notice name={notice} className="mt-7" /> : <NarrowExample />}
+      {notice ? <Notice name={notice} className="mt-7" /> : newest ? <Newest asked={newest} narrow /> : <NarrowExample />}
       <section aria-label="Council Review Gate" className="mt-[26px]">
         <h2 className={narrowHeading}>Shadow review</h2>
         <div className={`mt-[13px] flex gap-3 rounded-xl px-4 pt-3 pb-[17px] ${card}`}>
@@ -533,6 +491,9 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
             {byDefault}
           </span>
         </div>
+        <Link {...gateLink} className={`mt-3 ${outlineButton} ${narrowButton}`}>
+          Shadow review settings
+        </Link>
       </section>
     </>
   );
@@ -551,16 +512,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
           )
         }
       >
-        <div className={narrow ? "-mt-2" : "-mt-6"}>{narrow ? slim() : wide()}</div>
-        <section aria-labelledby="council-seats" aria-describedby="council-seats-words" className="mt-12">
-          <h2 id="council-seats" className={heading}>
-            Review seats
-          </h2>
-          <p id="council-seats-words" className="mt-1.5 mb-5 text-[13px] leading-[18px] text-(--set-muted)">
-            {SEATS}
-          </p>
-          {children}
-        </section>
+        <div className={narrow ? "-mt-2" : ""}>{narrow ? slim() : wide()}</div>
       </Page>
       {open && (
         <MemberDialog

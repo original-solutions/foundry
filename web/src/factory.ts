@@ -24,7 +24,7 @@ export const FactoryContext = createContext<Record<string, ProjectFactory> | und
 
 export const FACTORY_OFF: ProjectFactory = { on: false, logins: [], login: "", paused: false, priority: "normal" };
 
-const keyOf = (f: ProjectFactory) => `${f.on}|${f.paused}|${(f.logins ?? [f.login]).join(",")}|${f.priority ?? "normal"}|${f.director ?? ""}|${f.merge_queue ?? "off"}|${f.release_manager ?? true}|${[...(f.machines ?? [])].sort().join(",")}|${f.model ?? ""}|${f.effort ?? ""}|${f.follows?.login === true},${f.follows?.on === true},${f.follows?.priority === true}`;
+const keyOf = (f: ProjectFactory) => `${f.on}|${f.paused}|${(f.logins ?? [f.login]).join(",")}|${f.priority ?? "normal"}|${f.director ?? ""}|${f.merge_queue ?? "off"}|${f.release_manager ?? true}|${[...(f.machines ?? [])].sort().join(",")}|${f.model ?? ""}|${f.effort ?? ""}|${f.council_gate ?? ""}|${f.follows?.login === true},${f.follows?.on === true},${f.follows?.priority === true}`;
 
 export interface KeptAnswer {
   value: ProjectFactory;

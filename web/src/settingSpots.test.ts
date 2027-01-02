@@ -303,24 +303,24 @@ describe("useSettingsToFind theme choice", () => {
 describe("council", () => {
   const council: CouncilSettings = { correctness: { model: "opus", effort: "max" }, intent: { effort: "low" } };
 
-  it("lists each seat's model and effort with the value the seat holds, or Factory's, each opening its row on Settings → Council", () => {
+  it("lists each seat's model and effort with the value the seat holds, or Factory's, each opening its row on the Council Review Gate page", () => {
     const all = settingsToFind({ ...base, council });
-    expect(all.filter((s) => s.where === "Council").map((s) => [s.label, s.value, s.href])).toEqual([
-      ["Correctness agent", "Claude", "/settings/council#correctness_agent"],
-      ["Correctness model", "opus", "/settings/council#correctness_model"],
-      ["Correctness effort", "max", "/settings/council#correctness_effort"],
-      ["Shipping risk agent", "Claude", "/settings/council#shipping_risk_agent"],
-      ["Shipping risk model", "Factory's", "/settings/council#shipping_risk_model"],
-      ["Shipping risk effort", "Factory's", "/settings/council#shipping_risk_effort"],
-      ["Intent agent", "Claude", "/settings/council#intent_agent"],
-      ["Intent model", "Factory's", "/settings/council#intent_model"],
-      ["Intent effort", "low", "/settings/council#intent_effort"],
+    expect(all.filter((s) => s.where === "Council Review Gate").map((s) => [s.label, s.value, s.href])).toEqual([
+      ["Correctness agent", "Claude", "/settings/council-gate#correctness_agent"],
+      ["Correctness model", "opus", "/settings/council-gate#correctness_model"],
+      ["Correctness effort", "max", "/settings/council-gate#correctness_effort"],
+      ["Shipping risk agent", "Claude", "/settings/council-gate#shipping_risk_agent"],
+      ["Shipping risk model", "Factory's", "/settings/council-gate#shipping_risk_model"],
+      ["Shipping risk effort", "Factory's", "/settings/council-gate#shipping_risk_effort"],
+      ["Intent agent", "Claude", "/settings/council-gate#intent_agent"],
+      ["Intent model", "Factory's", "/settings/council-gate#intent_model"],
+      ["Intent effort", "low", "/settings/council-gate#intent_effort"],
     ]);
-    expect(named(all, "Shipping risk effort")?.help).toBe("What breaks if it is wrong, and how hard is it to undo?");
+    expect(named(all, "Shipping risk effort")?.help).toBe("What breaks if it’s wrong, and how hard is it to undo?");
   });
 
   it("reads every seat as Factory's when the fleet holds no council settings", () => {
-    expect(settingsToFind(base).filter((s) => s.where === "Council").map((s) => s.value)).toEqual(["Claude", "Factory's", "Factory's", "Claude", "Factory's", "Factory's", "Claude", "Factory's", "Factory's"]);
+    expect(settingsToFind(base).filter((s) => s.where === "Council Review Gate").map((s) => s.value)).toEqual(["Claude", "Factory's", "Factory's", "Claude", "Factory's", "Factory's", "Claude", "Factory's", "Factory's"]);
   });
 
   it("finds each entry by its page", () => {
@@ -329,10 +329,10 @@ describe("council", () => {
     expect(named(all, "Intent model")?.words).toContain("Council");
   });
 
-  it("reads each council field as a spot on the Council page only, so a landing on #intent_model finds its row", () => {
-    expect(spotOn("council")("#intent_model")).toEqual({ mark: "intent_model", kept: false });
-    expect(spotOn("council")("shipping_risk_effort")).toEqual({ mark: "shipping_risk_effort", kept: false });
-    expect(spotOn("council")("model")).toBeUndefined();
+  it("reads each council field as a spot on the Council Review Gate page only, so a landing on #intent_model finds its row", () => {
+    expect(spotOn("council-gate")("#intent_model")).toEqual({ mark: "intent_model", kept: false });
+    expect(spotOn("council-gate")("shipping_risk_effort")).toEqual({ mark: "shipping_risk_effort", kept: false });
+    expect(spotOn("council-gate")("model")).toBeUndefined();
     expect(spotOn("director")("intent_model")).toBeUndefined();
   });
 
@@ -373,7 +373,7 @@ describe("Codex in the settings search", () => {
     });
 
     it("lists each seat's agent, with the model and effort of the agent it is on", () => {
-      expect(listed("Council", { council }).slice(0, 6)).toEqual([
+      expect(listed("Council Review Gate", { council }).slice(0, 6)).toEqual([
         ["Correctness agent", "Codex", "correctness_agent"],
         ["Correctness Codex model", "gpt-5.6-sol", "correctness_codex_model"],
         ["Correctness Codex effort", "high", "correctness_codex_effort"],
@@ -385,7 +385,7 @@ describe("Codex in the settings search", () => {
 
     it("reads each as a spot on its own page", () => {
       for (const key of ["agent", "codex_model", "codex_effort"]) expect(spotOn("factory")(key)).toEqual({ mark: key, kept: false });
-      for (const key of ["intent_agent", "intent_codex_model", "intent_codex_effort", "intent_model"]) expect(spotOn("council")(key)).toEqual({ mark: key, kept: false });
+      for (const key of ["intent_agent", "intent_codex_model", "intent_codex_effort", "intent_model"]) expect(spotOn("council-gate")(key)).toEqual({ mark: key, kept: false });
     });
   });
 });
@@ -397,7 +397,7 @@ describe("council agents in the settings search", () => {
   };
   const listed = () =>
     settingsToFind({ ...base, council })
-      .filter((s) => s.where === "Council")
+      .filter((s) => s.where === "Council Review Gate")
       .map((s) => [s.label, s.value]);
   const claude = (seat: string, model = "Factory's") => [
     [`${seat} model`, model],
@@ -418,8 +418,8 @@ describe("council agents in the settings search", () => {
   });
 
   it("reads a spot only for a field of an open agent", () => {
-    for (const key of ["intent_agent", "intent_grok_model", "intent_grok_effort", "intent_codex_model", "intent_codex_effort", "intent_model"]) expect(spotOn("council")(key)).toEqual({ mark: key, kept: false });
-    expect(spotOn("council")("intent_antigravity_model")).toBeUndefined();
+    for (const key of ["intent_agent", "intent_grok_model", "intent_grok_effort", "intent_codex_model", "intent_codex_effort", "intent_model"]) expect(spotOn("council-gate")(key)).toEqual({ mark: key, kept: false });
+    expect(spotOn("council-gate")("intent_antigravity_model")).toBeUndefined();
   });
 });
 
@@ -428,7 +428,7 @@ describe("a council list in the settings search", () => {
 
   it("lists each seat's fields under its own name, each opening its own row", () => {
     const all = settingsToFind({ ...base, council });
-    expect(all.filter((s) => s.where === "Council").map((s) => [s.label, s.value, s.href.split("#")[1]])).toEqual([
+    expect(all.filter((s) => s.where === "Council Review Gate").map((s) => [s.label, s.value, s.href.split("#")[1]])).toEqual([
       ["Correctness 1 agent", "Claude", "seats_0_agent"],
       ["Correctness 1 model", "opus", "seats_0_model"],
       ["Correctness 1 effort", "Factory's", "seats_0_effort"],
@@ -443,13 +443,20 @@ describe("a council list in the settings search", () => {
 
   it("lists a seat whose lens this build does not know, and every seat after it", () => {
     const all = settingsToFind({ ...base, council: { seats: [{ lens: "unknown", model: "opus" }, { lens: "intent" }] } });
-    expect(all.filter((s) => s.where === "Council").map((s) => s.label)).toEqual(["Unknown lens agent", "Unknown lens model", "Unknown lens effort", "Intent agent", "Intent model", "Intent effort"]);
+    expect(all.filter((s) => s.where === "Council Review Gate").map((s) => s.label)).toEqual(["Unknown lens agent", "Unknown lens model", "Unknown lens effort", "Intent agent", "Intent model", "Intent effort"]);
+  });
+
+  it("names a seat on an added lens by that lens, with its question", () => {
+    const lens = { id: "8c1f-4a", name: "Accessibility", question: "Can someone use it with a keyboard?" } as const;
+    const all = settingsToFind({ ...base, council: { lenses: [lens], seats: [{ lens: "intent" }, { lens: lens.id }, { lens: lens.id }] } });
+    expect(all.filter((s) => s.where === "Council Review Gate").map((s) => s.label)).toEqual(["Intent", "Accessibility 1", "Accessibility 2"].flatMap((seat) => ["agent", "model", "effort"].map((part) => `${seat} ${part}`)));
+    expect(named(all, "Accessibility 1 model")?.help).toBe(lens.question);
   });
 
   it("reads a seat's place in the list as a spot, only for a field of an open agent", () => {
-    expect(spotOn("council")("#seats_11_model")).toEqual({ mark: "seats_11_model", kept: false });
-    for (const key of ["seats_model", "seats_1_", "seats_x_model", "seats_1_antigravity_model"]) expect(spotOn("council")(key)).toBeUndefined();
-    for (const key of ["seats_1_codex_model", "seats_1_agent"]) expect(spotOn("council")(key)).toEqual({ mark: key, kept: false });
+    expect(spotOn("council-gate")("#seats_11_model")).toEqual({ mark: "seats_11_model", kept: false });
+    for (const key of ["seats_model", "seats_1_", "seats_x_model", "seats_1_antigravity_model"]) expect(spotOn("council-gate")(key)).toBeUndefined();
+    for (const key of ["seats_1_codex_model", "seats_1_agent"]) expect(spotOn("council-gate")(key)).toEqual({ mark: key, kept: false });
   });
 });
 
@@ -465,6 +472,13 @@ describe("the experiments in the settings search", () => {
     expect(found(["unlocks"])?.value).toBe("On");
   });
 
+  it("finds Click away to close on Settings → Labs, off until it is on", () => {
+    const found = (experiments?: string[]) => named(settingsToFind({ ...base, experiments }), "Click away to close", "Labs");
+    expect(found()).toMatchObject({ value: "Off", href: "/settings/labs#clickAway" });
+    expect(found(["unlocks"])?.value).toBe("Off");
+    expect(found(["clickAway"])?.value).toBe("On");
+  });
+
   it("follows the switch through useSettingsToFind", () => {
     const client = new QueryClient();
     const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
@@ -476,6 +490,7 @@ describe("the experiments in the settings search", () => {
 
   it("marks the experiment's place on the page and nothing else", () => {
     expect(spotOn("labs")("#unlocks")).toEqual({ mark: "unlocks", kept: false });
+    expect(spotOn("labs")("#clickAway")).toEqual({ mark: "clickAway", kept: false });
     expect(spotOn("labs")("#other")).toBeUndefined();
   });
 });

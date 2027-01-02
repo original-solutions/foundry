@@ -10,6 +10,11 @@ export const experiments = [
     title: "What this unlocks",
     help: "See which waiting issues can start when a task finishes. This won’t change priorities or queue order.",
   },
+  {
+    key: "clickAway",
+    title: "Click away to close",
+    help: "Close a card’s peek by clicking empty space on the board. Esc and the close button still work.",
+  },
 ] as const;
 
 export type ExperimentKey = (typeof experiments)[number]["key"];

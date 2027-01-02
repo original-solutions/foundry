@@ -1488,6 +1488,11 @@ impl Workspaces {
         tokio::spawn(async move { inner.fetch_unless_held(project, &sha).await }).await?
     }
 
+    pub async fn head_commit(&self, project: ProjectId) -> Result<String, WorkspaceError> {
+        let inner = self.inner.clone();
+        tokio::spawn(async move { inner.head_commit(project).await }).await?
+    }
+
     pub async fn fetch_base(&self, workspace: WorkspaceId, sha: &str) -> Result<(), String> {
         let Some(project) = self.factory_project(workspace) else {
             return Err("the workspace is not the factory's".to_owned());
@@ -1755,6 +1760,23 @@ impl Inner {
             Some(_) => Ok(()),
             None => Err(WorkspaceError::UnknownCommitId(sha.to_owned())),
         }
+    }
+
+    async fn head_commit(&self, project: ProjectId) -> Result<String, WorkspaceError> {
+        let (repo, credential) = self.source_of(project, None).await?;
+        let lock = self.lock(project);
+        let _held = lock.lock().await;
+        let clone = self.clone_for(project, &repo).await?;
+        let auth = self.access(credential).await?;
+        let started = self.clock.now();
+        let landed = self.fetch(project, &repo, &clone, auth.as_ref()).await?;
+        self.record_fetch(project, &repo, started, None, landed);
+        let branch = self
+            .asked_default(project, &repo, &clone, auth.as_ref())
+            .await?;
+        self.rev(&clone, &format!("refs/remotes/origin/{branch}^{{commit}}"))
+            .await?
+            .ok_or(WorkspaceError::UnknownCommitId(branch))
     }
 
     async fn fetch_ahead_round(self: &Arc<Self>) -> Vec<tokio::task::JoinHandle<()>> {
