@@ -20,7 +20,9 @@ const FLAG_NEEDS = [
 const SPEED_OPTIONS = [
   [/ (--test-threads|-j|--jobs|--build-jobs|--archive-file|--workspace-remap|--extract-to|--partition)[ =]\S+/g, ""],
   [/ --workers[ =][\w%]+/g, ""],
+  [/ --shard[ =][\d/]+/g, ""],
   [/ (--no-fail-fast|--extract-overwrite|--locked|--offline|--frozen)(?= |$)/g, ""],
+  [/ --(?= >|$)/g, ""],
 ];
 
 export class EvidenceError extends Error {}
@@ -30,6 +32,7 @@ const withoutComment = (text) => text.replace(/\s+#.*$/, "");
 const PLAYWRIGHT_START = /^Running \d+ tests? using \d+ workers?/;
 const baseName = (check) => check.split(" (")[0];
 const partitionOf = (check) => Number(check.match(/ \((\d+)\)$/)?.[1] ?? 0);
+const withoutShare = (text) => text.replace(/ --(partition|shard)[ =][\w:/]+/g, "").replace(/ --$/, "");
 const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 const unique = (items) => [...new Set(items)];
 const seconds = (from, to) => (Date.parse(to) - Date.parse(from)) / 1000;
@@ -107,9 +110,12 @@ function commandSections(log) {
   const sections = [];
   let section = null;
   let part = "output";
+  let actions = 0;
   for (const line of cleanLines(log)) {
+    if (line.startsWith("##[start-action ")) actions += 1;
+    if (line.startsWith("##[end-action ")) actions -= 1;
     if (line.startsWith("##[group]Run ")) {
-      section = { command: [], env: {}, output: [] };
+      section = { command: [], env: {}, output: [], setup: actions > 0 };
       sections.push(section);
       part = "command";
     } else if (!section) {
@@ -276,7 +282,7 @@ function workKind(job) {
 const workSteps = (job) =>
   (job.steps ?? [])
     .filter((step) => step.conclusion === "success" && step.name !== NO_OP_STEP && !SETUP_STEP.test(step.name))
-    .map((step) => step.name.replace(/^(Run [\w.-]+\/[\w./-]+)@\S+$/, "$1").replace(/ --partition[ =]\S+/, ""));
+    .map((step) => withoutShare(step.name.replace(/^(Run [\w.-]+\/[\w./-]+)@\S+$/, "$1")));
 
 function classifyWork(jobs, logs, graph, lane) {
   const reasons = [];
@@ -319,6 +325,22 @@ const newSuite = (key) => ({ key, problems: [], executed: new Map(), ignored: nu
 function addExecuted(suite, name, mark) {
   if (suite.executed.has(name)) suite.problems.push(`${name} ran twice`);
   suite.executed.set(name, mark);
+}
+
+function mergeSuite(suites, part) {
+  const suite = suites.get(part.key);
+  if (!suite) {
+    suites.set(part.key, part);
+    return;
+  }
+  if (suite.count !== undefined || part.count !== undefined) {
+    suite.count = (suite.count ?? suite.executed.size) + (part.count ?? part.executed.size);
+  }
+  suite.problems.push(...part.problems);
+  for (const [name, mark] of part.executed) addExecuted(suite, name, mark);
+  suite.selections = unique([...suite.selections, ...part.selections]);
+  suite.ignored += part.ignored;
+  if (part.ignoredNames) suite.ignoredNames = new Set([...(suite.ignoredNames ?? []), ...part.ignoredNames]);
 }
 
 function normalSelection({ command, env }) {
@@ -428,6 +450,8 @@ function nextestSuites(jobs, logs, required, suites, gaps) {
   }
 }
 
+const ownSections = (log) => log.sections.filter((section) => !section.setup);
+
 const npmScripts = (section) =>
   section.output.filter((line) => /^> /.test(line) && !/^> \S+@\S+ \S+$/.test(line)).map((line) => line.slice(2).trim());
 
@@ -477,6 +501,27 @@ function playwrightSuites(section, suites) {
   });
 }
 
+function nameDoctests(lines, suite) {
+  const tests = lines
+    .map((line) => line.match(/^test (\S+ - .*?)\(line (\d+)\)(.*?) \.\.\. (ok|ignored|FAILED)\b/))
+    .filter(Boolean)
+    .map(([, item, line, kind, mark]) => ({ name: `${item.trim()}${kind}`, line: Number(line), mark }))
+    .sort((one, other) => one.line - other.line);
+  if (tests.length === 0) return 0;
+  suite.ignoredNames = new Set();
+  const linesOf = new Map();
+  for (const { name, line, mark } of tests) {
+    const places = linesOf.get(name) ?? [];
+    if (!places.includes(line)) places.push(line);
+    linesOf.set(name, places);
+    const nth = places.indexOf(line) + 1;
+    const identity = nth === 1 ? name : `${name} #${nth}`;
+    if (mark === "ignored") suite.ignoredNames.add(identity);
+    else addExecuted(suite, identity, "✓");
+  }
+  return tests.length;
+}
+
 function countedSuites(log, job, suites) {
   const lines = log.sections.flatMap((section) => section.output);
   if (job === "web") {
@@ -494,11 +539,14 @@ function countedSuites(log, job, suites) {
   const results = lines.map((line) => line.match(/^test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored/)).filter(Boolean);
   if (sections === 0 || results.length === 0) return;
   const suite = newSuite("doctest");
-  suite.count = results.reduce((sum, match) => sum + Number(match[2]), 0);
+  const passed = results.reduce((sum, match) => sum + Number(match[2]), 0);
   suite.ignored = results.reduce((sum, match) => sum + Number(match[4]), 0);
   const announced = started.reduce((sum, match) => sum + Number(match[1]), 0);
+  const named = nameDoctests(lines, suite);
+  if (named === 0) suite.count = passed;
+  else if (named !== announced || suite.executed.size !== passed) suite.problems.push("its log is not complete");
   if (results.some((match) => match[1] !== "ok" || match[3] !== "0")) suite.problems.push("its summary has failed tests");
-  if (announced !== suite.count + suite.ignored || results.length < sections) suite.problems.push("its log is not complete");
+  if (announced !== passed + suite.ignored || results.length < sections) suite.problems.push("its log is not complete");
   suites.set("doctest", suite);
 }
 
@@ -551,15 +599,18 @@ function collectSuites(item, jobs, kinds, logs, required) {
   nextestSuites(full, logs, required, suites, gaps);
   for (const job of full) {
     const log = logs.get(job.name);
+    const name = baseName(job.name);
     if (!log) {
-      if (["lint", "e2e", "web"].includes(job.name)) gaps.push(`${job.name}: no log`);
+      if (["lint", "e2e", "web"].includes(name)) gaps.push(`${job.name}: no log`);
       continue;
     }
-    if (job.name === "e2e") for (const section of log.sections) playwrightSuites(section, suites);
-    if (job.name === "e2e" || job.name === "web") countedSuites(log, job.name, suites);
+    const parts = new Map();
+    if (name === "e2e") for (const section of log.sections) playwrightSuites(section, parts);
+    if (name === "e2e" || name === "web") countedSuites(log, name, parts);
+    for (const part of parts.values()) mergeSuite(suites, part);
   }
   suppliedSuites(item, suites, gaps);
-  const names = new Set(full.map((job) => job.name));
+  const names = new Set(full.map((job) => baseName(job.name)));
   if (names.has("e2e")) for (const key of ["playwright main", "playwright fresh", "doctest"]) need(key);
   if (names.has("web")) need("vitest");
   function need(key) {
@@ -569,10 +620,10 @@ function collectSuites(item, jobs, kinds, logs, required) {
 }
 
 function gateCommands(log) {
-  return log.sections.flatMap((section) => {
+  return ownSections(log).flatMap((section) => {
     if (!GATE_COMMAND.test(`${section.command} `) || section.output.some((line) => PLAYWRIGHT_START.test(line))) return [];
     const flags = section.env.RUSTFLAGS ? ` with RUSTFLAGS=${section.env.RUSTFLAGS}` : "";
-    return [`${section.command}${flags}`, ...npmScripts(section)];
+    return [`${withoutShare(section.command)}${flags}`, ...npmScripts(section).map(withoutShare)];
   });
 }
 
@@ -582,13 +633,14 @@ function commandKind(text) {
 }
 
 function hiddenCommands(steps, log) {
-  const kinds = log.sections.map((section) => commandKind(section.command)).filter(Boolean);
+  const own = ownSections(log);
+  const kinds = own.map((section) => commandKind(section.command)).filter(Boolean);
   const wanted = steps.map(commandKind).filter(Boolean);
   const count = (list, kind) => list.filter((entry) => entry === kind).length;
   const hidden = unique(wanted)
     .filter((kind) => count(kinds, kind) < count(wanted, kind))
     .map((kind) => `its ${kind} command`);
-  for (const section of log.sections) {
+  for (const section of own) {
     if (commandKind(section.command)?.startsWith("npm run ") && npmScripts(section).length === 0) {
       hidden.push(`its script behind ${section.command}`);
     }
@@ -596,11 +648,11 @@ function hiddenCommands(steps, log) {
   return kinds.length === 0 && hidden.length === 0 ? ["any command it ran"] : hidden;
 }
 
-function assess(item, side, { required: checks, workflow }) {
+function assess(item, side, { required: checks, workflow, config }) {
   const { run } = item;
   const notes = [];
   if (!item.workflow) notes.push("its check.yml was not saved, so the checkout's gives the prerequisites");
-  if (!item.config) notes.push("its config.yml was not saved, so the checkout's names the required checks");
+  if (!item.config) notes.push(`its config.yml was not saved, so ${config ?? "the checkout's"} names the required checks`);
   const graph = workflowGraph(item.workflow || workflow);
   const required = item.config ? requiredChecks(item.config) : checks;
   const numbers = Array.from({ length: run.run_attempt }, (_, i) => i + 1);
@@ -713,6 +765,39 @@ function compareSuite(suite, baseSuites) {
   return summary(suite, reasons.length > 0 ? "unverified" : "verified", reasons, added);
 }
 
+const partsOf = ({ result, jobs, kinds, logs }, name) =>
+  jobs
+    .filter((job) => baseName(job.name) === name && kinds[job.name] === "full")
+    .map((job) => ({ id: result.id, name: job.name, steps: workSteps(job), log: logs.get(job.name) }));
+
+function missingWork(parts, baseRuns, listOf, describe) {
+  const names = (run) => run.map((part) => part.name).join();
+  const alike = baseRuns.every((run) => names(run) === names(parts));
+  const label = parts.length === 1 ? parts[0].name : baseName(parts[0].name);
+  const done = parts.map((part) => ({ name: part.name, items: new Set(listOf(part)) }));
+  const before = baseRuns.map((run) => run.map((part) => new Set(listOf(part))));
+  return unique(before.flat().flatMap((items) => [...items])).flatMap((item) => {
+    const everywhere = alike && before.some((run) => run.every((items) => items.has(item)));
+    if (everywhere) return done.filter(({ items }) => !items.has(item)).map(({ name }) => describe(name, item));
+    return done.some(({ items }) => items.has(item)) ? [] : [describe(label, item)];
+  });
+}
+
+function compareWork(parts, baseRuns) {
+  if (baseRuns.length === 0) return parts.map((part) => `${part.name}: no base run did this work`);
+  const reasons = missingWork(parts, baseRuns, (part) => part.steps, (name, step) => `${name}: step ${step} did not run`);
+  if (!STEP_OUTCOME_CHECKS.includes(baseName(parts[0].name)) || parts.some((part) => !part.log)) return reasons;
+  for (const { name, steps, log } of parts) {
+    for (const hidden of hiddenCommands(steps, log)) reasons.push(`${name}: its log does not show ${hidden}`);
+  }
+  for (const { id, name, steps, log } of baseRuns.flat()) {
+    if (!log) reasons.push(`${name}: base run ${id} has no log to compare its commands with`);
+    else for (const hidden of hiddenCommands(steps, log)) reasons.push(`${name}: base run ${id}'s log does not show ${hidden}`);
+  }
+  const commandsOf = ({ log }) => (log ? gateCommands(log) : []);
+  return [...reasons, ...missingWork(parts, baseRuns, commandsOf, (name, command) => `${name}: command ${command} is not in the log`)];
+}
+
 function compareRun(run, base) {
   const { result, suites, gaps, jobs, kinds, logs } = run;
   const reasons = [...result.reasons, ...gaps];
@@ -734,31 +819,10 @@ function compareRun(run, base) {
   for (const name of unique(base.flatMap((entry) => entry.result.required.map(baseName)))) {
     if (!names.has(name)) reasons.push(`${name}: required in the base and not here`);
   }
-  for (const job of jobs.filter((entry) => kinds[entry.name] === "full")) {
-    const peers = base.flatMap((entry) =>
-      entry.jobs
-        .filter((other) => baseName(other.name) === baseName(job.name) && entry.kinds[other.name] === "full")
-        .map((other) => ({ id: entry.result.id, steps: workSteps(other), log: entry.logs.get(other.name) })),
-    );
-    if (peers.length === 0) {
-      reasons.push(`${job.name}: no base run did this work`);
-      continue;
-    }
-    const ran = new Set(workSteps(job));
-    const steps = unique(peers.flatMap((peer) => peer.steps));
-    for (const name of steps) if (!ran.has(name)) reasons.push(`${job.name}: step ${name} did not run`);
-    const log = logs.get(job.name);
-    if (!STEP_OUTCOME_CHECKS.includes(baseName(job.name)) || !log) continue;
-    const commands = new Set(gateCommands(log));
-    for (const hidden of hiddenCommands(workSteps(job), log)) reasons.push(`${job.name}: its log does not show ${hidden}`);
-    for (const { id, steps: done, log: shown } of peers) {
-      if (!shown) reasons.push(`${job.name}: base run ${id} has no log to compare its commands with`);
-      else for (const hidden of hiddenCommands(done, shown)) reasons.push(`${job.name}: base run ${id}'s log does not show ${hidden}`);
-    }
-    const baseLogs = peers.flatMap((peer) => peer.log ?? []);
-    for (const command of unique(baseLogs.flatMap(gateCommands))) {
-      if (!commands.has(command)) reasons.push(`${job.name}: command ${command} is not in the log`);
-    }
+  for (const entry of base) reasons.push(...entry.result.reasons.map((reason) => `base run ${entry.result.id}: ${reason}`));
+  const full = jobs.filter((job) => kinds[job.name] === "full");
+  for (const name of unique(full.map((job) => baseName(job.name)))) {
+    reasons.push(...compareWork(partsOf(run, name), base.map((entry) => partsOf(entry, name)).filter((parts) => parts.length > 0)));
   }
   result.reasons = unique(reasons);
   if (result.work === "path-selected" || result.work === "no-op") result.verdict = "not a full run";
@@ -820,7 +884,9 @@ export function compare({ base, candidate, ...checkout }) {
   }
   for (const run of green(after)) compareRun(run, green(before));
   const sides = { base: summarise(before.map((run) => run.result)), candidate: summarise(after.map((run) => run.result)) };
-  return { goalSeconds: GOAL_SECONDS, ...sides, goal: judgeGoal(sides.candidate.runs) };
+  const unused = checkout.config && [...base, ...candidate].every((item) => item.config);
+  const notes = unused ? [`${checkout.config} was not used: every run has its own config.yml`] : [];
+  return { goalSeconds: GOAL_SECONDS, notes, ...sides, goal: judgeGoal(sides.candidate.runs) };
 }
 
 const printable = (text) =>
@@ -842,9 +908,9 @@ export function render(report) {
     for (const run of runs) out.push(...renderRun(run));
     out.push("");
   }
+  if (report.notes.length > 0) out.push(...report.notes, "");
   out.push("no test identities in any log:");
   out.push("  vitest: counts only, no parity claim, unless results.json names its tests");
-  out.push("  doctest: counts only, no parity claim, unless results.json names its tests");
   out.push("  lint: step outcome only; an exit status cannot prove a wrapper passed on an inner one");
   out.push("  tsc, eslint, clippy and cargo build in the other jobs: step outcome only");
   out.push("");
@@ -912,7 +978,7 @@ export function loadSide(dir) {
 const USAGE = "usage: node perf/ci-timing.mjs --base DIR --candidate DIR [--config FILE] [--json]";
 
 function parseArgs(argv) {
-  const args = { config: path.join(ROOT, ".dw/config.yml"), json: false };
+  const args = { json: false };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
     if (flag === "--json") args.json = true;
@@ -928,7 +994,8 @@ function main() {
   const report = compare({
     base: loadSide(args.base),
     candidate: loadSide(args.candidate),
-    required: requiredChecks(readFileSync(args.config, "utf8")),
+    config: args.config,
+    required: requiredChecks(readFileSync(args.config ?? path.join(ROOT, ".dw/config.yml"), "utf8")),
     workflow: readFileSync(path.join(ROOT, WORKFLOW_PATH), "utf8"),
   });
   process.stdout.write(`${args.json ? JSON.stringify(report, null, 2) : render(report)}\n`);

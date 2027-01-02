@@ -68,6 +68,18 @@ function group(command, env = {}) {
   ];
 }
 
+const SETUP = [
+  "##[group]Run ./.github/actions/setup",
+  "with:",
+  "  save-cache: false",
+  "##[endgroup]",
+  "##[start-action display=npm --prefix web run build;id=__self.__run_3]",
+  ...group("npm --prefix web run build"),
+  "> foundry-web@0.1.0 build",
+  "> vite build",
+  "##[end-action id=__self.__run_3;outcome=success;conclusion=success;duration_ms=1077]",
+];
+
 function nextest(command, tests, skipped, env) {
   const of = tests.length;
   return [
@@ -99,7 +111,7 @@ function logLines(name, suites, flags) {
   const total = suites.linux.flat().length + suites.ignored;
   switch (base) {
     case "lint":
-      return STEPS.lint.flatMap((command) => group(command));
+      return [...SETUP, ...STEPS.lint.flatMap((command) => group(command))];
     case "test-build":
       return group(STEPS["test-build"][0]);
     case "test": {
@@ -709,6 +721,40 @@ describe("the tests that ran", () => {
     assert.match(only(report).reasons.join("\n"), /nextest linux dev\/default: no base run has complete evidence/);
   });
 
+  test("an incomplete base run is not covered by a complete one", () => {
+    const late = (id) => {
+      const suites = structuredClone(SUITES);
+      suites.linux[1].push("foundryd factory::late");
+      return evidence(id, { suites });
+    };
+    const cut = late("101");
+    editLog(cut, "test (2)", "PASS", "~");
+    const silent = late("101");
+    delete silent.logs[job(silent, "test (2)").id];
+    const mute = late("101");
+    for (const number of [1, 2, 3, 4]) delete mute.logs[job(mute, `test (${number})`).id];
+    const stepless = late("101");
+    job(stepless, "test (2)").steps = [];
+    const disputed = evidence("101");
+    disputed.results.suites.vitest.executed.push("vitest late");
+    for (const [hole, reason] of [
+      [cut, "nextest linux dev/default: test (2): 1 of 2 tests are in the log"],
+      [silent, "nextest linux dev/default: 3 of 4 partitions are in the logs"],
+      [mute, "test (2): no log"],
+      [stepless, "test (2): no step records"],
+      [disputed, "vitest: the supplied results and the log differ"],
+    ]) {
+      for (const base of [
+        [evidence("100"), hole],
+        [hole, evidence("100")],
+      ]) {
+        const run = only(judge(evidence("200"), base));
+        assert.equal(run.verdict, "unverified");
+        assert.ok(run.reasons.includes(`base run 101: ${reason}`), run.reasons.join("\n"));
+      }
+    }
+  });
+
   test("a doctest or vitest test that is newly ignored", () => {
     const base = bare(evidence("100"));
     const item = bare(evidence("200"));
@@ -856,6 +902,77 @@ describe("the tests that ran", () => {
     unverified(bare(changed((suites) => (suites.doctest = 1))), /doctest: 1 test ran, 2 in the base/, base);
   });
 
+  test("a base run with names does not cover one with counts only", () => {
+    const counted = bare(evidence("101"));
+    for (const base of [
+      [evidence("100"), counted],
+      [counted, evidence("100")],
+    ]) {
+      const run = only(judge(evidence("200"), base));
+      assert.equal(run.verdict, "unverified");
+      assert.deepEqual(run.reasons.sort(), [
+        "doctest: no test identities, so parity is unproven",
+        "vitest: no test identities, so parity is unproven",
+      ]);
+    }
+  });
+
+  const withDoctests = (id, results) => {
+    const item = evidence(id);
+    delete item.results.suites.doctest;
+    const ignored = results.filter((line) => / \.\.\. ignored/.test(line)).length;
+    editLog(item, "e2e", "running 2 tests", [`running ${results.length} tests`, ...results.map((line) => `test ${line}`)].join("\n"));
+    editLog(item, "e2e", "2 passed; 0 failed; 0 ignored", `${results.length - ignored} passed; 0 failed; ${ignored} ignored`);
+    return item;
+  };
+  const RUN_ID = "crates/foundry-proto/src/factory.rs - factory::RunId (line 29) - compile fail ... ok";
+  const COMMENTING = [
+    "crates/foundryd/src/factory/github/mod.rs - factory::github::Commenting (line 1806) ... ok",
+    "crates/foundryd/src/factory/github/mod.rs - factory::github::Commenting (line 1798) - compile fail ... ok",
+  ];
+
+  test("doctests are compared by the names in the log", () => {
+    const base = [withDoctests("100", [RUN_ID, ...COMMENTING])];
+    const moved = [...COMMENTING].reverse().map((line) => line.replace("line 1", "line 2"));
+    const same = only(judge(withDoctests("200", [...moved, RUN_ID]), base));
+    assert.deepEqual(same.reasons, []);
+    assert.equal(suiteOf(same, "doctest").state, "verified");
+    assert.equal(suiteOf(same, "doctest").executed, 3);
+    const swapped = withDoctests("200", [RUN_ID.replace("RunId", "JobId"), ...COMMENTING]);
+    const gone = "crates/foundry-proto/src/factory.rs - factory::RunId - compile fail";
+    unverified(swapped, new RegExp(`doctest: 1 base test did not run: ${gone}`), base);
+    unverified(withDoctests("200", [RUN_ID, COMMENTING[0], COMMENTING[1].replace(" - compile fail", "")]), /Commenting - compile fail/, base);
+  });
+
+  test("an ignored doctest keeps its name", () => {
+    const skipped = COMMENTING[0].replace("ok", "ignored");
+    const base = [withDoctests("100", [RUN_ID, skipped])];
+    assert.equal(only(judge(withDoctests("200", [RUN_ID, skipped]), base)).verdict, "met");
+    unverified(withDoctests("200", [RUN_ID, COMMENTING[0]]), /doctest: ignored test .*Commenting ran/, base);
+    unverified(withDoctests("200", [RUN_ID, skipped.replace("Commenting", "Other")]), /doctest: 1 base ignored test is gone/, base);
+  });
+
+  test("two doctests on one item are two tests, and one that ran twice is not", () => {
+    const second = COMMENTING[0].replace("1806", "99");
+    const base = [withDoctests("100", [COMMENTING[0], second])];
+    assert.equal(only(judge(withDoctests("200", [second, COMMENTING[0]]), base)).verdict, "met");
+    unverified(withDoctests("200", [COMMENTING[0], RUN_ID]), /doctest: 1 base test did not run: .*Commenting #2/, base);
+    const late = COMMENTING[0].replace("ok", "ignored");
+    const mixed = [withDoctests("100", [late, second])];
+    assert.equal(only(judge(withDoctests("200", [second, late]), mixed)).verdict, "met");
+    unverified(withDoctests("200", [COMMENTING[0], COMMENTING[0]]), /doctest: .*Commenting ran twice/, base);
+  });
+
+  test("a log that names only some doctests is not complete", () => {
+    const item = withDoctests("200", [RUN_ID, ...COMMENTING]);
+    editLog(item, "e2e", `test ${RUN_ID}`, "garbled");
+    unverified(item, /doctest: its log is not complete/, [withDoctests("100", [RUN_ID, ...COMMENTING])]);
+    const skipped = COMMENTING[0].replace("ok", "ignored");
+    const cut = withDoctests("200", [RUN_ID, skipped]);
+    editLog(cut, "e2e", `test ${skipped}`, "garbled");
+    unverified(cut, /doctest: its log is not complete/, [withDoctests("100", [RUN_ID])]);
+  });
+
   test("a wrapper that hid the vitest summary", () => {
     const item = bare(evidence("200"));
     editLog(item, "web", "      Tests  40 passed (40)", "");
@@ -962,6 +1079,212 @@ describe("the tests that ran", () => {
   const halves = (suites) => {
     suites.linux = [suites.linux.slice(0, 2).flat(), suites.linux.slice(2).flat()];
   };
+  const split = (id, name, parts) => {
+    const required = REQUIRED.flatMap((entry) => (entry === name ? parts.map((_, i) => `${name} (${i + 1})`) : [entry]));
+    const item = evidence(id, { required, config: configOf(required) });
+    parts.forEach(({ steps, lines }, i) => {
+      const part = job(item, `${name} (${i + 1})`);
+      const kept = part.steps.filter((entry) => !STEPS[name].includes(entry.name));
+      part.steps = [...kept, ...steps.map((title) => ({ name: title, status: "completed", conclusion: "success", number: 9 }))];
+      item.logs[part.id] = stamp(lines);
+    });
+    return item;
+  };
+  const browser = (args, main, fresh) => [
+    ...group(`npm --prefix web run e2e${args && ` -- ${args}`}`),
+    "> foundry-web@0.1.0 e2e",
+    `> sh -c 'playwright test && playwright test -c playwright.fresh.config.ts'${args && ` ${args}`}`,
+    ...(main.length > 0 ? playwright(main) : []),
+    ...(fresh.length > 0 ? playwright(fresh) : []),
+  ];
+  const DOCTESTS = [
+    ...group(STEPS.e2e[1]),
+    "   Doc-tests foundryd",
+    "running 2 tests",
+    "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s",
+  ];
+  const shards = (id, second = SUITES.main.slice(1)) =>
+    split(id, "e2e", [
+      { steps: ["npm --prefix web run e2e -- --shard=1/2"], lines: browser("--shard=1/2", SUITES.main.slice(0, 1), []) },
+      {
+        steps: ["npm --prefix web run e2e -- --shard=2/2", STEPS.e2e[1]],
+        lines: [...browser("--shard=2/2", second, SUITES.fresh), ...DOCTESTS],
+      },
+    ]);
+  const checks = (part, passed) => ({
+    steps: [STEPS.web[0], `${STEPS.web[1]} -- --shard=${part}/2`],
+    lines: [
+      ...group(STEPS.web[0]),
+      ...group(`${STEPS.web[1]} -- --shard=${part}/2`),
+      "> foundry-web@0.1.0 check",
+      `> tsc --noEmit && eslint . && vitest run --shard=${part}/2`,
+      `      Tests  ${passed} passed (${passed})`,
+    ],
+  });
+  const lints = (id) => split(id, "lint", STEPS.lint.map((command) => ({ steps: [command], lines: group(command) })));
+
+  test("a browser, web or lint job split into parts is compared as one", () => {
+    const bySuite = (id) =>
+      split(id, "e2e", [
+        { steps: STEPS.e2e.slice(0, 1), lines: browser("", SUITES.main, SUITES.fresh) },
+        { steps: STEPS.e2e.slice(1), lines: DOCTESTS },
+      ]);
+    const web = (id) => split(id, "web", [checks(1, 25), checks(2, 15)]);
+    for (const make of [shards, bySuite, web, lints]) {
+      for (const [candidate, base] of [
+        [make("200"), evidence("100")],
+        [evidence("200"), make("100")],
+        [make("200"), make("100")],
+      ]) {
+        const run = only(judge(candidate, [base]));
+        assert.deepEqual(run.reasons, []);
+        assert.equal(run.verdict, "met");
+      }
+    }
+  });
+
+  test("work moved between the parts of a split job is not lost, and work every part did is", () => {
+    const parts = (id, first, second) => split(id, "lint", [first, second].map((steps) => ({ steps, lines: steps.flatMap((step) => group(step)) })));
+    const [one, two] = STEPS.lint;
+    const moved = only(judge(parts("200", [one, two], [two]), [parts("100", [one], [two])]));
+    assert.deepEqual(moved.reasons, []);
+    const both = parts("100", [one, two], [one, two]);
+    for (const base of [[both], [parts("101", [one, two], [two]), both]]) {
+      unverified(
+        parts("200", [one, two], [two]),
+        /lint \(2\): step [^\n]* did not run[^]*lint \(2\): command [^\n]* is not in the log/,
+        base,
+      );
+    }
+  });
+
+  test("a problem in a later part is flagged", () => {
+    const edited = (from, to) => {
+      const item = shards("200");
+      editLog(item, "e2e (2)", from, to);
+      return item;
+    };
+    unverified(edited("playwright.fresh.config.ts'", "playwright.fresh.config.ts --grep home'"), /playwright main: the selection changed/);
+    unverified(edited("2 passed; 0 failed", "1 passed; 1 failed"), /doctest: its summary has failed tests/);
+    const flaky = shards("200");
+    editLog(flaky, "e2e (2)", "  1 passed (22.2m)", "  1 flaky\n  1 passed (22.2m)");
+    unverified(flaky, /playwright main: 1 flaky/);
+  });
+
+  test("a skipped browser test keeps its name in whichever part it is", () => {
+    const skipping = (id, title) => {
+      const item = shards(id);
+      const log = job(item, "e2e (2)").id;
+      item.logs[log] = item.logs[log]
+        .replace("Running 1 tests", "Running 2 tests")
+        .replace("  1 passed (22.2m)", `  -    2 [desktop] › e2e/home.spec.ts:30:1 › ${title}\n  1 skipped\n  1 passed (22.2m)`);
+      return item;
+    };
+    assert.deepEqual(only(judge(skipping("200", "later"), [skipping("100", "later")])).reasons, []);
+    unverified(skipping("200", "other"), /playwright main: 1 base ignored test is gone: .*later/, [skipping("100", "later")]);
+  });
+
+  test("parts that show no test results on either side are unverified", () => {
+    const silent = (id) => {
+      const item = split(id, "web", [checks(1, 25), checks(2, 15)]);
+      delete item.results.suites.vitest;
+      for (const [name, passed] of [
+        ["web (1)", 25],
+        ["web (2)", 15],
+      ]) {
+        editLog(item, name, `Tests  ${passed} passed`, "~");
+      }
+      return item;
+    };
+    unverified(silent("200"), /vitest: no evidence that it ran/, [silent("100")]);
+  });
+
+  test("a faster setup action is not lost work", () => {
+    const item = evidence("200");
+    const text = item.logs[job(item, "lint").id];
+    item.logs[job(item, "lint").id] = text.slice(text.indexOf("##[end-action"));
+    assert.deepEqual(only(judge(item)).reasons, []);
+  });
+
+  test("work lost when a job was split is flagged", () => {
+    unverified(shards("200", ["[desktop] › e2e/home.spec.ts:20:3 › other"]), /playwright main: 1 base test did not run/);
+    unverified(shards("200", SUITES.main), /playwright main: .* ran twice/);
+    unverified(split("200", "web", [checks(1, 25), checks(2, 14)]), /vitest: the supplied results and the log differ/);
+    unverified(
+      split("200", "lint", [1, 2].map(() => ({ steps: [STEPS.lint[0]], lines: group(STEPS.lint[0]) }))),
+      /lint: step cargo clippy .* did not run[^]*lint: command cargo clippy .* is not in the log/,
+    );
+    for (const [make, name] of [
+      [shards, "e2e (1)"],
+      [lints, "lint (2)"],
+    ]) {
+      const item = make("200");
+      delete item.logs[job(item, name).id];
+      const run = only(judge(item));
+      assert.equal(run.verdict, "unverified");
+      assert.ok(run.reasons.includes(`${name}: no log`), run.reasons.join("\n"));
+    }
+  });
+
+  test("skipped tests in every part are counted", () => {
+    const skipping = (id) => {
+      const item = split(id, "web", [checks(1, 25), checks(2, 15)]);
+      for (const [name, passed] of [
+        ["web (1)", 25],
+        ["web (2)", 15],
+      ]) {
+        editLog(item, name, `${passed} passed (${passed})`, `${passed} passed | 1 skipped (${passed + 1})`);
+      }
+      item.results.suites.vitest.ignored = ["vitest one", "vitest two"];
+      return item;
+    };
+    const run = only(judge(skipping("200"), [skipping("100")]));
+    assert.deepEqual(run.reasons, []);
+    assert.equal(suiteOf(run, "vitest").ignored, 2);
+    const later = "[desktop] › e2e/home.spec.ts:30:1 › later";
+    const browsers = shards("200");
+    editLog(browsers, "e2e (1)", "  1 passed (22.2m)", `  -    2 ${later}\n  1 skipped\n  1 passed (22.2m)`);
+    editLog(browsers, "e2e (1)", "Running 1 tests", "Running 2 tests");
+    assert.equal(suiteOf(only(judge(browsers)), "playwright main").ignored, 1);
+  });
+
+  test("release-cfg and macOS tests split into partitions are compared", () => {
+    for (const [name, key] of [
+      ["release-cfg", "release"],
+      ["macos-check", "macos"],
+    ]) {
+      const first = name === "release-cfg" ? "release-cfg (1)" : name;
+      const parts = (id, count) => {
+        const names = Array.from({ length: count }, (_, i) => (count === 1 ? first : `${name} (${i + 1})`));
+        const required = REQUIRED.flatMap((entry) => (entry === first ? names : [entry]));
+        const item = evidence(id, { required, config: configOf(required) });
+        names.forEach((entry, i) => {
+          const log = job(item, entry).id;
+          const own = logLines(entry, { ...SUITES, [key]: [SUITES[key][i]] }, ALL);
+          item.logs[log] = stamp(own).replaceAll("cargo nextest run", `cargo nextest run --partition hash:${i + 1}/2`);
+        });
+        return item;
+      };
+      const run = only(judge(parts("200", 2)));
+      assert.deepEqual(run.reasons, []);
+      assert.equal(run.verdict, "met");
+      const alone = only(judge(parts("200", 1)));
+      assert.equal(alone.verdict, "unverified");
+      assert.match(alone.reasons.join("\n"), new RegExp(`${name}( \\(1\\))? ran partition 1 of 2`));
+    }
+  });
+
+  test("a required job the base does not have is unverified", () => {
+    const required = [...REQUIRED, "lint-docs"];
+    const item = evidence("200", { required: REQUIRED, config: configOf(required) });
+    const extra = { ...structuredClone(job(item, "lint")), id: 999, name: "lint-docs" };
+    jobsOf(item).push(extra);
+    item.attempts[1].jobs.total_count += 1;
+    item.logs[999] = stamp(STEPS.lint.flatMap((command) => group(command)));
+    item.workflow = WORKFLOW.replace("\n  lint:\n", "\n  lint-docs:\n    needs: changes\n\n  lint:\n");
+    unverified(item, /lint-docs: no base run did this work/);
+  });
+
   const regrouped = (id, edit = () => {}) => {
     const suites = structuredClone(SUITES);
     edit(suites);
@@ -1005,7 +1328,7 @@ describe("the tests that ran", () => {
 
   test("a run without its own config is read with the checkout's and says so", () => {
     const item = { ...evidence("200"), config: null };
-    assert.match(render(judge(item)), /config\.yml was not saved/);
+    assert.match(render(judge(item)), /config\.yml was not saved, so the checkout's names the required checks/);
     assert.equal(only(judge(item)).verdict, "met");
   });
 
@@ -1236,6 +1559,31 @@ describe("the command", () => {
       assert.match(run().stderr, /run\.json/);
       assert.doesNotMatch(run().stderr, /ghp_secret/);
       assert.equal(run("--nope").status, 2);
+    });
+  });
+
+  test("--config names the checks of a run saved without its own, and the report says which file was used", () => {
+    const stricter = (root) => {
+      const file = path.join(root, "old.yml");
+      writeFileSync(file, `factory:\n  required_checks: ${JSON.stringify([...REQUIRED, "audit"])}\n`);
+      return file;
+    };
+    withSides([evidence("100")], [{ ...evidence("200"), config: null }], (run, sides) => {
+      const file = stricter(path.dirname(sides.base));
+      const report = JSON.parse(run("--config", file, "--json").stdout);
+      assert.equal(only(report).verdict, "excluded");
+      assert.match(only(report).reasons.join("\n"), /audit: missing/);
+      const { stdout } = run("--config", file);
+      assert.ok(stdout.includes(`config.yml was not saved, so ${file} names the required checks`));
+      assert.doesNotMatch(stdout, /was not used/);
+      assert.equal(only(JSON.parse(run("--json").stdout)).verdict, "met");
+    });
+    withSides([evidence("100")], [evidence("200")], (run, sides) => {
+      const file = stricter(path.dirname(sides.base));
+      const result = run("--config", file);
+      assert.equal(result.status, 0);
+      assert.ok(result.stdout.includes(`${file} was not used: every run has its own config.yml`));
+      assert.doesNotMatch(run().stdout, /was not used/);
     });
   });
 

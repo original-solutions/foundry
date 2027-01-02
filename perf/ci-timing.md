@@ -17,7 +17,7 @@ node perf/ci-timing.mjs --base DIR --candidate DIR [--config FILE] [--json]
 | 1 | Goal missed, or unverified |
 | 2 | Wrong options, or evidence it cannot read |
 
-The required names come from `factory.required_checks` in the `.dw/config.yml` saved with each run. A run saved without it uses the checkout's file, or the file `--config` names, and the report says so.
+The required names come from `factory.required_checks` in the `.dw/config.yml` saved with each run. A run saved without it uses the file `--config` names, or else the checkout's file, and the report says which. `--config` never replaces a saved file: when every run has its own, the report says the option was not used.
 
 Run its tests with `node --test perf/ci-timing.test.mjs`. They need no network. CI does not run them.
 
@@ -29,7 +29,11 @@ You need `gh`, signed in with read access to the repo, and `jq`. Save the files 
 collect() {
   repo=$1 out=$2/$3 run=$3
   mkdir -p "$out/logs"
-  gh api "repos/$repo/actions/runs/$run" > "$out/run.json"
+  gh api "repos/$repo/actions/runs/$run" > "$out/run.json" || {
+    rm -rf "$out"
+    echo "run $run was not collected: GitHub did not send it" >&2
+    return 1
+  }
   sha=$(jq -r .head_sha "$out/run.json")
   gh api -H 'Accept: application/vnd.github.raw' \
     "repos/$repo/contents/.github/workflows/check.yml?ref=$sha" > "$out/check.yml" ||
@@ -55,7 +59,7 @@ collect original-solutions/foundry "$evidence/candidate" 53241690478
 node perf/ci-timing.mjs --base "$evidence/base" --candidate "$evidence/candidate"
 ```
 
-A file GitHub refuses to send is removed, so the report calls it unavailable rather than reading the error as evidence.
+If GitHub does not send the run itself, `collect` removes that run's folder, says so and returns 1. Collect the run again, because the command cannot know it is missing. Any other file GitHub does not send is removed, so the report calls it unavailable rather than reading the error as evidence.
 
 To find run ids, including the cancelled and failed ones:
 
@@ -75,7 +79,7 @@ Each side is a folder with one folder per run, named by run id:
 | `config.yml` | `.dw/config.yml` at the run's revision, which names its required checks |
 | `attempt-N.json`, `attempt-N-jobs.json` | Attempt N and its jobs |
 | `logs/<job id>.log` | The log of each job of attempt 1 |
-| `results.json` | The names of the vitest tests and doctests, described below. Without them the run cannot meet the goal |
+| `results.json` | The names of the vitest tests, described below. Without them the run cannot meet the goal |
 
 ## What it reports
 
@@ -112,8 +116,11 @@ Only `full` runs can meet the goal.
 |---|---|
 | nextest: Linux, Linux `release-cfg`, macOS | Platform, Cargo profile, nextest profile, binary and test name. The partitions must all be there and agree on the total. The number of partitions may differ from the base |
 | Playwright: main and fresh configs | Project, file and title |
-| vitest, doctests | The names in `results.json` on both sides, because their logs only give a count. With counts alone the suite is `counts only` and the run is `unverified` |
+| Doctests | File, item and kind, such as `compile fail`, from the log. The line number is left out, so a doctest that moved still matches. When one item has several, they are numbered in line order |
+| vitest | The names in `results.json` on both sides, because its log only gives a count. With counts alone the suite is `counts only` and the run is `unverified` |
 | `cargo fmt`, `clippy`, `check` and `build`, `tsc`, `eslint` | No tests to name. The command checks that the same steps passed and that the same commands are in the log |
+
+A job may be split into parts named `lint (1)`, `lint (2)` and so on, as `test` is. When the two sides split a job differently, its parts are compared together: every step, command and test of the base must be in one of them. A `--shard` or `--partition` option is not a change.
 
 New tests are accepted. These make a run `unverified`, even when the totals match:
 
@@ -126,14 +133,15 @@ New tests are accepted. These make a run `unverified`, even when the totals matc
 - the e2e log does not show the `playwright test` command
 - a log on either side does not show the `cargo` or `npm run` command behind a passed step, or the script `npm run` started
 - a base run's log is missing for a job whose commands are compared
-- a log is missing, cut short or does not add up
+- a log is missing, cut short or does not add up, in the candidate or in any base run. The report names the base run, so you can collect it again or leave it out
+- a required job has a name no base run has, such as a new `lint-docs`
 - there are fewer ignored tests than in the base
 - a browser test that passed is now marked as expected to fail
-- a work step or command from the base is gone. The commit an action is pinned to is not compared, and `taiki-e/install-action` counts as setup
+- a work step or command from the base is gone. The commit an action is pinned to is not compared, and `taiki-e/install-action` counts as setup, as does everything a local action such as `./.github/actions/setup` runs
 
 ### Supply test names
 
-The logs of `vitest` and `doctest` hold no names, so a run needs these to be `met`. Put a `results.json` in the run's folder on both sides:
+The log of `vitest` holds no names, so a run needs these to be `met`. Put a `results.json` in the run's folder on both sides:
 
 ```json
 {
@@ -141,8 +149,7 @@ The logs of `vitest` and `doctest` hold no names, so a run needs these to be `me
   "run_attempt": 1,
   "head_sha": "9733fdf71dace1bee85cf4a9d16e565a589a8e77",
   "suites": {
-    "vitest": { "complete": true, "selection": "vitest run", "executed": ["a.test.ts › adds"], "ignored": [] },
-    "doctest": { "complete": true, "selection": "--workspace --doc", "executed": ["foundryd src/a.rs - b"], "ignored": [] }
+    "vitest": { "complete": true, "selection": "vitest run", "executed": ["a.test.ts › adds"], "ignored": [] }
   }
 }
 ```
@@ -168,7 +175,7 @@ No change to make CI faster has been measured yet, so this compares two ordinary
 | Playwright main | 295 ran | 296 ran, verified |
 | Playwright fresh | 7 ran | 7 ran, verified |
 | vitest | 8,604 ran | 8,604 ran, counts only, so parity is unproven |
-| Doctests | 4 ran | 4 ran, counts only, so parity is unproven |
+| Doctests | 4 ran | 4 ran, verified |
 
 The result is `missed`. The Linux total went up by 78, yet two base tests are gone, which a comparison of totals would hide. A reviewer then checks whether the pull request renamed or removed them on purpose.
 
@@ -177,10 +184,10 @@ The run that prompted this command, 53223668922, measures 1,928 seconds: 256 wai
 ## Limitations
 
 - **It proves no exit status.** A green step shows that its shell exited 0. It does not show that a wrapper passed on the exit status of the command inside it. The command looks for failures in the logs, and `required_check_failures` in `crates/foundryd/src/factory/config.rs` rejects `continue-on-error`, but a failure that prints nothing recognisable stays hidden.
-- **CI does not write `results.json` yet.** Until something supplies the names of the vitest tests and doctests, a fast run is `unverified`, not `met`.
+- **CI does not write `results.json` yet.** Until something supplies the names of the vitest tests, a fast run is `unverified`, not `met`.
 - **Ignored nextest tests are only counted.** Swapping one ignored contract test for another goes unseen unless `results.json` names them. For the `release-cfg` and macOS runs, the log mixes ignored tests with tests the filter left out, so they are not counted either.
 - **Both Playwright suites share one selection.** One npm script runs both configs, so a change to the script flags both. An edit inside a config file is seen only through the tests that ran.
-- **A test deleted or renamed on purpose is flagged.** Use base runs close to the candidate's merge base to keep that list short. A renamed step or command is flagged too.
+- **A test deleted or renamed on purpose is flagged.** Use base runs close to the candidate's merge base to keep that list short. A renamed step or command is flagged too, and so is a new required job until a base run has it.
 - **The platform comes from the runner's labels.** A custom label with no `ubuntu`, `linux` or `macos` in it makes the run `unverified`.
 - **It relies on today's log formats** of nextest, Playwright, vitest and `cargo test`. A format it does not know gives `unverified`, not a pass.
 - **A pull request run is read with the `check.yml` of its head commit.** GitHub runs the merge with the base branch, which can differ.
