@@ -4320,4 +4320,233 @@ factory:
             assert!(shapes.contains(&Some(true)), "{QUEUE_BUILD_BRANCHES:?}");
         }
     }
+
+    mod macos_check_execution {
+        use super::*;
+        use std::process::Command;
+
+        const CHECK: &str = include_str!("../../../../.github/workflows/check.yml");
+        const WHEN: &str = "needs.changes.outputs.macos == 'true'";
+        const PACKAGES: &str = "-p foundryd -p foundry-holder";
+        const TARGETS: &str = "--lib --bins --test daemon --test cli --test service --test update \
+                               --test holder";
+        const HELPERS: &str = "cargo build -p foundry-holder -p foundry-fake-agent --locked";
+        const FIRST: &str = "cargo test --no-run -p foundryd -p foundry-holder --locked --bins";
+        const CARGO: &str = "cargo() {\n\
+                             (IFS=$'\\x1f'; printf '%s\\n' \"$*\") >> \"$CALLS\"\n\
+                             [ \"$1\" != \"$FAILS\" ]\n\
+                             }\n";
+
+        fn workflow() -> Value {
+            serde_yaml_ng::from_str(CHECK).unwrap()
+        }
+
+        fn steps(tree: &mut Value) -> &mut Vec<Value> {
+            tree["jobs"]["macos-check"]["steps"]
+                .as_sequence_mut()
+                .unwrap()
+        }
+
+        fn at(tree: &mut Value, command: &str) -> usize {
+            let found: Vec<usize> = steps(tree)
+                .iter()
+                .enumerate()
+                .filter(|(_, step)| {
+                    step["run"]
+                        .as_str()
+                        .is_some_and(|run| run.starts_with(command))
+                })
+                .map(|(at, _)| at)
+                .collect();
+            assert_eq!(found.len(), 1, "macos-check steps that run {command}");
+            found[0]
+        }
+
+        fn run_step(tree: &Value, step: &Value, fails: &str) -> (bool, Vec<Vec<String>>) {
+            let calls = tempfile::NamedTempFile::new().unwrap();
+            let mut script = Command::new("bash");
+            script.args(["--noprofile", "--norc", "-e", "-c"]);
+            script.arg(format!("{CARGO}{}", step["run"].as_str().unwrap()));
+            for env in [
+                &tree["env"],
+                &tree["jobs"]["macos-check"]["env"],
+                &step["env"],
+            ] {
+                for (name, value) in env.as_mapping().into_iter().flatten() {
+                    script.env(name.as_str().unwrap(), value.as_str().unwrap());
+                }
+            }
+            script.env("CALLS", calls.path()).env("FAILS", fails);
+            let passed = script.output().unwrap().status.success();
+            let calls = std::fs::read_to_string(calls.path())
+                .unwrap()
+                .lines()
+                .map(|call| call.split('\u{1f}').map(str::to_string).collect())
+                .collect();
+            (passed, calls)
+        }
+
+        fn words(line: &str) -> Vec<String> {
+            line.split_whitespace().map(str::to_string).collect()
+        }
+
+        fn contract(tree: &Value) -> Result<(), String> {
+            let job = &tree["jobs"]["macos-check"];
+            if job["continue-on-error"] != Value::Null || job["defaults"] != Value::Null {
+                return Err("the job changes how a failed step counts".to_string());
+            }
+            let set: Vec<&str> = [&tree["env"], &job["env"]]
+                .into_iter()
+                .chain(
+                    job["steps"]
+                        .as_sequence()
+                        .unwrap()
+                        .iter()
+                        .map(|s| &s["env"]),
+                )
+                .filter_map(Value::as_mapping)
+                .flat_map(|env| env.keys().filter_map(Value::as_str))
+                .filter(|name| name.starts_with("NEXTEST") || name.starts_with("CARGO_BUILD"))
+                .collect();
+            if !set.is_empty() {
+                return Err(format!("the environment changes the commands: {set:?}"));
+            }
+            let mut calls = Vec::new();
+            for step in job["steps"].as_sequence().unwrap() {
+                let Some(run) = step["run"].as_str().filter(|run| run.contains("cargo")) else {
+                    continue;
+                };
+                if step["if"].as_str() != Some(WHEN) {
+                    return Err(format!("the condition of: {run}"));
+                }
+                if step["continue-on-error"] != Value::Null || step["shell"] != Value::Null {
+                    return Err(format!("a failure may not count in: {run}"));
+                }
+                let (passed, made) = run_step(tree, step, "");
+                if !passed {
+                    return Err(format!("the step fails when every command passes: {run}"));
+                }
+                for call in made {
+                    if run_step(tree, step, &call[0]).0 {
+                        return Err(format!("the step passes when this fails: {call:?}"));
+                    }
+                    calls.push(call);
+                }
+            }
+            let modules = job["steps"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .find_map(|step| step["env"]["MACOS_MODULES"].as_str())
+                .ok_or("no step sets MACOS_MODULES")?;
+            let mut tests = words(&format!("nextest run {PACKAGES} --locked {TARGETS} -E"));
+            tests.push(format!("not binary_id(foundryd) or test(/^({modules})::/)"));
+            let expected = [
+                words(&format!(
+                    "clippy {PACKAGES} {TARGETS} --locked -- -D warnings"
+                )),
+                words(HELPERS.strip_prefix("cargo ").unwrap()),
+                words(FIRST.strip_prefix("cargo ").unwrap()),
+                tests,
+            ];
+            if calls != expected {
+                return Err(format!("macos-check runs {calls:?}, not {expected:?}"));
+            }
+            Ok(())
+        }
+
+        #[test]
+        fn lints_builds_the_helpers_and_the_library_then_runs_every_selected_test() {
+            contract(&workflow()).unwrap();
+        }
+
+        fn refused(what: &str, change: impl FnOnce(&mut Value)) {
+            let mut tree = workflow();
+            assert_eq!(contract(&tree), Ok(()), "before {what}");
+            change(&mut tree);
+            assert_ne!(tree, workflow(), "{what} changes the workflow");
+            assert!(contract(&tree).is_err(), "the contract accepts {what}");
+        }
+
+        #[test]
+        fn a_lost_or_late_helper_build_is_refused() {
+            for package in ["foundry-holder", "foundry-fake-agent"] {
+                refused(&format!("no build of {package}"), |tree| {
+                    let at = at(tree, HELPERS);
+                    let run = HELPERS.replace(&format!(" -p {package}"), "");
+                    steps(tree)[at]["run"] = run.into();
+                });
+            }
+            refused("no helper build", |tree| {
+                let at = at(tree, HELPERS);
+                steps(tree).remove(at);
+            });
+            refused("a helper build after the tests", |tree| {
+                let at = at(tree, HELPERS);
+                let step = steps(tree).remove(at);
+                steps(tree).push(step);
+            });
+            refused("a helper build that never runs", |tree| {
+                let at = at(tree, HELPERS);
+                steps(tree)[at]["if"] = "false".into();
+            });
+        }
+
+        #[test]
+        fn a_lost_or_late_library_build_is_refused() {
+            refused("no library build", |tree| {
+                let at = at(tree, FIRST);
+                steps(tree).remove(at);
+            });
+            refused("a library build after the tests", |tree| {
+                let at = at(tree, FIRST);
+                let step = steps(tree).remove(at);
+                steps(tree).push(step);
+            });
+        }
+
+        #[test]
+        fn retries_from_the_environment_are_refused() {
+            refused("NEXTEST_RETRIES", |tree| {
+                tree["jobs"]["macos-check"]["env"]["NEXTEST_RETRIES"] = "2".into();
+            });
+        }
+
+        #[test]
+        fn the_right_modules_on_a_command_that_runs_no_test_are_refused() {
+            for (from, to) in [
+                ("cargo nextest run", "cargo nextest list"),
+                ("cargo nextest run", "cargo nextest run --no-run"),
+                ("cargo nextest run", "echo cargo nextest run"),
+                ("cargo nextest run", "true || cargo nextest run"),
+                ("cargo nextest run", "cargo nextest run --no-tests=pass"),
+                ("cargo nextest run", "cargo nextest run --retries 2"),
+                (" --lib", ""),
+                (" --test holder", ""),
+                ("$MACOS_MODULES", "secrets"),
+                ("not binary_id(foundryd) or ", ""),
+            ] {
+                refused(&format!("{to:?} for {from:?}"), |tree| {
+                    let at = at(tree, "cargo nextest run");
+                    let run = steps(tree)[at]["run"].as_str().unwrap().replace(from, to);
+                    steps(tree)[at]["run"] = run.into();
+                });
+            }
+        }
+
+        #[test]
+        fn a_failure_that_does_not_fail_the_job_is_refused() {
+            for command in ["cargo clippy", HELPERS, FIRST, "cargo nextest run"] {
+                refused(&format!("{command} || true"), |tree| {
+                    let at = at(tree, command);
+                    let run = format!("{} || true", steps(tree)[at]["run"].as_str().unwrap());
+                    steps(tree)[at]["run"] = run.into();
+                });
+                refused(&format!("{command} with continue-on-error"), |tree| {
+                    let at = at(tree, command);
+                    steps(tree)[at]["continue-on-error"] = true.into();
+                });
+            }
+        }
+    }
 }
