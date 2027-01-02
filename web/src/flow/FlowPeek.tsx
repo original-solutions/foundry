@@ -43,7 +43,7 @@ import {
   LucideX,
 } from "./icons";
 import { look } from "./look";
-import { forgetNow, forgetUnheld, succeeded, useForgetRefused } from "./forgetRefused";
+import { forgetNow, forgetUnheld, keepRefused, succeeded, useForgetRefused } from "./forgetRefused";
 import { decidable, DraftFoot, draftHead, draftKind, NeedActions, useEditedSend, useShownDraft } from "./NeedYou";
 import type { RunAhead } from "./ahead";
 import { GatePart, showsGate } from "./GatePart";
@@ -292,14 +292,16 @@ function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
   const settling = useMutation({
     mutationKey,
     mutationFn: (asked: { ids: string[]; reason: string }) => settleFindings(run, asked.ids, asked.reason),
-    gcTime: Infinity,
     onMutate: () => forgetNow(client, mutationKey),
     onSuccess: (answer) => {
       forgetUnheld(client, mutationKey);
       client.setQueryData(queryKey, answer);
       keepPeekDraft(run, { picked: undefined, reason: undefined });
     },
-    onError: () => client.invalidateQueries({ queryKey }),
+    onError: () => {
+      keepRefused(client, mutationKey);
+      return client.invalidateQueries({ queryKey });
+    },
   });
   if (read.data === undefined) {
     if (!read.error || (read.error instanceof ApiError && read.error.status === 404)) return null;
@@ -465,12 +467,12 @@ function LearningBlock({ project, draft, onSkip }: { project: string; draft: str
       keepPeekDraft(draft, { attempt });
       return addLearning(project, typed, attempt.id);
     },
-    gcTime: Infinity,
     onMutate: () => forgetNow(client, mutationKey),
     onSuccess: () => {
       forgetUnheld(client, mutationKey);
       keepPeekDraft(draft, { learning: undefined, attempt: undefined });
     },
+    onError: () => keepRefused(client, mutationKey),
     onSettled: async () => {
       await client.invalidateQueries({ queryKey: directorLearningsKey });
       await client.invalidateQueries({ queryKey: directorCountsKey });

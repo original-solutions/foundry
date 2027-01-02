@@ -17,11 +17,12 @@ import { type Context, useTerminalActions } from "../TerminalMenu";
 import { agoText } from "../trail";
 import { flowAttentionKey } from "./attention";
 import { decisionOf } from "./DecisionPart";
-import { type Forget, forgetNow, refused, RETRIED, succeeded, useForgetRefused } from "./forgetRefused";
+import { type Forget, forgetNow, keepRefused, refused, RETRIED, succeeded, useForgetRefused } from "./forgetRefused";
 import { LucideFactory } from "./icons";
 import { idOf, lookAt } from "./changes";
 import { look } from "./look";
 import { type Goes, kindWord, rowOf, TONE } from "./needText";
+import { peekDraft } from "./peekDraft";
 import { type FlowCard as Placed, type FlowWorkspace, overLimitSession } from "./place";
 import { stripLabel } from "./SlotsStrip";
 
@@ -48,7 +49,9 @@ type Does = typeof RETRY | "send" | "leave";
 
 const sentRetry: Forget = (m) => m.options.meta?.does === RETRY && m.state.status === "success";
 
-const refusedOrDone: Forget = (m) => refused(m) || (succeeded(m) && !isAnswer(m.options.meta?.does));
+const editKept: Forget = (m) => m.options.meta?.does === "send" && peekDraft(String(m.options.mutationKey?.[1])).answer !== undefined;
+
+const refusedOrDone: Forget = (m) => (refused(m) && !editKept(m)) || (succeeded(m) && !isAnswer(m.options.meta?.does));
 
 function useSettle<V>(mutationKey: string[], run: (vars: V) => Promise<void>, does?: Does) {
   const client = useQueryClient();
@@ -56,8 +59,8 @@ function useSettle<V>(mutationKey: string[], run: (vars: V) => Promise<void>, do
     mutationKey,
     mutationFn: run,
     meta: does && { does },
-    gcTime: Infinity,
     onMutate: () => forgetNow(client, mutationKey),
+    onError: () => keepRefused(client, mutationKey, editKept),
     onSettled: async () => {
       await client.invalidateQueries({ queryKey: flowAttentionKey });
     },

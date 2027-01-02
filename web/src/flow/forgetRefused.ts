@@ -1,4 +1,4 @@
-import { type Mutation, type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { type Mutation, MutationObserver, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
 export const RETRIED = "flow-retried";
@@ -16,6 +16,11 @@ export const settled: Forget = (m) => refused(m) || succeeded(m);
 export function forgetNow(client: QueryClient, mutationKey: string[]) {
   const cache = client.getMutationCache();
   for (const m of cache.findAll({ mutationKey, predicate: refused })) cache.remove(m);
+}
+
+export function keepRefused(client: QueryClient, mutationKey: string[], kept: Forget = () => true) {
+  const keeper = new MutationObserver<unknown, Error, unknown>(client, { mutationKey });
+  for (const m of client.getMutationCache().findAll({ mutationKey, exact: true, status: "pending", predicate: kept })) m.addObserver(keeper);
 }
 
 export function forgetUnheld(client: QueryClient, mutationKey: string[]) {

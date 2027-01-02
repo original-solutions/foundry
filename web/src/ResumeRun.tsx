@@ -8,13 +8,17 @@ import { useFleetView } from "./FleetView";
 import { buildRecorded, canResume } from "./fleet";
 import { flowAttentionKey, useAllAttention } from "./flow/attention";
 import { questionOf } from "./flow/DecisionPart";
-import { refused, useForgetRefused } from "./flow/forgetRefused";
+import { type Forget, keepRefused, refused, useForgetRefused } from "./flow/forgetRefused";
 import { look as flowButton } from "./flow/look";
-import { keepPeekDraft, usePeekDraft } from "./flow/peekDraft";
+import { keepPeekDraft, peekDraft, usePeekDraft } from "./flow/peekDraft";
 import { button, fieldLook, lostFocus } from "./Modal";
 
 const ASKED = "Resume asked. The factory takes it up on its next pass.";
 const STARTING = "Resume is starting. The run goes back to building once its session is up.";
+
+const boxKept: Forget = (m) => peekDraft(String(m.options.mutationKey?.[1])).resuming === true;
+
+const refusedUnkept: Forget = (m) => refused(m) && !boxKept(m);
 
 type Look = "flow" | "page";
 
@@ -64,17 +68,17 @@ export function useRunResume(held: HeldUp | undefined, recorded: boolean, inPeek
   const [pressed, setPressed] = useState(false);
   const panel = useId();
   const opener = useId();
-  useForgetRefused(mutationKey);
+  useForgetRefused(mutationKey, refusedUnkept);
   const { mutate } = useMutation({
     mutationKey,
     mutationFn: ({ message }: Ask) => resumeRun(run, message),
-    gcTime: Infinity,
     onMutate: () => dropRefusal(),
     onSuccess: () => {
       setOpen(false);
       setMessage("");
       keepPeekDraft(run, { resuming: undefined, resumeMessage: undefined });
     },
+    onError: () => keepRefused(client, mutationKey, boxKept),
   });
   const last = useMutationState({ filters: { mutationKey, exact: true }, select: (m) => ({ status: m.state.status, error: m.state.error, seen: (m.state.variables as Ask | undefined)?.seen }) }).at(-1);
   const starting = held?.resume?.state === "starting";
