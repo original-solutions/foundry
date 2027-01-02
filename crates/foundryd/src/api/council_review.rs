@@ -12,8 +12,8 @@ use tokio::time::Instant;
 use super::diff_facts::{FACTS_LIMIT, facts, fill, git, run};
 use super::live_seat;
 use super::session_job::{
-    self, Failed, Look, Running, Unprepared, first_lines, holds_result, plain_factory, put_result,
-    remove_stale, write_new,
+    self, Failed, Look, Running, Unprepared, clear_result, first_lines, holds_result,
+    plain_factory, put_result, write_new,
 };
 use crate::factory::council::{
     self, BodyParts, COUNCIL_BODY_PATH, COUNCIL_PATCH_PATH, Ids, Next, NoVerdict, Site, Verdict,
@@ -295,8 +295,7 @@ pub(crate) async fn prepare_in(
     if held(worktree, &files.head, &files.run).await {
         return Ok(Prepared::Held);
     }
-    remove_stale(worktree, RESULT_PATH).await?;
-    remove_stale(worktree, RESULT_WRITING).await?;
+    clear_result(worktree, RESULT_PATH, RESULT_WRITING).await?;
     crate::removal::gone(tokio::fs::remove_dir_all(copies).await)
         .map_err(|error| format!("the council's old copy cannot be removed: {error}"))?;
     let mut copy = Scratch {

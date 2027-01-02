@@ -11,7 +11,7 @@ import { factoryRefusalField, factorySwitch, hostRefusalField, overflowSwitch, p
 import { allowedLine, type Defaults, factoryKeys, fieldsOf, flat, flatHost, FLEET_EFFORT, FLEET_MODEL, fleetKeyOf, fleetKeys, followed, followKeys, hostKeys, hostRefusalKey, type HostView, hostView, keyBuilder, keyCouncil, keyDirector, keyEffort, keyGate, keyMachines, keyMergeQueue, keyModel, keyReleaseManager, keyTemplate, keyVims, type ProjectRefusal, type Setting, settingKey, SETTINGS, settingText, splitIds, UNSEEDED, withoutMachine } from "./projectFields";
 import { FLEET_LOGIN, FLEET_ON, FLEET_PRIORITY, FOLLOWED, followsSent, keyFollows, keyLogins, keyOn, keyPriority, keysOf, planSave, type Followed, type Values } from "./projectSavePlan";
 import { diff, type Refusal } from "./reviewDiff";
-import { useLeaveGuard, useReviewDraft } from "./ReviewBar";
+import { useUnsaved, useReviewDraft } from "./ReviewBar";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { changeMark, type PageProps } from "./SettingsRow";
 export interface ProjectsDraftProps {
@@ -95,8 +95,7 @@ export function useProjectsDraft({ projects, context, state, machines, here }: P
     if (pausedHostBlocks(hostOf(p.id), saved, { on: values[keyOn(p.id)] === true || saved.on, logins: parseLogins(String(values[keyLogins(p.id)])) }, state.settings.host?.vims?.login)) values[keyVims(p.id)] = false;
   }
   const changes = diff(trimmed(now), trimmed(values), fields);
-  const stale = changes.map((c) => c.key).filter((key) => moved.has(key));
-  useLeaveGuard(changes.length > 0);
+  const stale = useUnsaved(changes, (key) => moved.has(key));
 
   const edit = (projectId: string, next: Values) => {
     setRefused((r) => Object.fromEntries(Object.entries(r).filter(([id]) => id !== projectId)));

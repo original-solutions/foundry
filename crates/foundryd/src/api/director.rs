@@ -5,8 +5,8 @@ use std::time::Duration;
 use foundry_proto::ids::{SessionId, WorkspaceId};
 
 use super::session_job::{
-    self, Heard, Kind, Reader, Running, SessionHost, first_lines, holds_result, plain_factory,
-    remove_stale, write_new, write_result,
+    self, Heard, Kind, Reader, Running, SessionHost, cleared_unless_held, first_lines,
+    holds_result, write_new, write_result,
 };
 use crate::factory::director::{self, Citation, Comment, Learning, Outcome, PullRequest, Request};
 use crate::factory::gate;
@@ -59,12 +59,10 @@ impl Kind for Director {
 }
 
 pub(crate) async fn write_files(worktree: &Path, files: &Files) -> Result<(), String> {
-    plain_factory(worktree).await?;
-    if held(worktree, &files.head, &files.run).await {
+    let held = held(worktree, &files.head, &files.run);
+    if !cleared_unless_held::<Director>(worktree, held).await? {
         return Ok(());
     }
-    remove_stale(worktree, RESULT_PATH).await?;
-    remove_stale(worktree, RESULT_WRITING).await?;
     write_new(worktree, director::BODY_PATH, files.body.as_bytes()).await
 }
 

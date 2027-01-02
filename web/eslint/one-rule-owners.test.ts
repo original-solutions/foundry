@@ -408,6 +408,48 @@ const web = join(import.meta.dirname, "..");
 const sources = (dir: string): string[] =>
   readdirSync(join(web, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sources(`${dir}${e.name}/`) : /\.tsx?$/.test(e.name) ? [`${dir}${e.name}`] : []));
 
+const unsaved = [{ messageId: "unsaved" }];
+
+tester.run("one-rule-owners: unsaved changes", rule, {
+  valid: [
+    { code: "const stale = useUnsaved(changes, (key) => draft.moved.has(key));", filename: elsewhere },
+    { code: "const on = clearing && moved.has(key);", filename: elsewhere },
+    { code: "const left = keys.filter((key) => removed.has(key));", filename: elsewhere },
+    { code: "useBlocker({ disabled: !dirty }); const stale = keys.filter((key) => moved.has(key));", filename: "/repo/web/src/ReviewBar.tsx" },
+  ],
+  invalid: [
+    { code: "const stale = changes.map((c) => c.key).filter((key) => draft.moved.has(key));", filename: elsewhere, errors: unsaved },
+    { code: "const stale = changes.map((c) => c.key).filter((key) => unseen || draft.moved.has(key));", filename: elsewhere, errors: unsaved },
+    { code: "const stale = changes.filter((c) => { return moved.has(c.key); });", filename: elsewhere, errors: unsaved },
+    { code: "const stale = changes.flatMap((c) => (moved.has(c.key) ? [c.key] : []));", filename: elsewhere, errors: unsaved },
+    { code: "useBlocker({ disabled: !dirty });", filename: elsewhere, errors: unsaved },
+  ],
+});
+
+const reorderGrip = [{ messageId: "reorderGrip" }];
+
+tester.run("one-rule-owners: the reorder grip", rule, {
+  valid: [
+    { code: "const grip = <ReorderGrip id={id} reorder={reorder} />;", filename: "/repo/web/src/fleet.tsx" },
+    { code: "if (row) e.dataTransfer?.setDragImage(row, 0, 0);", filename: "/repo/web/src/ReorderGrip.tsx" },
+  ],
+  invalid: [
+    { code: "if (row) e.dataTransfer?.setDragImage(row, 0, 0);", filename: elsewhere, errors: reorderGrip },
+    { code: "e.dataTransfer.setDragImage(row, 0, 0);", filename: elsewhere, errors: reorderGrip },
+  ],
+});
+
+const pageKey = [{ messageId: "pageKey" }];
+
+tester.run("one-rule-owners: page keys", rule, {
+  valid: [
+    { code: "useEffect(() => { window.addEventListener('keydown', listen); }, []);", filename: elsewhere },
+    { code: "useLayoutEffect(() => { window.addEventListener('resize', listen); }, []);", filename: elsewhere },
+    { code: "useLayoutEffect(() => { window.addEventListener('keydown', listener); }, []);", filename: "/repo/web/src/shortcut.ts" },
+  ],
+  invalid: [{ code: "useLayoutEffect(() => { const listener = (e) => run(e); window.addEventListener(\"keydown\", listener); return () => window.removeEventListener(\"keydown\", listener); }, []);", filename: elsewhere, errors: pageKey }],
+});
+
 describe("one-rule-owners in web/eslint.config.js", () => {
   it("names owner files that exist", () => {
     expect(Object.values(OWNERS).length).toBeGreaterThan(0);
