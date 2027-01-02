@@ -72,15 +72,16 @@ function Mark({ shown, plain = false }: { shown: string; plain?: boolean }) {
 
 function statusWords(status: FactoryStatus | undefined): { line: string; busy: boolean } {
   if (!status) return { line: "no status yet", busy: false };
-  const { building, gates, waiting, blocked } = rightNow([status]);
+  const { building, freeing, gates, waiting, blocked } = rightNow([status]);
   const counted: [number, string][] = [
     [building, "building"],
+    [freeing, "freeing up"],
     [gates, "in the gate"],
     [waiting, "ready"],
     [blocked, "blocked"],
   ];
   const parts = counted.filter(([count]) => count > 0).map(([count, what]) => `${count} ${what}`);
-  if (parts.length > 0) return { line: parts.join(" · "), busy: building + gates > 0 };
+  if (parts.length > 0) return { line: parts.join(" · "), busy: building + freeing + gates > 0 };
   return { line: status.idle ? "idle" : "nothing ready", busy: false };
 }
 

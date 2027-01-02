@@ -81,8 +81,10 @@ export async function stop(child: ChildProcess | undefined) {
 }
 
 export default async function globalSetup() {
-  execFileSync("cargo", ["build", "--locked", "-p", "foundryd", "-p", "foundry-holder", "-p", "foundry-fake-agent"], { cwd: root, stdio: "inherit" });
-  execFileSync(path.join(web, "node_modules/.bin/vite"), ["build"], { cwd: web, stdio: "inherit" });
+  if (process.env.FOUNDRY_E2E_BUILT !== "1") {
+    execFileSync(path.join(web, "node_modules/.bin/vite"), ["build"], { cwd: web, stdio: "inherit" });
+    execFileSync("cargo", ["build", "--locked", "-p", "foundryd", "-p", "foundry-holder", "-p", "foundry-fake-agent"], { cwd: root, stdio: "inherit" });
+  }
 
   const data = mkdtempSync("/tmp/fde2e");
   chmodSync(data, 0o700);
