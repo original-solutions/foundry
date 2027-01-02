@@ -743,6 +743,61 @@ describe("factory build session", () => {
       expect(shown.calls(["run-resume"])).toHaveLength(1);
     });
 
+    const ASKED = "Resume asked. The factory takes it up on its next pass.";
+    const resumes = (daemon: ReturnType<typeof fakeDaemon>) => daemon.reads.filter((r) => r.url.endsWith("/resume"));
+    const resumeNow = (drawer: HTMLElement) => fireEvent.click(within(drawer).getByRole("button", { name: "Resume now" }));
+
+    it.each(["before", "after"])("offers Resume again on a run stuck again with the same reason, when the resume was asked %s the board was left", async (when) => {
+      const resuming = unanswered();
+      const daemon = fakeDaemon({ [RESUME]: resuming.route });
+      const shown = await besideItsCard(resumable());
+      type(shown.drawer());
+      resumeNow(shown.drawer());
+      await waitFor(() => expect(resumes(daemon)).toHaveLength(1));
+      const asked = () => resuming.answer(json(200, { asked: true }));
+      if (when === "before") {
+        await asked();
+        await within(shown.drawer()).findByText(ASKED);
+      }
+      await longBefore(async () => {
+        shown.leave();
+        if (when === "after") await asked();
+      });
+      shown.comeBack();
+      expect(screen.queryByText(ASKED)).toBeNull();
+      expect(within(shown.drawer()).getByTestId<HTMLButtonElement>("resume-run").disabled).toBe(false);
+      type(shown.drawer());
+      resumeNow(shown.drawer());
+      await waitFor(() => expect(resumes(daemon)).toHaveLength(2));
+    });
+
+    it("still says a resume was asked when the board is opened again soon after", async () => {
+      fakeDaemon({ [RESUME]: () => json(200, { asked: true }) });
+      const shown = await besideItsCard(resumable());
+      type(shown.drawer());
+      resumeNow(shown.drawer());
+      await within(shown.drawer()).findByText(ASKED);
+      shown.leave();
+      shown.comeBack();
+      expect(within(shown.drawer()).getByText(ASKED)).toBeDefined();
+      expect(within(shown.drawer()).getByTestId<HTMLButtonElement>("resume-run").disabled).toBe(true);
+    });
+
+    it("says why a resume failed when the board was left and opened again long after, until Cancel", async () => {
+      fakeDaemon({ [RESUME]: () => json(500, { error: "the write failed" }) });
+      const shown = await besideItsCard(resumable());
+      type(shown.drawer());
+      resumeNow(shown.drawer());
+      await within(shown.drawer()).findByText("the write failed");
+      await longBefore(shown.leave);
+      shown.comeBack();
+      expect(within(shown.drawer()).getByText("the write failed")).toBeDefined();
+      expect(box(shown.drawer())?.value).toBe("go on");
+      fireEvent.click(within(shown.drawer()).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByText("the write failed")).toBeNull());
+      expect(shown.calls(["run-resume"])).toEqual([]);
+    });
+
     it("is gone once the run was resumed from its card", async () => {
       fakeDaemon({ [RESUME]: () => json(200, { asked: true }) });
       const shown = await besideItsCard(resumable());
@@ -780,20 +835,25 @@ async function besideItsCard(card: Placed) {
   function Board() {
     client = useQueryClient();
     const [peeking, setPeeking] = useState(true);
+    const [here, setHere] = useState(true);
     return (
       <FactoryContext.Provider value={{ p0: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal", director: "foundry-director" } }}>
         <Shell.Provider value={noShell}>
           <button type="button" onClick={() => setPeeking((was) => !was)}>
             Toggle peek
           </button>
-          <FlowCard card={card} now={CLAIMED} projects={projects} machines={[studio]} typical={undefined} />
-          {peeking && <FlowPeek card={card} projects={projects} here={ME} onClose={() => {}} />}
+          <button type="button" onClick={() => setHere((was) => !was)}>
+            Toggle board
+          </button>
+          {here && <FlowCard card={card} now={CLAIMED} projects={projects} machines={[studio]} typical={undefined} />}
+          {here && peeking && <FlowPeek card={card} projects={projects} here={ME} onClose={() => {}} />}
         </Shell.Provider>
       </FactoryContext.Provider>
     );
   }
   await renderApp(withFleet(<Board />, { connected: true }), "/");
   const toggle = () => fireEvent.click(screen.getByRole("button", { name: "Toggle peek" }));
+  const toggleBoard = () => fireEvent.click(screen.getByRole("button", { name: "Toggle board" }));
   return {
     board: screen.getByRole("article"),
     drawer: () => screen.getByRole("complementary"),
@@ -802,6 +862,12 @@ async function besideItsCard(card: Placed) {
       expect(screen.queryByRole("complementary")).toBeNull();
     },
     open: toggle,
+    leave: () => {
+      toggleBoard();
+      expect(screen.queryByRole("article")).toBeNull();
+      expect(screen.queryByRole("complementary")).toBeNull();
+    },
+    comeBack: toggleBoard,
     calls: (mutationKey: string[]) => client!.getMutationCache().findAll({ mutationKey }),
   };
 }
@@ -815,15 +881,21 @@ type Beside = Awaited<ReturnType<typeof besideItsCard>>;
 
 const tenMinutes = () => act(async () => void (await vi.advanceTimersByTimeAsync(600_000)));
 
-async function failsLongBeforeReopening(shown: Beside, sent: ReturnType<typeof unanswered>) {
+async function longBefore(meanwhile: () => unknown) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
-    shown.close();
-    await sent.answer(json(500, { error: "the write failed" }));
+    await meanwhile();
     await tenMinutes();
   } finally {
     vi.useRealTimers();
   }
+}
+
+async function failsLongBeforeReopening(shown: Beside, sent: ReturnType<typeof unanswered>) {
+  await longBefore(async () => {
+    shown.close();
+    await sent.answer(json(500, { error: "the write failed" }));
+  });
   shown.open();
 }
 
@@ -2893,6 +2965,34 @@ describe("flow peek director", () => {
       fireEvent.click(within(shown.drawer()).getByRole("button", { name: "Cancel" }));
       await waitFor(() => expect(screen.queryByText("the write failed again")).toBeNull());
       expect(shown.calls(["flow-need"])).toEqual([]);
+    });
+
+    it("says why an edited send failed when the board was left and opened again long after", async () => {
+      const shown = await sendingEdited();
+      await shown.sending.answer(json(500, { error: "the write failed" }));
+      await within(shown.drawer()).findByText("the write failed");
+      await longBefore(shown.leave);
+      shown.comeBack();
+      expect(within(shown.drawer()).getByText("the write failed")).toBeDefined();
+      expect(field(shown.drawer()).value).toBe(EDITED);
+    });
+
+    it("forgets a failed send with no edited answer when the board is left", async () => {
+      fakeDaemon({ "POST /api/attention/:id/send": () => json(500, { error: "the write failed" }) });
+      const shown = await besideItsCard(card(drafted()));
+      fireEvent.click(footOf(shown.drawer()).querySelector<HTMLButtonElement>("[data-primary]")!);
+      await waitFor(() => expect(shown.calls(["flow-need"]).map((m) => m.state.status)).toEqual(["error"]));
+      shown.leave();
+      expect(shown.calls(["flow-need"])).toEqual([]);
+    });
+
+    it("offers the same draft again long after it was sent and the board was left", async () => {
+      const shown = await sendingEdited();
+      await shown.sending.answer(new Response(null, { status: 204 }));
+      await waitFor(() => expect(learningOf(shown.drawer())).not.toBeNull());
+      await longBefore(shown.leave);
+      shown.comeBack();
+      expect(within(footOf(shown.drawer())).getByRole<HTMLButtonElement>("button", { name: "Edit" }).disabled).toBe(false);
     });
 
     it("says why a learning was not added when its add failed while the peek was closed, however long ago, until Skip", async () => {
