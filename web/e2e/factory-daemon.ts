@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { advancing, FactoryClock, PER_PASS, stateOf, turns, twoFurtherPasses } from "./factory-clock";
 import { FakeGithub, serve } from "./fake-github";
 import { bin, Fatal, freePort, hasExited, stop, until, web, withoutSessionVars } from "./global-setup";
+import type { AnyRecord } from "../src/generated/wire";
 
 export const BUILDER = "e2e-builder";
 export const DIRECTOR = "e2e-director";
@@ -60,7 +61,7 @@ export interface FactoryDaemon {
   api: (route: string, body?: unknown, signal?: AbortSignal) => Promise<unknown>;
   clock: FactoryClock;
   advancing: <T>(wait: () => Promise<T>) => Promise<T>;
-  twoPasses: (repo: string, between?: () => void) => Promise<void>;
+  twoPasses: (repo: string, between?: () => void | Promise<void>) => Promise<void>;
   git: (cwd: string, ...args: string[]) => Promise<string>;
   restart: () => Promise<void>;
   stop: () => Promise<void>;
@@ -77,7 +78,7 @@ interface Watched {
 }
 
 const PROOF = 9000;
-const TWO_PASSES_WITHIN = 150_000;
+export const TWO_PASSES_WITHIN = 150_000;
 
 const run = promisify(execFile);
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
@@ -362,7 +363,7 @@ export async function startFactory(repos: string[], files: Record<string, string
       const turn = turns();
       return advancing(wait, { clock, passes: async () => turn(await api("/api/factory", undefined, AbortSignal.timeout(5_000))), sleep });
     };
-    const twoPasses = async (repo: string, between?: () => void) => {
+    const twoPasses = async (repo: string, between?: () => void | Promise<void>) => {
       const project = projects.find(({ name }) => name === repo.split("/")[1])!.id;
       const change = (title: string) => {
         if (github.issueBody(repo, PROOF) !== undefined) return github.retitle(repo, PROOF, title);
@@ -370,7 +371,11 @@ export async function startFactory(repos: string[], files: Record<string, string
         github.comment(repo, PROOF, BUILDER, "Claimed by machine elsewhere.\n\n<!-- softfac:claim elsewhere -->");
         github.label(repo, PROOF, "factory:building", BUILDER);
       };
-      const read = async (signal: AbortSignal) => stateOf(await api("/api/factory", undefined, signal), project);
+      const read = async (signal: AbortSignal) => {
+        const answer = await api("/api/factory", undefined, signal);
+        const { records } = (await api("/api/state", undefined, signal)) as { records: AnyRecord[] };
+        return stateOf(answer, project, records);
+      };
       await driven(() => twoFurtherPasses({ project, within: TWO_PASSES_WITHIN, read, change, between, now: () => performance.now(), sleep }));
     };
     return { github, ui, restart, api, clock, advancing: driven, twoPasses, git, log: () => readFileSync(log, "utf8"), stop: stopAll };

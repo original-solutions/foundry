@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { PER_PASS } from "./factory-clock";
-import { BUILDER, type FactoryDaemon, type GitHere, OWNER, type Played, type Reviewed, type ReviewStep, type Started, startFactory, type Turn } from "./factory-daemon";
+import { BUILDER, type FactoryDaemon, type GitHere, OWNER, type Played, type Reviewed, type ReviewStep, type Started, startFactory, type Turn, TWO_PASSES_WITHIN } from "./factory-daemon";
 import type { FakeGithub } from "./fake-github";
 import type { FactoryOverview } from "../src/generated/rest";
 
@@ -13,6 +13,9 @@ const CRITERION = "The change does what the issue says.";
 const REVIEW = "<!-- review-gate-v2:comment -->";
 const STATE = /<!-- review-gate-v2:state (\S+) -->/;
 const SHADOW = "<!-- foundry-council-shadow ";
+const REVIEWED_WITHIN = 150_000;
+const SHADOW_WITHIN = 120_000;
+const SET_UP_WITHIN = 300_000;
 const FOUND = "The change drops the last line of the file.";
 
 interface Asked {
@@ -88,10 +91,10 @@ const played = (github: FakeGithub): Played => ({
 
 let factory: FactoryDaemon;
 
-test.describe.configure({ mode: "serial" });
+test.describe.configure({ mode: "serial", timeout: REVIEWED_WITHIN + SHADOW_WITHIN + TWO_PASSES_WITHIN + 60_000 });
 
 test.beforeAll(async () => {
-  test.setTimeout(300_000);
+  test.setTimeout(SET_UP_WITHIN);
   factory = await startFactory([REPO], { "README.md": "The first text.\n" }, played);
 });
 
@@ -103,7 +106,7 @@ async function reviewed(run: Asked) {
   const { github } = factory;
   github.addIssue(REPO, run.issue, run.title, `## Outcome\n\n${run.title}\n\n## Acceptance criteria\n\n- [ ] ${CRITERION}\n`, OWNER);
   github.label(REPO, run.issue, "factory:ready", OWNER);
-  await factory.advancing(() => expect.poll(() => github.labels(REPO, run.issue), { timeout: 150_000 }).toContain("factory:pr-open"));
+  await factory.advancing(() => expect.poll(() => github.labels(REPO, run.issue), { timeout: REVIEWED_WITHIN }).toContain("factory:pr-open"));
 }
 
 function onlyReviewGateDecided(run: Asked) {
@@ -125,7 +128,7 @@ test("a council that advises comments on a pull request and blocks nothing", asy
     gate: "advises",
   });
   await reviewed(advised);
-  await factory.advancing(() => expect.poll(() => ofPull(factory.github, advised, SHADOW), { timeout: 120_000 }).toHaveLength(1));
+  await factory.advancing(() => expect.poll(() => ofPull(factory.github, advised, SHADOW), { timeout: SHADOW_WITHIN }).toHaveLength(1));
   const [comment] = ofPull(factory.github, advised, SHADOW);
   expect(comment.body).toContain("Shadow council: decides nothing");
   expect(comment.body).toContain(FOUND);
@@ -142,6 +145,17 @@ test("a council that is off leaves the pull request to review-gate", async () =>
   expect(alone.seats).toBe(0);
   expect(ofPull(factory.github, alone, SHADOW)).toEqual([]);
   expect(factory.github.unknown).toEqual([]);
+});
+
+test("a shadow review that the daemon starts one pass late is caught, with its seat and its comment", async () => {
+  await factory.twoPasses(REPO, async () => {
+    expect(alone.seats).toBe(0);
+    await factory.api("/api/council/settings", { gate: "advises" });
+  });
+  expect(alone.seats).toBeGreaterThan(0);
+  expect(ofPull(factory.github, alone, SHADOW)).toHaveLength(1);
+  onlyReviewGateDecided(alone);
+  await factory.api("/api/council/settings", { gate: "off" });
 });
 
 test("a second build that the daemon starts one pass late is caught, after the daemon starts again", async () => {
@@ -161,6 +175,7 @@ test("a second build that the daemon starts one pass late is caught, after the d
 });
 
 test("a factory whose clock is left alone goes on in real time, whatever another one does", async () => {
+  test.setTimeout(SET_UP_WITHIN + TWO_PASSES_WITHIN + 120_000);
   const other = await startFactory([REPO], { "README.md": "The first text.\n" }, played);
   try {
     const passes = async () => {

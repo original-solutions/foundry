@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { advancing, AT_MOST, FactoryClock, PACE, type PassState, PER_PASS, stateOf, STEP, turns, twoFurtherPasses } from "../e2e/factory-clock";
+import { terminal, workspace } from "./test-fixtures";
 
 const PROJECT = "the-project";
 const START: PassState = { project: PROJECT, writer: "me", holds: true, generation: 4, pass: 10, titles: ["left from an earlier check"], busy: [] };
@@ -22,7 +23,7 @@ const becomes = (change: Partial<PassState>): Turn => (world) => {
   world.state = { ...world.state!, ...change };
 };
 
-async function watched(turns: Turn[], between?: () => void) {
+async function watched(turns: Turn[], between?: () => void | Promise<void>) {
   const world: World = { title: "", state: { ...START } };
   const left = [...turns];
   const changes: string[] = [];
@@ -139,6 +140,32 @@ describe("two further factory passes", () => {
     expect(error).toContain('"holds":false');
   });
 
+  it("make the second change only after what comes between has ended", async () => {
+    let ended = false;
+    const title: boolean[] = [];
+    let time = 0;
+    let state = { ...START };
+    await twoFurtherPasses({
+      project: PROJECT,
+      within: 5_000,
+      read: async () => state,
+      change: (next) => {
+        title.push(ended);
+        state = { ...state, titles: [next] };
+      },
+      between: async () => {
+        for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+        ended = true;
+      },
+      now: () => time,
+      sleep: async (ms) => {
+        time += ms;
+        state = { ...state, pass: state.pass + 1 };
+      },
+    });
+    expect(title).toEqual([false, true]);
+  });
+
   it("stop being waited for when the daemon never answers", async () => {
     const waiting = twoFurtherPasses({
       project: PROJECT,
@@ -152,7 +179,7 @@ describe("two further factory passes", () => {
   });
 });
 
-describe("the state read from /api/factory", () => {
+describe("the state read from the daemon", () => {
   const status = { holds: true, generation: 4, pass: 10, foreign: [{ issue: "a/b#9000", title: "seen", state: "building" }], ready: [] as unknown[], runs: [] as unknown[] };
   const open = { run: "a/b#1", step: "pr-open", holds_slot: false, holds_gate: false, relaunching: false };
 
@@ -170,6 +197,46 @@ describe("the state read from /api/factory", () => {
     ["a run that is about to be started again", { runs: [{ ...open, relaunching: true }] }, ["a/b#1 pr-open"]],
   ])("names as work going on %s", (_, change, busy) => {
     expect(stateOf({ projects: [{ id: PROJECT, writer: "me", status: { ...status, ...change } }] }, PROJECT)?.busy).toEqual(busy);
+  });
+
+  it("names as work going on each shadow review of the project whose workspace is still there", () => {
+    const answer = { projects: [{ id: PROJECT, writer: "me", status: { ...status, runs: [open] } }] };
+    const of = { project: PROJECT };
+    const records = [
+      workspace("me", "w1", "fac/1-1-s2", of),
+      workspace("me", "w2", "fac/3-1-s1", { ...of, deleted: true }),
+      workspace("me", "w3", "fac/4-1-s1", { project: "another" }),
+      workspace("me", "w4", "fac/1-1", of),
+      workspace("me", "w5", "fac/1-1-v1", of),
+      workspace("me", "w6", "tidy-s1", of),
+      terminal("me", "t1", "w1"),
+    ];
+    expect(stateOf(answer, PROJECT, records)?.busy).toEqual(["fac/1-1-s2 shadow review"]);
+  });
+
+  it("keeps the wait open for a shadow review that the last pass started, until its workspace is gone", async () => {
+    let time = 0;
+    let title = "";
+    let pass = 10;
+    const read = async () => {
+      const answer = { projects: [{ id: PROJECT, writer: "me", status: { ...status, pass, foreign: [{ ...status.foreign[0], title }], runs: [open] } }] };
+      const shadow = workspace("me", "w1", "fac/1-1-s1", { project: PROJECT, deleted: pass >= 15 });
+      return stateOf(answer, PROJECT, pass >= 12 ? [shadow] : []);
+    };
+    const seen = await twoFurtherPasses({
+      project: PROJECT,
+      within: 5_000,
+      read,
+      change: (next) => {
+        title = next;
+      },
+      now: () => time,
+      sleep: async (ms) => {
+        time += ms;
+        pass += 1;
+      },
+    });
+    expect(seen.pass).toBe(15);
   });
 
   it("is nothing for a project with no status or not listed", () => {

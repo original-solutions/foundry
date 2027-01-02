@@ -1,4 +1,5 @@
 import type { FactoryOverview } from "../src/generated/rest";
+import type { AnyRecord } from "../src/generated/wire";
 
 export const STEP = 2;
 export const PACE = 200;
@@ -15,12 +16,19 @@ export interface PassState {
   busy: string[];
 }
 
-export function stateOf(answer: unknown, project: string): PassState | null {
+function shadowReviews(records: AnyRecord[], project: string): string[] {
+  return records.flatMap((record) => {
+    if (record.kind !== "workspace" || record.deleted || record.body.project !== project) return [];
+    return /^fac\/.+-s\d+$/.test(record.body.name) ? [`${record.body.name} shadow review`] : [];
+  });
+}
+
+export function stateOf(answer: unknown, project: string, records: AnyRecord[] = []): PassState | null {
   const found = (answer as FactoryOverview).projects.find(({ id }) => id === project);
   if (!found?.status) return null;
   const { holds, generation, pass, foreign, ready, runs } = found.status;
   const working = runs.filter(({ step, holds_slot, holds_gate, relaunching }) => step !== "pr-open" || holds_slot || holds_gate || relaunching);
-  const busy = [...ready.map(({ issue, reason }) => `${issue} ready: ${reason}`), ...working.map(({ run, step }) => `${run} ${step}`)];
+  const busy = [...ready.map(({ issue, reason }) => `${issue} ready: ${reason}`), ...working.map(({ run, step }) => `${run} ${step}`), ...shadowReviews(records, project)];
   return { project, writer: found.writer, holds, generation, pass, titles: foreign.map(({ title }) => title), busy };
 }
 
@@ -87,7 +95,7 @@ interface Watching {
   within: number;
   read: (signal: AbortSignal) => Promise<PassState | null>;
   change: (title: string) => void;
-  between?: () => void;
+  between?: () => void | Promise<void>;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
 }
@@ -125,7 +133,7 @@ export async function twoFurtherPasses({ project, within, read, change, between,
         before = state;
         proven += 1;
         if (proven === 1) {
-          between?.();
+          await between?.();
           next();
         }
       }
