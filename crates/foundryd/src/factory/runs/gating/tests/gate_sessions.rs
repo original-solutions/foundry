@@ -5188,6 +5188,54 @@ mod a_receipt_rejected_only_for_its_form {
         assert!(recorded.ends_with("\n[The factory cut the rest here to fit.]"));
     }
 
+    mod a_secret_where_the_rejection_is_cut {
+        use super::*;
+        use crate::factory::ledger::OUTPUT_LIMIT;
+
+        const SECRET: &str = "hunter2";
+        const HIDDEN: &str = "*******";
+
+        fn recorded(
+            beside: &str,
+            pad: &str,
+            step: &str,
+            name: fn(&RunId, u32) -> String,
+        ) -> String {
+            let (mut rig, run, hub) = on();
+            rig.tracker = Hiding::new(hub, Arc::new(|text: &str| text.replace(SECRET, HIDDEN)));
+            rig.sim.set_body(TWO);
+            placed(&mut rig, &run, 1);
+            let note = format!("note: {}\n", SECRET.repeat(20)).repeat(OUTPUT_LIMIT / 100);
+            let long = format!(
+                "{beside}\ncriterion: It runs.\nimplementation: src/lib.rs\nnote: {pad}\n{note}note: {pad}\nresult: pass\n"
+            );
+            turn(&mut rig, &run, receipt(&long));
+            assert!(has_step(&rig, &run, step), "{:?}", rig.steps(&run));
+            let recorded = Log::read(&rig.events(&run)).tails[&name(&run, 1)].clone();
+            assert!(recorded.len() <= OUTPUT_LIMIT);
+            recorded
+        }
+
+        #[test]
+        fn leaves_no_part_of_itself_at_the_end_of_a_record_that_is_asked_for_again() {
+            for pad in ["a", "ab"] {
+                let recorded = recorded(PASSING, pad, ASKED, gate::receipt_name);
+                let kept = recorded
+                    .strip_suffix("\n[The factory cut the rest here to fit.]")
+                    .unwrap();
+                assert!(kept.ends_with('*'), "{}", &kept[kept.len() - 40..]);
+            }
+        }
+
+        #[test]
+        fn leaves_no_part_of_itself_at_the_start_of_a_record_that_is_sent_back() {
+            for pad in ["a", "ab"] {
+                let recorded = recorded(FAILING, pad, "gate-receipt-failed", gate::name);
+                assert!(recorded.starts_with('*'), "{}", &recorded[..40]);
+            }
+        }
+    }
+
     mod the_session_asked_again_is_still_running {
         use super::*;
 
