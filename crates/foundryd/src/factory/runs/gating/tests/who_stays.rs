@@ -427,6 +427,28 @@ mod the_council_decides {
     }
 
     #[test]
+    fn a_pull_request_whose_head_moved_after_review_gate_passed_it_is_not_kept() {
+        let mut flow = starts_at(CouncilGate::Advises);
+        flow.gate_passes();
+        assert_eq!(ends_review_gate(&mut flow, 0), GateStep::Passed { pr: 12 });
+        let mut events = flow.rig.events(&flow.run);
+        let mut moved = events
+            .iter()
+            .rfind(|event| event.data["step"].is_string())
+            .unwrap()
+            .clone();
+        let head = NEXT.to_owned();
+        moved.data["step"] = Step::GateHeadMoved { attempt: 1, head }.to_string().into();
+        events.push(moved);
+        let ctx = flow.rig.ctx();
+        let kept = kept_by_review_gate(&History::of(&ctx), &flow.run, &events).unwrap();
+        assert_eq!(kept, None);
+        let config = flow.rig.config.clone().with_gate(CouncilGate::Decides);
+        let config = with_its_reviewer(&ctx, &flow.run, &events, config).unwrap();
+        assert_eq!(config.review, Review::Council);
+    }
+
+    #[test]
     fn a_pull_request_with_an_open_finding_is_kept_until_it_is_settled() {
         let flow = left_with_a_review_gate_finding();
         assert_eq!(kept(&flow), for_reason(KeptBecause::OpenFinding));
