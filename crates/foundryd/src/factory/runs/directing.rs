@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use foundry_proto::director_thread::DirectorEventKind;
 use foundry_proto::factory::{
-    DirectorDraft, DirectorRecord, DirectorState, DirectorStateName, DirectorStop, HeldDraft,
-    HostKind, IssueKey, RunId,
+    DirectorDraft, DirectorQuestion, DirectorRecord, DirectorState, DirectorStateName,
+    DirectorStop, HeldDraft, HostKind, IssueKey, RunId,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::{DirectorSettings, NeedsInfoMode, SharedSettings, StuckRetryMode};
@@ -341,6 +341,19 @@ pub struct Rounds {
     pub now_ms: u64,
 }
 
+pub struct Council {
+    pub first: bool,
+    pub cannot: Option<String>,
+}
+
+#[cfg(test)]
+const NO_COUNCIL: Council = Council {
+    first: false,
+    cannot: None,
+};
+
+const WAITS_FOR_THE_COUNCIL: &str = "Waits for the council.";
+
 pub struct Director<'a> {
     pub project: &'a RunProject,
     pub guard: &'a dyn Guard,
@@ -352,6 +365,30 @@ pub struct Director<'a> {
     pub rounds: Rounds,
     pub never: OnceCell<Option<String>>,
     pub checks: Checks<'a>,
+    pub council: &'a Council,
+}
+
+impl Council {
+    fn step(&self, asked: Option<&DirectorQuestion>) -> (DirectorState, Option<String>) {
+        match asked {
+            Some(asked) if asked.open() => (
+                DirectorState::Waiting,
+                Some(WAITS_FOR_THE_COUNCIL.to_owned()),
+            ),
+            Some(DirectorQuestion {
+                reason: Some(reason),
+                ..
+            }) => (DirectorState::LeftForPerson, Some(reason.clone())),
+            Some(_) => (DirectorState::Waiting, None),
+            None => match &self.cannot {
+                Some(why) if self.first => (
+                    DirectorState::LeftForPerson,
+                    Some(format!("The council could not answer: {why}.")),
+                ),
+                _ => (DirectorState::Waiting, None),
+            },
+        }
+    }
 }
 
 impl Director<'_> {
@@ -397,6 +434,12 @@ impl Director<'_> {
                 DirectorState::Waiting,
                 waiting_reason(self.settings.paused, || self.never()),
             ),
+        };
+        let (state, reason) = match reason {
+            None => self
+                .council
+                .step(own.and_then(|held| held.record.council.as_ref())),
+            Some(_) => (state, reason),
         };
         let ready = state == DirectorState::Waiting && reason.is_none();
         if ready
@@ -1258,6 +1301,7 @@ mod tests {
                 now_ms: 0,
             },
             never: OnceCell::new(),
+            council: &crate::factory::runs::directing::NO_COUNCIL,
             checks: super::Checks {
                 required: &[],
                 in_ci: false,
@@ -1879,6 +1923,7 @@ mod tests {
                         now_ms: NOW,
                     },
                     never: OnceCell::new(),
+                    council: &crate::factory::runs::directing::NO_COUNCIL,
                     checks: Checks {
                         required: &self.required,
                         in_ci: false,

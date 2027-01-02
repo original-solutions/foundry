@@ -8,11 +8,13 @@ use super::session_job::{
     self, Heard, Kind, Reader, Running, SessionHost, cleared_unless_held, first_lines,
     holds_result, write_new, write_result,
 };
-use crate::factory::director::{self, Citation, Comment, Learning, Outcome, PullRequest, Request};
+use crate::factory::director::{
+    self, Citation, Comment, Council, Learning, Outcome, PullRequest, Request,
+};
 use crate::factory::gate;
 use crate::factory::job_failure::JobFailure;
 use crate::factory::messages::Message;
-use crate::factory::worker::{DirectorCitation, DirectorResult, DirectorStart};
+use crate::factory::worker::{DirectorCitation, DirectorCouncil, DirectorResult, DirectorStart};
 use crate::secrets::redact;
 use crate::sessions::factory::ArbiterStart;
 use crate::sessions::{SessionError, Sessions};
@@ -113,8 +115,27 @@ fn result(outcome: Outcome) -> DirectorResult {
             learnings: Vec::new(),
             transcript: None,
         },
+        Outcome::Council {
+            question,
+            choices,
+            leaning,
+            why,
+        } => DirectorResult::Council {
+            question,
+            choices,
+            leaning,
+            why,
+        },
         Outcome::Person { reason } => DirectorResult::Person { reason },
     }
+}
+
+fn council(asked: Option<&DirectorCouncil>) -> Option<Council<'_>> {
+    asked.map(|asked| match asked {
+        DirectorCouncil::First => Council::First,
+        DirectorCouncil::Unranked => Council::Unranked,
+        DirectorCouncil::Decided { question, choice } => Council::Decided { question, choice },
+    })
 }
 
 fn failed(failure: JobFailure) -> DirectorResult {
@@ -257,6 +278,13 @@ impl Job {
             hidden(&asked.issue_body),
             hidden(&asked.question),
         );
+        let decided = asked.council.clone().map(|council| match council {
+            DirectorCouncil::Decided { question, choice } => DirectorCouncil::Decided {
+                question: hidden(&question),
+                choice: hidden(&choice),
+            },
+            other => other,
+        });
         Files {
             head: self.start.head.clone(),
             run: self.start.run.clone(),
@@ -270,6 +298,7 @@ impl Job {
                     .map(|(title, body, paths)| PullRequest { title, body, paths }),
                 question: &question,
                 learnings: &learnings,
+                council: council(decided.as_ref()),
             }),
         }
     }
@@ -281,7 +310,7 @@ impl Job {
             effort: self.start.effort.clone(),
         };
         let first = Message {
-            line: director::first_message(),
+            line: director::first_message(council(self.start.request.council.as_ref())),
             body: None,
         };
         let (message, path) = match self.reader.hear(start, first).await {
@@ -304,8 +333,10 @@ impl Job {
             .map(|l| l.number)
             .collect();
         let root = worktree.to_path_buf();
+        let asked = self.start.request.council.clone();
         let checked = tokio::task::spawn_blocking(move || {
             let outcome = director::answer(&redact(&message));
+            let outcome = director::allowed(outcome, council(asked.as_ref()));
             director::check(outcome, &numbers, |path| in_worktree(&root, path))
         })
         .await;
@@ -545,6 +576,7 @@ mod tests {
                     paths: vec!["src/a.rs".into(), format!("src/{SECRET}")],
                 }),
                 question: format!("Left or right? {SECRET}"),
+                council: None,
                 learnings: vec![
                     DirectorLearning {
                         number: 3,
@@ -670,7 +702,7 @@ mod tests {
             assert_eq!(
                 *first,
                 Message {
-                    line: crate::factory::director::first_message(),
+                    line: crate::factory::director::first_message(None),
                     body: None,
                 }
             );

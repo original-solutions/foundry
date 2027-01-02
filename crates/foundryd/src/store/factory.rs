@@ -21,9 +21,9 @@ use foundry_proto::director_thread::{
     in_thread_order, place_key,
 };
 use foundry_proto::factory::{
-    AccountRecord, CouncilSettleRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus,
-    HostRun, HostSession, IssueKey, MachineHeld, ManualWorkspace, QueueRecord, ResumeAsk,
-    RunAnswerRecord, RunEvent, RunId, SessionTurn,
+    AccountRecord, CouncilSettleRecord, DirectorRecord, DirectorState, FactoryBody, FactoryRecord,
+    FactoryStatus, HostRun, HostSession, IssueKey, MachineHeld, ManualWorkspace, QueueRecord,
+    ResumeAsk, RunAnswerRecord, RunEvent, RunId, SessionTurn,
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, WorkspaceId};
 use foundry_proto::record::AnyRecord;
@@ -1551,6 +1551,36 @@ impl Store {
         self.newest_directors(&from, &to, |run| run.repo() == repo)
     }
 
+    pub fn director_questions(&self, me: MachineId) -> Result<Vec<StoredDirector>, StoreError> {
+        let mut query = self.db.read(
+            "SELECT id, record FROM factory_records
+             WHERE kind = 'director' AND owner = ?1 AND instr(record, '\"council\":') > 0
+             ORDER BY version",
+        )?;
+        let rows = query.query_map(params![me.to_string()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut held = Vec::new();
+        for row in rows {
+            let (id, json) = row?;
+            let FactoryBody::Director(record) = decode_row("director", &id, &json)? else {
+                continue;
+            };
+            let open = |record: &DirectorRecord| {
+                record.state == DirectorState::Waiting
+                    && record.council.as_ref().is_some_and(|asked| asked.open())
+            };
+            if !open(&record) {
+                continue;
+            }
+            held.extend(
+                self.director_record(&record.run)?
+                    .filter(|held| held.owner == me && open(&held.record)),
+            );
+        }
+        Ok(held)
+    }
+
     fn newest_directors(
         &self,
         from: &str,
@@ -2540,7 +2570,12 @@ pub(super) fn raise_own_factory_version(
 fn touched_by<'a>(bodies: impl Iterator<Item = &'a FactoryBody>) -> Touched {
     let mut touched = Touched::RunEvents;
     for body in bodies {
-        if body.place().is_some() || matches!(body, FactoryBody::DirectorAction(_)) {
+        let asks = match body {
+            FactoryBody::DirectorAction(_) => true,
+            FactoryBody::Director(record) => record.council.is_some(),
+            _ => false,
+        };
+        if asks || body.place().is_some() {
             return Touched::Thread;
         }
         if !matches!(body, FactoryBody::RunEvent(_)) {
@@ -5125,6 +5160,7 @@ mod director_records {
             posted_by: None,
             apps: Vec::new(),
             refused_label: None,
+            council: None,
         }
     }
 

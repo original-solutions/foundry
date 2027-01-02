@@ -4,8 +4,9 @@ import { type ComponentType, type MouseEvent, useRef, useState } from "react";
 import { ApiError, type Project, runFindings, settleFindings } from "../api";
 import { retryable } from "../attention/attention";
 import { issueShown } from "../factory";
-import type { HeldDraft } from "../generated/wire";
+import type { DirectorQuestion, HeldDraft } from "../generated/wire";
 import { totals } from "../changes";
+import { choiceOf, voterOf } from "../councilVote";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
 import { ended } from "../ends";
 import { useExperiment } from "../experiments";
@@ -502,6 +503,37 @@ function LearningBlock({ project, onSkip }: { project: string; onSkip: () => voi
   );
 }
 
+function DraftCouncil({ question: { question, choices, leaning, why, asked } }: { question: DirectorQuestion }) {
+  const votes = asked.votes ?? [];
+  return (
+    <section data-draft-council className="flex flex-col gap-1 text-xs leading-[17px] break-words text-(--flow-muted)">
+      <h3 className={PEEK_HEAD}>ASKED THE COUNCIL</h3>
+      <p className="whitespace-pre-wrap text-(--flow-text)">{question}</p>
+      <ul aria-label="Choices">
+        {choices.map((_, at) => (
+          <li key={at}>{choiceOf(choices, at + 1)}</li>
+        ))}
+      </ul>
+      <p className="whitespace-pre-wrap">{`The Director leans to: ${choices[leaning - 1] ?? choiceOf(choices, leaning)}. ${why}`}</p>
+      {votes.length > 0 && (
+        <ul aria-label="Votes" className="flex flex-col gap-1 border-l-2 border-(--flow-border) pl-2.5">
+          {votes.map((vote) => (
+            <li key={vote.member}>
+              <p className="flex flex-wrap gap-x-2">
+                <span>{vote.member}</span>
+                <span className="min-w-0 break-words">{voterOf(vote)}</span>
+                <span className="min-w-0 break-words text-(--flow-text)">{choiceOf(choices, vote.choice)}</span>
+              </p>
+              <p className="whitespace-pre-wrap">{vote.why}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+      {asked.decided !== undefined && <p className="text-(--flow-text)">{`The council decided: ${choiceOf(choices, asked.decided)}`}</p>}
+    </section>
+  );
+}
+
 function DirectorPeek({ card, edit }: { card: Placed; edit: Editing | null }) {
   const draft = useShownDraft(card);
   const editable = editedBody(draft);
@@ -531,6 +563,7 @@ function DirectorPeek({ card, edit }: { card: Placed; edit: Editing | null }) {
           <p className="text-[11px] text-(--flow-dim)">unverified text from the build session</p>
         </section>
       )}
+      {draft.council && <DraftCouncil question={draft.council} />}
       {body && (
         <section className="flex flex-col gap-1">
           <h3 className={PEEK_HEAD}>{kind.head}</h3>

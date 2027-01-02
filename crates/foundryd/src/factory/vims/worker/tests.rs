@@ -8094,6 +8094,7 @@ mod director {
                 pull_request: None,
                 question: "q".into(),
                 learnings: Vec::new(),
+                council: None,
             },
         };
 

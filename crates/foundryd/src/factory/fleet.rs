@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Answering;
+use super::council::ready::too_old;
 use super::director_thread::message::{MessageAsk, Told};
 use super::director_thread::question::{QuestionAsk, QuestionRead, QuestionStart};
 use super::director_thread::sessions::{
@@ -646,6 +647,17 @@ fn director_state_read(answer: &Answer) -> Result<DirectorRead, WorkerError> {
                 DirectorResult::Person { reason } => DirectorResult::Person {
                     reason: redact(&reason),
                 },
+                DirectorResult::Council {
+                    question,
+                    choices,
+                    leaning,
+                    why,
+                } => DirectorResult::Council {
+                    question: redact(&question),
+                    choices: choices.iter().map(|choice| redact(choice)).collect(),
+                    leaning,
+                    why: redact(&why),
+                },
                 other @ (DirectorResult::Failed { .. } | DirectorResult::Unknown) => other,
             },
         },
@@ -829,21 +841,8 @@ fn too_old_to_ask(
     settings: &SharedSettings,
     protocols: &BTreeMap<MachineId, u16>,
 ) -> Option<String> {
-    let old: Vec<&str> = settings
-        .machines
-        .iter()
-        .filter(|machine| {
-            protocols
-                .get(&machine.id)
-                .is_some_and(|speaks| *speaks < COUNCIL_ASK_SINCE)
-        })
-        .map(|machine| machine.name.as_str())
-        .collect();
-    (!old.is_empty()).then(|| {
-        format!(
-            "{} runs a Foundry too old to ask the council; update it",
-            old.join(", ")
-        )
+    too_old(settings, COUNCIL_ASK_SINCE, |machine| {
+        protocols.get(&machine).copied()
     })
 }
 
@@ -3112,6 +3111,7 @@ mod tests {
                         number: 3,
                         text: "clockwise".into(),
                     }],
+                    council: None,
                 },
             }
         }

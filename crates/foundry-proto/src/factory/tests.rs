@@ -408,6 +408,7 @@ pub(crate) fn status() -> FactoryStatus {
                     decision: Some("sent".into()),
                     comment: Some("https://example.com/c".into()),
                     version: Some(3),
+                    council: None,
                 }),
                 code: None,
                 run: id.clone(),
@@ -2431,6 +2432,7 @@ fn a_held_ups_draft_is_left_out_when_absent_and_read_back_when_present() {
             decision: Some("sent".into()),
             comment: Some("https://example.com/c".into()),
             version: Some(7),
+            council: None,
         }),
         ..held_up(None, None)
     };

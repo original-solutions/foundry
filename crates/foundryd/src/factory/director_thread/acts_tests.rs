@@ -1007,6 +1007,7 @@ mod a_takeover_in_the_middle {
             posted_by: None,
             apps: vec![],
             refused_label: None,
+            council: None,
         })
     }
 

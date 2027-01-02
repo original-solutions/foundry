@@ -551,6 +551,16 @@ pub struct DirectorRequest {
     pub question: String,
     #[serde(deserialize_with = "exact_learnings")]
     pub learnings: Vec<foundry_proto::factory::DirectorLearning>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub council: Option<DirectorCouncil>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "ask", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DirectorCouncil {
+    First,
+    Unranked,
+    Decided { question: String, choice: String },
 }
 
 fn exact_learnings<'de, D: serde::Deserializer<'de>>(
@@ -607,6 +617,12 @@ pub enum DirectorResult {
         learnings: Vec<foundry_proto::factory::DirectorLearning>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         transcript: Option<String>,
+    },
+    Council {
+        question: String,
+        choices: Vec<String>,
+        leaning: u32,
+        why: String,
     },
     Person {
         reason: String,

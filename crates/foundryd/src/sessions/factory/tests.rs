@@ -5595,7 +5595,7 @@ mod director {
     async fn a_director_starts_as_an_arbiter_does_with_its_own_first_message() {
         let f = Fx::new(DIRECTOR_SCRIPT).await;
         let project = ProjectId::random();
-        let line = crate::factory::director::first_message();
+        let line = crate::factory::director::first_message(None);
 
         let id = f
             .sessions

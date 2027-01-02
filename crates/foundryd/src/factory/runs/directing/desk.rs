@@ -1110,6 +1110,7 @@ mod an_issue_key_with_a_prefix {
             posted_by: None,
             apps: Vec::new(),
             refused_label: None,
+            council: None,
         };
         let nobody = FactoryIdentity {
             logins: Vec::new(),

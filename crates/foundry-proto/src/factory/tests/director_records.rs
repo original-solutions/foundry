@@ -21,6 +21,7 @@ pub(crate) fn record() -> DirectorRecord {
         posted_by: None,
         apps: Vec::new(),
         refused_label: None,
+        council: None,
     }
 }
 

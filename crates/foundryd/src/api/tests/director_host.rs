@@ -15,7 +15,7 @@ fn director_start(project: ProjectId) -> crate::sessions::factory::ArbiterStart 
 
 fn first() -> crate::factory::messages::Message {
     crate::factory::messages::Message {
-        line: crate::factory::director::first_message(),
+        line: crate::factory::director::first_message(None),
         body: None,
     }
 }

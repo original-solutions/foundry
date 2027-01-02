@@ -3182,6 +3182,7 @@ mod tests {
                 posted_by: None,
                 apps: vec![],
                 refused_label: None,
+                council: None,
             })
         }
 

@@ -2,19 +2,21 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
-use foundry_proto::director_thread::{DirectorEventKind, DirectorWork};
+use foundry_proto::director_thread::{CouncilAsked, DirectorEventKind, DirectorWork};
 use foundry_proto::factory::{
-    DirectorCitation, DirectorDraft, DirectorRecord, DirectorState, DirectorStop, HeldAnswer,
-    HeldCitation, HeldDraft, HeldDraftKind, HeldLearning, HeldRetry, IssueKey, RunId,
+    DirectorCitation, DirectorDraft, DirectorQuestion, DirectorRecord, DirectorState, DirectorStop,
+    HeldAnswer, HeldCitation, HeldDraft, HeldDraftKind, HeldLearning, HeldRetry, IssueKey, RunId,
 };
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
+use foundry_proto::messages::COUNCIL_FIRST_SINCE;
 use foundry_proto::settings::SharedSettings;
 
 use super::super::RunProject;
 use super::super::gating::UNSEEN_PASSES;
 use super::super::progress::Seen;
 use super::{
-    BUSY, LEFT_DRAFTING, MACHINES_PAUSED, NEWER, NO_ANSWER, NO_MACHINE, NO_SLOT, TIMED_OUT, WROTE,
+    BUSY, Council, LEFT_DRAFTING, MACHINES_PAUSED, NEWER, NO_ANSWER, NO_MACHINE, NO_SLOT,
+    TIMED_OUT, WAITS_FOR_THE_COUNCIL, WROTE,
 };
 use crate::factory::director_records::{DirectorRecordError, DirectorRecords, Move};
 use crate::factory::director_thread::Happened;
@@ -26,9 +28,9 @@ use crate::factory::placing;
 use crate::factory::receipt;
 use crate::factory::text::sha256;
 use crate::factory::worker::{
-    DirectorCitation as Cited, DirectorComment, DirectorPullRequest, DirectorRequest,
-    DirectorResult, DirectorStart, DirectorState as Reading, FleetView, Guard, LeaseLost, Target,
-    Worker, WorkerError,
+    DirectorCitation as Cited, DirectorComment, DirectorCouncil, DirectorPullRequest,
+    DirectorRequest, DirectorResult, DirectorStart, DirectorState as Reading, FleetView, Guard,
+    LeaseLost, Target, Worker, WorkerError,
 };
 use crate::lock::lock;
 use crate::store::factory::StoredDirector;
@@ -69,6 +71,7 @@ pub struct Drafter<'a> {
     pub resent: &'a Mutex<BTreeSet<RunId>>,
     pub director: DirectorRecords,
     pub drafts: &'a RefCell<Vec<StoredDirector>>,
+    pub council: &'a Council,
 }
 
 impl Drafter<'_> {
@@ -101,7 +104,7 @@ impl Drafter<'_> {
             }
         };
         match record.state.clone() {
-            DirectorState::Waiting if ready => self.start(run, seen),
+            DirectorState::Waiting if ready => self.start(run, seen, &record),
             DirectorState::Drafting { machine, workspace } => {
                 self.follow(run, seen, &record, machine, workspace)
             }
@@ -265,6 +268,7 @@ impl Drafter<'_> {
             && held.record.state == to.to
             && held.record.reason == to.reason
             && to.draft.is_none()
+            && to.council.is_none()
             && to.digests.as_ref().is_none_or(|(title, body)| {
                 *title == held.record.title_digest && *body == held.record.body_digest
             });
@@ -295,7 +299,7 @@ impl Drafter<'_> {
         }
     }
 
-    fn start(&self, run: &RunId, seen: &Seen) -> Result<(), LeaseLost> {
+    fn start(&self, run: &RunId, seen: &Seen, record: &DirectorRecord) -> Result<(), LeaseLost> {
         self.guard.check()?;
         let waiting = DirectorState::Waiting;
         if !self.room.take(run) {
@@ -333,7 +337,7 @@ impl Drafter<'_> {
                 return Ok(());
             }
         };
-        match self.launch(run, seen, machine, &name)? {
+        match self.launch(record, seen, machine, &name)? {
             Launched::Started(workspace, digests) => {
                 let drafting = DirectorState::Drafting { machine, workspace };
                 let drafting = Move {
@@ -361,15 +365,19 @@ impl Drafter<'_> {
 
     fn launch(
         &self,
-        run: &RunId,
+        record: &DirectorRecord,
         seen: &Seen,
         machine: MachineId,
         name: &str,
     ) -> Result<Launched, LeaseLost> {
+        let run = &record.run;
+        let Ok(council) = self.council(record, machine) else {
+            return Ok(Launched::Later);
+        };
         let Some(commit) = self.commit(run, seen) else {
             return Ok(Launched::Later);
         };
-        let Some(request) = self.request(run, seen) else {
+        let Some(request) = self.request(run, seen, council) else {
             return Ok(Launched::Later);
         };
         let target = Target::Machine(machine);
@@ -399,7 +407,7 @@ impl Drafter<'_> {
         };
         self.guard.check()?;
         let digests = (sha256(&request.title), sha256(&request.issue_body));
-        match self.send(workspace, run, commit, request) {
+        match self.send(workspace, record, commit, request) {
             Ok(()) => Ok(Launched::Started(workspace, digests)),
             Err(error) => {
                 tracing::warn!(
@@ -415,14 +423,14 @@ impl Drafter<'_> {
     fn send(
         &self,
         workspace: WorkspaceId,
-        run: &RunId,
+        record: &DirectorRecord,
         head: String,
         request: DirectorRequest,
     ) -> Result<(), WorkerError> {
         let sent = self.worker.start_director(
             workspace,
             DirectorStart {
-                run: session_run(run),
+                run: session_run(record),
                 project: self.project.id,
                 effort: self.effort.clone(),
                 head,
@@ -472,7 +480,36 @@ impl Drafter<'_> {
         }
     }
 
-    fn request(&self, run: &RunId, seen: &Seen) -> Option<DirectorRequest> {
+    fn council(
+        &self,
+        record: &DirectorRecord,
+        machine: MachineId,
+    ) -> Result<Option<DirectorCouncil>, TooOld> {
+        let knows = self
+            .view
+            .protocol(Target::Machine(machine))
+            .is_some_and(|speaks| speaks >= COUNCIL_FIRST_SINCE);
+        let wanted = match record.council.as_ref() {
+            Some(asked) => asked.chosen().map(|choice| DirectorCouncil::Decided {
+                question: asked.question.clone(),
+                choice: choice.to_owned(),
+            }),
+            None if self.council.first => Some(DirectorCouncil::First),
+            None if self.council.cannot.is_none() && knows => Some(DirectorCouncil::Unranked),
+            None => None,
+        };
+        if wanted.is_some() && !knows {
+            return Err(TooOld);
+        }
+        Ok(wanted)
+    }
+
+    fn request(
+        &self,
+        run: &RunId,
+        seen: &Seen,
+        council: Option<DirectorCouncil>,
+    ) -> Option<DirectorRequest> {
         let repo = &self.project.repo;
         let issue = run.issue();
         let read = (|| {
@@ -528,6 +565,7 @@ impl Drafter<'_> {
             other_comments: Vec::new(),
             pull_request,
             question: seen.questions.clone().unwrap_or_default(),
+            council,
             learnings: self
                 .shared
                 .learnings
@@ -570,7 +608,7 @@ impl Drafter<'_> {
         self.guard.check()?;
         let read = match self
             .worker
-            .director_state(workspace, &session_run(run), &commit)
+            .director_state(workspace, &session_run(record), &commit)
         {
             Ok(read) => read,
             Err(WorkerError::Unreachable(_)) => return self.unanswered(run, from, machine, false),
@@ -619,12 +657,15 @@ impl Drafter<'_> {
                     )?;
                     return Ok(());
                 }
-                let Some(request) = self.request(run, seen) else {
+                let Ok(council) = self.council(record, machine) else {
+                    return Ok(());
+                };
+                let Some(request) = self.request(run, seen, council) else {
                     return Ok(());
                 };
                 self.guard.check()?;
                 let digests = (sha256(&request.title), sha256(&request.issue_body));
-                if let Err(error) = self.send(workspace, run, commit, request) {
+                if let Err(error) = self.send(workspace, record, commit, request) {
                     tracing::warn!(
                         project = %self.project.id,
                         run = %run,
@@ -649,6 +690,38 @@ impl Drafter<'_> {
             }
             Reading::Done { result } => {
                 let (to, reason, draft, transcript) = match result {
+                    DirectorResult::Council { .. } if record.council.is_some() => (
+                        DirectorState::LeftForPerson,
+                        Some(ASKED_TWICE.into()),
+                        None,
+                        None,
+                    ),
+                    DirectorResult::Council {
+                        question,
+                        choices,
+                        leaning,
+                        why,
+                    } => {
+                        let asked = Move {
+                            reason: Some(WAITS_FOR_THE_COUNCIL.into()),
+                            council: Some(DirectorQuestion {
+                                question: self.tracker.hide(&question),
+                                choices: choices
+                                    .iter()
+                                    .map(|choice| self.tracker.hide(choice))
+                                    .collect(),
+                                leaning,
+                                why: self.tracker.hide(&why),
+                                asked: CouncilAsked::default(),
+                                reason: None,
+                            }),
+                            ..Move::to(DirectorState::Waiting)
+                        };
+                        if self.write_text(run, from, asked, None)? {
+                            self.finished(run);
+                        }
+                        return Ok(());
+                    }
                     DirectorResult::Answer {
                         text,
                         citations,
@@ -758,8 +831,14 @@ impl Drafter<'_> {
     }
 }
 
-fn session_run(run: &RunId) -> String {
-    format!("{}-{}-d1", run.issue(), run.attempt())
+struct TooOld;
+
+const ASKED_TWICE: &str = "The director asked the council again after it decided.";
+
+fn session_run(record: &DirectorRecord) -> String {
+    let run = &record.run;
+    let session = if record.council.is_some() { 2 } else { 1 };
+    format!("{}-{}-d{session}", run.issue(), run.attempt())
 }
 
 fn cited(citation: &Cited) -> Option<DirectorCitation> {
@@ -839,6 +918,7 @@ pub fn draft_of(
             .map(|decision| decision.name().to_owned()),
         comment: record.comment.clone(),
         version: Some(version),
+        council: record.council.clone(),
     })
 }
 

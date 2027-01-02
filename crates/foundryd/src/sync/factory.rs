@@ -1907,6 +1907,7 @@ mod tests {
                     posted_by: None,
                     apps: Vec::new(),
                     refused_label: None,
+                    council: None,
                 }),
             }
         }

@@ -1,10 +1,10 @@
 use std::sync::{Arc, Mutex};
 
-use foundry_proto::director_thread::{DirectorAct, DirectorActionState};
+use foundry_proto::director_thread::{CouncilAsked, CouncilVote, DirectorAct, DirectorActionState};
 use foundry_proto::factory::{
     DirectorCitation, DirectorDecided, DirectorDecision, DirectorDraft, DirectorLearning,
-    DirectorRecord, DirectorState, DirectorStateName, DirectorStop, FactoryBody, IssueKey,
-    RunEvent, RunId,
+    DirectorQuestion, DirectorRecord, DirectorState, DirectorStateName, DirectorStop, FactoryBody,
+    IssueKey, RunEvent, RunId,
 };
 use foundry_proto::ids::MachineId;
 use foundry_proto::settings::Stamp;
@@ -101,6 +101,7 @@ pub struct Move {
     pub posted_by: Option<String>,
     pub apps: Vec<String>,
     pub refused_label: Option<String>,
+    pub council: Option<DirectorQuestion>,
 }
 
 impl Move {
@@ -115,6 +116,7 @@ impl Move {
             posted_by: None,
             apps: Vec::new(),
             refused_label: None,
+            council: None,
         }
     }
 }
@@ -227,6 +229,7 @@ impl DirectorRecords {
             posted_by: None,
             apps,
             refused_label: None,
+            council: None,
             run: new.run,
         };
         self.store(&mut store, record, None::<fn(Stamp) -> FactoryBody>)
@@ -333,6 +336,9 @@ impl DirectorRecords {
         if let Some(labeled_at) = to.refused_label {
             record.refused_label = Some(labeled_at);
         }
+        if let Some(council) = to.council {
+            record.council = Some(council);
+        }
         record.reason = to.reason;
         record.state = to.to;
         if record.state == DirectorState::Drafted && record.draft.is_none() {
@@ -393,6 +399,7 @@ impl DirectorRecords {
             decision: to.decision.map(|decision| self.hidden_decision(decision)),
             posted_by: to.posted_by.map(|login| self.hidden(&login)),
             apps: to.apps.iter().map(|app| self.hidden(app)).collect(),
+            council: to.council.map(|asked| hidden_question(asked, &self.hide)),
             ..to
         }
     }
@@ -446,6 +453,47 @@ impl DirectorRecords {
 }
 
 pub const DECIDED_SAMPLE: usize = 20;
+
+fn hidden_question(asked: DirectorQuestion, hide: &Hide) -> DirectorQuestion {
+    DirectorQuestion {
+        question: hide(&asked.question),
+        choices: asked.choices.iter().map(|choice| hide(choice)).collect(),
+        why: hide(&asked.why),
+        reason: asked.reason.as_deref().map(|reason| hide(reason)),
+        asked: CouncilAsked {
+            votes: asked
+                .asked
+                .votes
+                .into_iter()
+                .map(|vote| CouncilVote {
+                    why: hide(&vote.why),
+                    ..vote
+                })
+                .collect(),
+            ..asked.asked
+        },
+        ..asked
+    }
+}
+
+pub(crate) fn keep_question(
+    store: &mut Store,
+    me: MachineId,
+    hide: &Hide,
+    held: &StoredDirector,
+    asked: DirectorQuestion,
+) -> Result<Option<StoredDirector>, StoreError> {
+    let run = &held.record.run;
+    if held.owner != me || store.director_record(run)?.as_ref() != Some(held) {
+        return Ok(None);
+    }
+    let record = DirectorRecord {
+        council: Some(hidden_question(asked, hide)),
+        ..held.record.clone()
+    };
+    store.write_own_factory(me, FactoryBody::Director(record))?;
+    store.director_record(run)
+}
 
 pub fn newest_decided(
     store: &Store,
@@ -1864,6 +1912,7 @@ mod tests {
                 posted_by: None,
                 apps: Vec::new(),
                 refused_label: None,
+                council: None,
             };
             let (_, applied) = store
                 .lock()

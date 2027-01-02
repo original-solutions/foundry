@@ -823,6 +823,33 @@ pub struct DirectorRecord {
     pub apps: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub council: Option<DirectorQuestion>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct DirectorQuestion {
+    pub question: String,
+    pub choices: Vec<String>,
+    pub leaning: u32,
+    pub why: String,
+    #[serde(default)]
+    pub asked: crate::director_thread::CouncilAsked,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub reason: Option<String>,
+}
+
+impl DirectorQuestion {
+    pub fn open(&self) -> bool {
+        self.asked.decided.is_none() && self.reason.is_none()
+    }
+
+    pub fn chosen(&self) -> Option<&str> {
+        let place = usize::try_from(self.asked.decided?).ok()?.checked_sub(1)?;
+        self.choices.get(place).map(String::as_str)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2261,6 +2288,9 @@ pub struct HeldDraft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub council: Option<DirectorQuestion>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

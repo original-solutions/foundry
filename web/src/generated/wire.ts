@@ -84,6 +84,8 @@ export type DirectorMessage = { id: DirectorMessageId, place: Stamp, at: string,
 
 export type DirectorMessageId = string;
 
+export type DirectorQuestion = { question: string, choices: Array<string>, leaning: number, why: string, asked: CouncilAsked, reason?: string, };
+
 export type DirectorQuote = { event: Stamp, text: string, };
 
 export type DirectorReply = { message: DirectorMessageId, place: Stamp, at: string, work?: DirectorWork, actions?: Array<DirectorAct>, left?: number, follow_up?: boolean, decision?: CouncilPlace, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
@@ -126,7 +128,7 @@ export type HeldAnswer = { text: string, citations?: Array<HeldCitation>, learni
 
 export type HeldCitation = { "kind": "learning", number: number, } | { "kind": "read", path: string, } | { "kind": "issue" } | { "kind": "unknown" };
 
-export type HeldDraft = { kind: HeldDraftKind, state: string, reason?: string, machine?: string, questions?: string, answer?: HeldAnswer, retry?: HeldRetry, decision?: string, comment?: string, version?: number, };
+export type HeldDraft = { kind: HeldDraftKind, state: string, reason?: string, machine?: string, questions?: string, answer?: HeldAnswer, retry?: HeldRetry, decision?: string, comment?: string, version?: number, council?: DirectorQuestion, };
 
 export type HeldDraftKind = "needs_info" | "stuck_retry" | "unknown";
 

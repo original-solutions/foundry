@@ -261,6 +261,7 @@ fn held(run: &RunId, generation: u64, state: DirectorState) -> DirectorRecord {
         posted_by: None,
         apps: Vec::new(),
         refused_label: None,
+        council: None,
     }
 }
 
@@ -2476,6 +2477,7 @@ mod session {
 
     mod a_projects_own_responses;
     mod codex_builds;
+    mod council;
     mod director_thread;
 }
 

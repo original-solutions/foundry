@@ -1062,6 +1062,7 @@ mod the_issues_the_director_is_told {
                 posted_by: None,
                 apps: vec![],
                 refused_label: None,
+                council: None,
             }),
         }
     }
