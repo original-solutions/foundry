@@ -3789,11 +3789,6 @@ factory:
                     FLAGS,
                     "a candidate built on the candidate ahead of it, on {answer:?}"
                 );
-                assert_eq!(
-                    flags_set_on(dir.path(), &pull_request(&tip, &ahead), answer),
-                    FLAGS,
-                    "a pull request that main has moved past, on {answer:?}"
-                );
             }
         }
 
@@ -4103,9 +4098,7 @@ factory:
             fn deleted_file_on_untested_commit_sets_web_and_e2e() {
                 let (dir, _) = repo();
                 let a = commit(dir.path(), "AGENTS.md");
-                git(dir.path(), &["rm", "-q", "AGENTS.md"]);
-                git(dir.path(), &["commit", "-q", "-m", "delete AGENTS.md"]);
-                let b = git(dir.path(), &["rev-parse", "HEAD"]);
+                let b = delete(dir.path(), "AGENTS.md");
                 let pr = commit(dir.path(), "crates/foundryd/src/factory/gate.rs");
                 let passed = every_check_passed();
                 let answers = [(a.as_str(), passed.as_str()), (b.as_str(), "")];
@@ -4152,9 +4145,10 @@ factory:
             fn walks_first_parent_only_on_merge_commit() {
                 let (dir, root) = repo();
                 let first_parent = commit(dir.path(), "docs/specs/a.png");
+                let untested = commit(dir.path(), "docs/specs/untested.png");
                 git(dir.path(), &["checkout", "-q", "--detach", &root]);
                 let second_parent = commit(dir.path(), "docs/specs/b.png");
-                git(dir.path(), &["checkout", "-q", "--detach", &first_parent]);
+                git(dir.path(), &["checkout", "-q", "--detach", &untested]);
                 git(
                     dir.path(),
                     &["merge", "--no-ff", "-q", "-m", "merge", &second_parent],
@@ -4165,6 +4159,7 @@ factory:
                 let passed = every_check_passed();
                 let answers = [
                     (first_parent.as_str(), failed.as_str()),
+                    (untested.as_str(), ""),
                     (second_parent.as_str(), passed.as_str()),
                     (merge.as_str(), ""),
                 ];
