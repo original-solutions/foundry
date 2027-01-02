@@ -96,3 +96,15 @@ async fn a_restart_ends_the_seats_of_a_built_in_review_and_leaves_a_council_seat
     assert!(!f.state(council).is_some_and(SessionState::is_ended));
     assert_eq!(f.sessions.factory_sessions(project), [council]);
 }
+
+#[tokio::test]
+async fn the_seats_of_a_built_in_review_leave_the_session_limit_to_other_sessions() {
+    let f = Fx::new(IDLE).await;
+    let (workspace, project) = (WorkspaceId::random(), ProjectId::random());
+    for _ in 0..2 {
+        let seat = review_seat(&f, workspace, project).await;
+        shown(&f, seat).await;
+    }
+
+    assert_eq!(lock(&f.store).live_session_count(f.me).unwrap(), 0);
+}
