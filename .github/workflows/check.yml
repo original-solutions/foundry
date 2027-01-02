@@ -107,8 +107,8 @@ permissions:
 # so every commit on main and every queue candidate is checked to the end, and main and a candidate
 # at the same commit do not cancel each other.
 concurrency:
-  group: check-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}
-  cancel-in-progress: true
+  group: "check-${{ github.event.pull_request.number || (github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'chore(release): ') && github.ref) || format('{0}-{1}', github.ref, github.sha) }}"
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # No debug info in CI's builds: no test reads it, and it makes compiling and linking slower.
@@ -152,7 +152,7 @@ jobs:
           RELEASE_CFG_MODULES: daemon|tailscale|secrets
           CHECKS: changes|lint|test-build|test (1)|test (2)|test (3)|test (4)|release-cfg (1)|e2e|web|macos-check
         run: |
-          base='' head='' paths='' deleted='' all=false
+          base='' head='' compare_base='' paths='' deleted='' all=false
           unfinished() {
             sed -n 's/^pending //p' <<<"$checks"
             tr '|' '\n' <<<"$CHECKS" | while IFS= read -r name; do
@@ -164,24 +164,41 @@ jobs:
             # A queue candidate is one commit on top of the tip, or of the candidate before it.
             push:refs/heads/foundry-queue/*) base=$SHA^ head=$SHA ;;
           esac
-          # --no-renames lists a moved file's old path too.
-          if [ -z "$base" ] || [ -z "$head" ] ||
-            ! paths=$(git diff --name-only --no-renames -z "$base...$head" -- | tr '\0' '\n') ||
-            ! deleted=$(git diff --name-only --no-renames --diff-filter=D "$base...$head" --); then
+          if [ -z "$base" ] || [ -z "$head" ] || ! built_on=$(git merge-base "$base" "$head"); then
             echo "no base to compare with: every suite runs"
             all=true
-          # 15368 is GitHub Actions, the app whose checks the factory reads.
-          elif ! built_on=$(git merge-base "$base" "$head") ||
-            ! checks=$(gh api "repos/$GITHUB_REPOSITORY/commits/$built_on/check-runs?per_page=100&filter=latest&app_id=15368" \
-              --jq '.check_runs[] | (.conclusion // "pending") + " " + .name'); then
-            echo "the checks of the commit this is built on cannot be read: every suite runs"
-            all=true
-          elif grep -qvE '^(success|pending) ' <<<"$checks"; then
-            echo "a check did not pass, or none ran, on $built_on, which this is built on: every suite runs"
-            all=true
-          elif [ "$(git rev-parse -q --verify refs/remotes/origin/main || echo "$built_on")" = "$built_on" ] &&
-            [ -n "$(unfinished)" ]; then
-            echo "not every check has passed yet on main's tip $built_on, which this is built on: every suite runs"
+          else
+            candidate=$built_on
+            for ((i = 1; i <= 20; i++)); do
+              # 15368 is GitHub Actions, the app whose checks the factory reads.
+              if ! checks=$(gh api "repos/$GITHUB_REPOSITORY/commits/$candidate/check-runs?per_page=100&filter=latest&app_id=15368" \
+                --jq '.check_runs[] | (.conclusion // "pending") + " " + .name'); then
+                echo "the checks of $candidate cannot be read: every suite runs"
+                all=true
+                break
+              elif [ -n "$checks" ] && grep -qvE '^(success|pending|cancelled) ' <<<"$checks"; then
+                echo "a check failed on $candidate: every suite runs"
+                all=true
+                break
+              elif [ -z "$(unfinished)" ]; then
+                compare_base=$candidate
+                break
+              elif [ "$i" -eq 20 ]; then
+                echo "no commit in the last 20 first parents passed every check: every suite runs"
+                all=true
+                break
+              elif ! candidate=$(git rev-parse -q --verify "$candidate^1"); then
+                echo "no parent commit with passing checks: every suite runs"
+                all=true
+                break
+              fi
+            done
+          fi
+          # --no-renames lists a moved file's old path too.
+          if [ "$all" = false ] && { [ -z "$compare_base" ] ||
+            ! paths=$(git diff --name-only --no-renames -z "$compare_base...$head" -- | tr '\0' '\n') ||
+            ! deleted=$(git diff --name-only --no-renames --diff-filter=D "$compare_base...$head" --); }; then
+            echo "no base to compare with: every suite runs"
             all=true
           fi
           touches() { grep -qE "^($1)" <<<"$paths"; }
