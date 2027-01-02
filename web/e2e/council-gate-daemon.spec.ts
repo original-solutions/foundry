@@ -141,16 +141,18 @@ test("a council that is off leaves the pull request to review-gate", async () =>
   expect(factory.github.unknown).toEqual([]);
 });
 
-test("a second review that comes one pass late is caught, after the daemon starts again", async () => {
+test("a second build that the daemon starts one pass late is caught, after the daemon starts again", async () => {
   const { github } = factory;
   await factory.restart();
   let late = 0;
   await factory.twoPasses(REPO, () => {
     late += 1;
     onlyReviewGateDecided(alone);
-    github.comment(REPO, alone.pr, BUILDER, ofPull(github, alone, REVIEW)[0].body);
+    github.label(REPO, alone.issue, "factory:pr-open", OWNER, false);
+    github.label(REPO, alone.issue, "factory:ready", OWNER);
   });
   expect(late).toBe(1);
+  expect(alone.builds).toBe(2);
   expect(() => onlyReviewGateDecided(alone)).toThrow();
 });
 
