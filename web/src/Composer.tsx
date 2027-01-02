@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { accountsRead, agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexAccounts, codexPick, defaultAccount, defaultProvider, GROK_BUTTONS, GROK_DEFAULT_MODEL, GROK_SKILLS, grokAccounts, grokRefusal, noClaudeAccount, providerLabel, providerOn, sessionDefaults, startableCodex, startEffort, type SessionProvider } from "./accounts";
+import { accountsRead, agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexAccounts, codexPick, defaultAccount, defaultProvider, GROK_BUTTONS, GROK_DEFAULT_MODEL, GROK_SKILLS, grokAccounts, grokPick, grokRefusal, noClaudeAccount, providerLabel, providerOn, sessionDefaults, startableCodex, startEffort, type SessionProvider } from "./accounts";
 import { AddAccount, useAntigravitySignIn, Words, type AddAccountOpen } from "./AddAccount";
 import { ChevronIcon, ChevronUpIcon } from "./accountIcons";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
@@ -140,7 +140,7 @@ export function Composer({
   const provider = providerOn(on, draft.provider ?? unpicked);
   const antigravity = provider === "antigravity" ? on.agents.antigravity : undefined;
   const grok = provider === "grok" ? on.agents.grok : undefined;
-  const agent = antigravity ? antigravityPick(antigravity.models, draft.antigravityModel) : grok ? codexPick(undefined, draft.grokModel, draft.grokEffort) : provider === "codex" ? codexPick(on.agents.codex?.models, draft.codexModel, draft.codexEffort) : undefined;
+  const agent = antigravity ? antigravityPick(antigravity.models, draft.antigravityModel) : grok ? grokPick(grok.models, draft.grokModel, draft.grokEffort) : provider === "codex" ? codexPick(on.agents.codex?.models, draft.codexModel, draft.codexEffort) : undefined;
   const grokHeld = grok && runsOn !== undefined ? grokAccounts(accounts, runsOn) : [];
   const accountOn = (next: SessionProvider) => {
     const held = runsOn === undefined ? [] : next === "grok" ? grokAccounts(accounts, runsOn) : next === "codex" ? codexAccounts(runsOn, accounts, accountSettings) : [];

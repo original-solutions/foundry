@@ -204,6 +204,8 @@ export const providerOn = ({ agents }: AgentsOn, wanted: SessionProvider): Sessi
 
 export const antigravityPick = (reported: AgentHeldModel[] | undefined, model: string | undefined): CodexPick => ({ ...codexPick(reported, model, undefined), efforts: [] });
 
+export const grokPick = (reported: AgentHeldModel[] | undefined, model: string | undefined, effort: string | undefined): CodexPick => ({ ...codexPick(undefined, model, effort), models: (reported ?? []).map((m) => m.model) });
+
 export const antigravityPays = (machine: string) => `Google account on ${machine}`;
 
 function olderThan(version: string, least: string): boolean {
