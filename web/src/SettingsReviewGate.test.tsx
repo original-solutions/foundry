@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Project, ProjectFactory } from "./api";
 import { emptyState, type MachineView } from "./fleet";
 import { BUILT_IN_NOT_YET, REVIEW_PERSONAS_SINCE } from "./generated/limits";
+import type { CouncilGate } from "./generated/wire";
 import { gateView } from "./review-gate-fixtures";
 import { questionOf } from "./reviewGateApi";
 import { SettingsReviewGate } from "./SettingsReviewGate";
@@ -43,11 +44,11 @@ async function show({ view = gateView(), read = () => json(200, view), save = ()
     "POST /api/review-gate/settings": save,
     ...Object.fromEntries(Object.entries(configs).map(([id, reply]) => [`GET /api/projects/${id}/factory-config`, reply])),
   });
-  let put: (next: { shown?: boolean; seq?: number; factories?: Record<string, ProjectFactory> }) => void;
+  let put: (next: { shown?: boolean; seq?: number; factories?: Record<string, ProjectFactory>; gate?: CouncilGate }) => void;
   function Shell() {
-    const [now, setNow] = useState({ shown: true, seq: 1, factories });
+    const [now, setNow] = useState<{ shown: boolean; seq: number; factories: Record<string, ProjectFactory>; gate?: CouncilGate }>({ shown: true, seq: 1, factories });
     put = (next) => setNow((was) => ({ ...was, ...next }));
-    const state = { ...emptyState, synced: true, settings: { ...settings({ projects, project_factory: now.factories }), seq: now.seq }, ...(protocols && { protocols, protocol: REVIEW_PERSONAS_SINCE }) };
+    const state = { ...emptyState, synced: true, settings: { ...settings({ projects, project_factory: now.factories, ...(now.gate && { council: { gate: now.gate } }) }), seq: now.seq }, ...(protocols && { protocols, protocol: REVIEW_PERSONAS_SINCE }) };
     return now.shown && <SettingsReviewGate {...pageProps({ state, machines, here: "me" })} />;
   }
   await renderApp(<Shell />);
@@ -244,6 +245,36 @@ describe("when the settings change elsewhere", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(box("Security").value).toBe("Mine.");
   });
+
+  it("does not save over settings it could not read again, until a read and a look", async () => {
+    const theirs = gateView({ edited: { shared: "Theirs." } });
+    const daemon = await ready({ save: () => json(200, gateView({ edited: { shared: "Mine." } })) });
+    const saveButton = () => within(bar()!).getByRole<HTMLButtonElement>("button", { name: /^(Save|Look again)/ });
+    open("Shared rules");
+    type("Shared rules", "Mine.");
+    daemon.answer("GET /api/review-gate/settings", () => json(500, { error: "disk is gone" }));
+    await daemon.put({ seq: 2 });
+    const reason = await within(bar()!).findByText("These settings could not be read again. Press Try again at the top of the page before you save.");
+    expect(saveButton().disabled).toBe(true);
+    expect(saveButton().getAttribute("aria-describedby")).toBe(reason.id);
+    await save();
+    expect(posted(daemon.reads)).toEqual([]);
+    type("Shared rules", "Mine!");
+    expect(box("Shared rules").value).toBe("Mine!");
+
+    let answer: (reply: Response) => void = () => {};
+    daemon.answer("GET /api/review-gate/settings", () => new Promise<Response>((resolve) => (answer = resolve)));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await within(bar()!).findByText("Reading these settings again…")).toBeDefined();
+    expect(saveButton().disabled).toBe(true);
+    await act(async () => answer(await json(200, theirs)));
+    expect(await within(item("Shared rules")).findByText(MOVED)).toBeDefined();
+    expect(saveButton().textContent).toBe("Look again");
+    await act(async () => fireEvent.click(saveButton()));
+    expect(posted(daemon.reads)).toEqual([]);
+    await save();
+    expect(posted(daemon.reads)).toEqual([{ shared: "Mine!" }]);
+  });
 });
 
 describe("the projects the council replaced it for", () => {
@@ -302,6 +333,28 @@ describe("the projects the council replaced it for", () => {
     await act(async () => {});
     expect(panel()).toBeNull();
     expect(screen.queryByText(/Could not check/)).toBeNull();
+  });
+
+  it("says nothing of a project whose config is missing or does not load", async () => {
+    const without = (error: string) => () => json(200, { text: "", head: "h", branch: "main", errors: [{ message: error }] });
+    const daemon = await ready({
+      projects: ["a", "b", "c"].map(project),
+      factories: { a: factory(), b: factory(), c: factory() },
+      configs: { a: without("the .dw/config.yml on main is missing"), b: without("bad yaml"), c: () => json(409, { error: "no" }) },
+    });
+    expect(await screen.findByText("Could not check which review decides for name-c.")).toBeDefined();
+    expect(daemon.reads.filter(({ url }) => url.includes("factory-config"))).toHaveLength(3);
+    expect(panel()).toBeNull();
+  });
+
+  it("asks again when the fleet's council gate changes, for a project that follows it", async () => {
+    const daemon = await ready({ projects: [project("a"), project("b")], factories: { a: factory(), b: factory({ council_gate: "advises" }) }, configs: { a: config("review-gate"), b: config("shadow") } });
+    const asked = () => daemon.reads.flatMap(({ url }) => /projects\/(.)\/factory-config/.exec(url)?.[1] ?? []);
+    await waitFor(() => expect(asked()).toEqual(["a", "b"]));
+    daemon.answer("GET /api/projects/a/factory-config", config("council"));
+    await daemon.put({ gate: "decides" });
+    expect(await screen.findByRole("link", { name: "name-a" })).toBeDefined();
+    expect(asked()).toEqual(["a", "b", "a"]);
   });
 
   it("uses the stored answer when a project's config cannot be read, and says so when there is none", async () => {
