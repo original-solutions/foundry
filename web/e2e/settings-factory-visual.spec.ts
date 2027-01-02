@@ -68,7 +68,7 @@ const on = settingsTest({ frames: ["factory"], ...drawn(false) });
 const off = settingsTest({ frames: ["factory-off"], ...drawn(true) });
 
 const reference = {
-  remove: ["Build agent  →", "Related settings/Review Gate", "Related settings/arrow-up-right#3 of 3"],
+  remove: ["Build agent  →"],
   blank: ["Segmented"],
 };
 

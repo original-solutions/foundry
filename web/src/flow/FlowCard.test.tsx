@@ -13,10 +13,12 @@ import { heldUp, liveRun, ME } from "../test-fixtures";
 import { Shell, type ShellValue } from "../pages";
 import { fakeDaemon, json, renderApp, withFleet } from "../test-utils";
 import { button, primaryButton } from "../Modal";
+import { forgetExperiments, setExperiment } from "../experiments";
 import { FlowCard, Head } from "./FlowCard";
 import { clearFlowFilter, setFlowFilter } from "./filter";
 import { look } from "./look";
-import type { Column, FlowCard as Placed, FlowSession, FlowShadow, FlowTerminal } from "./place";
+import { COLUMNS, type Column, type FlowBoard, type FlowCard as Placed, type FlowSession, type FlowShadow, type FlowTerminal } from "./place";
+import { FlowBoardContext } from "./useFlowBoard";
 import { leadOf } from "./cardText";
 
 const NOW = 1_800_000_000_000;
@@ -2211,5 +2213,88 @@ describe("flow card waiting for the Director's token", () => {
     const row = within(show(waiting(), { machines: [studio, { ...forge, acting: false }] })).getByRole("status");
     expect(row.textContent).toContain("Waiting: the Director's token is not set on the acting coordinator");
     expect(row.textContent).not.toContain("forge");
+  });
+});
+
+describe("the names of what a card on the board unlocks", () => {
+  const waits = (issue: number, after: (number | { number: number; repo: string })[] = [42], extra: Partial<FactoryWaiting> = {}): Placed =>
+    readyCard({ issue, title: `issue ${issue}`, reason: "ready", run: null, blocked_by: after.map((ref) => (typeof ref === "number" ? { number: ref } : ref)), ...extra }, true);
+  const onBoard =
+    (next: Placed[]) =>
+    (ui: ReactNode): ReactNode => {
+      const columns = Object.fromEntries(COLUMNS.map((id) => [id, id === "next" ? next : []])) as unknown as FlowBoard["columns"];
+      return <FlowBoardContext.Provider value={{ columns, offBoard: [] }}>{ui}</FlowBoardContext.Provider>;
+    };
+  const building = () => runCard(liveRun(), "building");
+  const names = (card: HTMLElement) => within(card).queryByRole("list", { name: /^Unlocked by/ });
+  const lines = (card: HTMLElement) => within(names(card)!).getAllByRole("listitem").map((line) => line.textContent);
+
+  beforeEach(() => {
+    localStorage.clear();
+    forgetExperiments();
+    setExperiment("unlocks", true);
+  });
+
+  afterEach(() => forgetExperiments());
+
+  it.each([
+    ["Need you", () => held(heldUp({ kind: "stuck" }))],
+    ["Building", building],
+    ["Gate", () => runCard(liveRun({ step: "gate" }), "gate")],
+    ["Ready for merge", () => runCard(liveRun({ step: "pr-open" }), "merge")],
+  ])("lists them in %s directly under the title, with the pill in the head", async (_, card) => {
+    const shown = await showNeed(card(), { wrap: onBoard([waits(2, [42, 9]), waits(3), waits(4, [9])]) });
+    expect(within(shown).getByRole("list", { name: "Unlocked by #42" })).toBe(names(shown));
+    expect(lines(shown)).toEqual(["#3issue 3", "#2issue 2still after #9"]);
+    expect(within(names(shown)!).getByRole("link", { name: "#3" }).getAttribute("href")).toBe("https://github.com/o/r/issues/3");
+    const title = within(shown).getByRole("heading", { level: 3 });
+    expect(title.nextElementSibling?.contains(names(shown))).toBe(true);
+    const pill = within(shown).getByText("unlocks 2");
+    expect(title.previousElementSibling?.contains(pill)).toBe(true);
+  });
+
+  it("shows five, then the rest on a press that leaves the focus on the sixth", () => {
+    const card = show(building(), { wrap: onBoard([1, 2, 3, 4, 5, 6, 7].map((issue) => waits(issue))) });
+    expect(within(card).getByText("unlocks 7")).toBeDefined();
+    expect(lines(card)).toHaveLength(5);
+    fireEvent.click(within(card).getByRole("button", { name: "2 more" }));
+    expect(lines(card)).toHaveLength(7);
+    expect(document.activeElement?.textContent).toBe("#6");
+    expect(within(card).queryByRole("button", { name: /more$/ })).toBeNull();
+  });
+
+  it("leaves out a postponed issue and another project's, and shows nothing when none is left", () => {
+    const other: Placed = { ...waits(8, [{ number: 42, repo: "o/r" }]), key: "p1#8", project: "p1" };
+    const card = show(building(), { wrap: onBoard([waits(7, [42], { postponed: true }), other]) });
+    expect(names(card)).toBeNull();
+    expect(within(card).queryByText(/^unlocks/)).toBeNull();
+  });
+
+  it("neither picks the card nor opens it on a press in the list, and still does on the rest", () => {
+    const onPick = vi.fn();
+    const ui = <FlowCard card={building()} now={NOW} projects={projects} machines={[studio]} typical={undefined} onPick={onPick} />;
+    render(<QueryClientProvider client={client()}>{onBoard([1, 2, 3, 4, 5, 6].map((issue) => waits(issue)))(ui)}</QueryClientProvider>);
+    const card = screen.getByRole("article");
+    fireEvent.click(names(card)!);
+    fireEvent.click(within(card).getByText("issue 1"));
+    fireEvent.click(within(card).getByRole("link", { name: "#1" }));
+    fireEvent.click(within(card).getByRole("button", { name: "1 more" }));
+    expect(onPick).not.toHaveBeenCalled();
+    fireEvent.click(within(card).getByRole("heading", { level: 3 }));
+    expect(onPick).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps what merging unlocks on a Ready for merge card, which counts only what can then start", () => {
+    const prUrl = "https://github.com/o/r/pull/77";
+    const card = () => show(runCard(liveRun({ step: "pr-open", pr_url: prUrl }), "merge", { prUrl }), { wrap: onBoard([waits(2, [42, 9]), waits(3)]) });
+    const on = card();
+    expect(within(on).getByText("Merging unlocks 1 issue")).toBeDefined();
+    expect(lines(on)).toHaveLength(2);
+    cleanup();
+    setExperiment("unlocks", false);
+    const off = card();
+    expect(within(off).getByText("Merging unlocks 1 issue")).toBeDefined();
+    expect(names(off)).toBeNull();
+    expect(within(off).queryByText(/^unlocks/)).toBeNull();
   });
 });

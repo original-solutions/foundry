@@ -623,6 +623,20 @@ pub(crate) fn codex_behind(
     behind(Runs::Agent(Provider::Codex), held, me, protocols, needs)
 }
 
+pub(super) fn built_in_review_behind(
+    held: &SharedSettings,
+    me: MachineId,
+    protocols: &BTreeMap<MachineId, u16>,
+) -> Option<String> {
+    behind(
+        Runs::BuiltInReview,
+        held,
+        me,
+        protocols,
+        BUILT_IN_REVIEW_SINCE,
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Runs {
     Agent(Provider),
@@ -686,15 +700,7 @@ fn review_gate_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Opt
     )
     .or_else(|| {
         (change.built_in == Some(true))
-            .then(|| {
-                behind(
-                    Runs::BuiltInReview,
-                    held,
-                    facts.me,
-                    &facts.protocols,
-                    BUILT_IN_REVIEW_SINCE,
-                )
-            })
+            .then(|| built_in_review_behind(held, facts.me, &facts.protocols))
             .flatten()
     })
     .or_else(|| {

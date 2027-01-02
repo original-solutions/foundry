@@ -54,7 +54,7 @@ type Proposing = Pick<MutationState<ConfigProposed, Error, Proposal>, "status" |
 
 const proposeKey = (project: string) => ["factory-config-propose", project];
 
-async function readFactoryConfig(project: string): Promise<FactoryConfig> {
+export async function readFactoryConfig(project: string): Promise<FactoryConfig> {
   const json = await get(configPath(project));
   if (typeof json.text !== "string" || typeof json.head !== "string" || typeof json.branch !== "string") throw new Error("This daemon gives no factory config.");
   return {

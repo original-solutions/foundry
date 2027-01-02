@@ -114,15 +114,15 @@ test("the built-in review finds an action, the builder fixes it, and the next re
   github.addIssue(REPO, ISSUE, "A second text", `## Outcome\n\nA second text\n\n## Acceptance criteria\n\n- [ ] ${CRITERION}\n`, OWNER);
   github.label(REPO, ISSUE, "factory:ready", OWNER);
 
-  await expect.poll(() => comments(github)[0]?.body ?? "", { timeout: 200_000 }).toContain("score **4/5** · round 1");
+  await factory.advancing(() => expect.poll(() => comments(github)[0]?.body ?? "", { timeout: 200_000 }).toContain("score **4/5** · round 1"));
   expect(comments(github)[0].body).toContain(FOUND.title);
   expect(github.threads).toHaveLength(1);
   expect(github.threads[0]).toMatchObject({ path: "README.md", line: 2, number: PR });
   expect(github.threads[0].body).toContain(FOUND.scenario);
 
-  await expect.poll(() => comments(github)[0].body, { timeout: 200_000 }).toContain("score **5/5** · round 2");
+  await factory.advancing(() => expect.poll(() => comments(github)[0].body, { timeout: 200_000 }).toContain("score **5/5** · round 2"));
   await expect.poll(() => outcomes(2), { timeout: 30_000 }).toMatchObject({ security: "finished", checker: "finished" });
-  await expect.poll(() => github.labels(REPO, ISSUE), { timeout: 60_000 }).toContain("factory:pr-open");
+  await factory.advancing(() => expect.poll(() => github.labels(REPO, ISSUE), { timeout: 60_000 }).toContain("factory:pr-open"));
   expect(github.pull(REPO, PR)?.draft).toBe(false);
   expect(comments(github)).toHaveLength(1);
 
