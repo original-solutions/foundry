@@ -8,11 +8,13 @@ use super::session_job::{
     self, Heard, Kind, Reader, Running, SessionHost, cleared_unless_held, first_lines,
     holds_result, write_new, write_result,
 };
-use crate::factory::director::{self, Citation, Comment, Learning, Outcome, PullRequest, Request};
+use crate::factory::director::{
+    self, Citation, Comment, Council, Learning, Outcome, PullRequest, Request,
+};
 use crate::factory::gate;
 use crate::factory::job_failure::JobFailure;
 use crate::factory::messages::Message;
-use crate::factory::worker::{DirectorCitation, DirectorResult, DirectorStart};
+use crate::factory::worker::{DirectorCitation, DirectorCouncil, DirectorResult, DirectorStart};
 use crate::secrets::redact;
 use crate::sessions::factory::ArbiterStart;
 use crate::sessions::{SessionError, Sessions};
@@ -113,8 +115,27 @@ fn result(outcome: Outcome) -> DirectorResult {
             learnings: Vec::new(),
             transcript: None,
         },
+        Outcome::Council {
+            question,
+            choices,
+            leaning,
+            why,
+        } => DirectorResult::Council {
+            question,
+            choices,
+            leaning,
+            why,
+        },
         Outcome::Person { reason } => DirectorResult::Person { reason },
     }
+}
+
+fn council(asked: Option<&DirectorCouncil>) -> Option<Council<'_>> {
+    asked.map(|asked| match asked {
+        DirectorCouncil::First => Council::First,
+        DirectorCouncil::Unranked => Council::Unranked,
+        DirectorCouncil::Decided { question, choice } => Council::Decided { question, choice },
+    })
 }
 
 fn failed(failure: JobFailure) -> DirectorResult {
@@ -257,6 +278,13 @@ impl Job {
             hidden(&asked.issue_body),
             hidden(&asked.question),
         );
+        let decided = asked.council.clone().map(|council| match council {
+            DirectorCouncil::Decided { question, choice } => DirectorCouncil::Decided {
+                question: hidden(&question),
+                choice: hidden(&choice),
+            },
+            other => other,
+        });
         Files {
             head: self.start.head.clone(),
             run: self.start.run.clone(),
@@ -270,6 +298,7 @@ impl Job {
                     .map(|(title, body, paths)| PullRequest { title, body, paths }),
                 question: &question,
                 learnings: &learnings,
+                council: council(decided.as_ref()),
             }),
         }
     }
@@ -281,7 +310,7 @@ impl Job {
             effort: self.start.effort.clone(),
         };
         let first = Message {
-            line: director::first_message(),
+            line: director::first_message(council(self.start.request.council.as_ref())),
             body: None,
         };
         let (message, path) = match self.reader.hear(start, first).await {
@@ -304,8 +333,10 @@ impl Job {
             .map(|l| l.number)
             .collect();
         let root = worktree.to_path_buf();
+        let asked = self.start.request.council.clone();
         let checked = tokio::task::spawn_blocking(move || {
             let outcome = director::answer(&redact(&message));
+            let outcome = director::allowed(outcome, council(asked.as_ref()));
             director::check(outcome, &numbers, |path| in_worktree(&root, path))
         })
         .await;
@@ -545,6 +576,7 @@ mod tests {
                     paths: vec!["src/a.rs".into(), format!("src/{SECRET}")],
                 }),
                 question: format!("Left or right? {SECRET}"),
+                council: None,
                 learnings: vec![
                     DirectorLearning {
                         number: 3,
@@ -641,6 +673,72 @@ mod tests {
             );
         }
 
+        fn told(council: DirectorCouncil) -> DirectorStart {
+            let mut start = start();
+            start.request.council = Some(council);
+            start
+        }
+
+        fn asking() -> String {
+            "question: Left or right?\nchoice: Left\nchoice: Right\nleaning: 2\nwhy: It is shorter.\nFACTORY-DIRECTOR: council\n".into()
+        }
+
+        #[tokio::test]
+        async fn a_session_told_to_ask_first_gives_its_question_and_never_an_answer() {
+            let asks = rig(Script::EndsWith(asking()));
+            assert_eq!(
+                asks.result(told(DirectorCouncil::First)).await,
+                DirectorResult::Council {
+                    question: "Left or right?".into(),
+                    choices: vec!["Left".into(), "Right".into()],
+                    leaning: 2,
+                    why: "It is shorter.".into(),
+                }
+            );
+            assert_eq!(
+                asks.host.started.lock().unwrap()[0].2.line,
+                crate::factory::director::first_message(Some(Council::First))
+            );
+
+            let answers = rig(Script::EndsWith(passing()));
+            assert_eq!(
+                answers.result(told(DirectorCouncil::First)).await,
+                person("the director answered before the council was asked")
+            );
+        }
+
+        #[tokio::test]
+        async fn a_session_told_the_councils_choice_reads_it_with_no_secret() {
+            let rig = rig(Script::EndsWith(passing()));
+            let result = rig
+                .result(told(DirectorCouncil::Decided {
+                    question: format!("Which way? {SECRET}"),
+                    choice: format!("Go left {SECRET}"),
+                }))
+                .await;
+
+            assert!(
+                matches!(result, DirectorResult::Answer { .. }),
+                "{result:?}"
+            );
+            let started = rig.host.started.lock().unwrap();
+            assert_eq!(
+                started[0].2.line,
+                crate::factory::director::first_message(Some(Council::Decided {
+                    question: "",
+                    choice: "",
+                }))
+            );
+            let body = rig.file(BODY_PATH);
+            let decision = body
+                .split_once("## The council's decision")
+                .unwrap_or_else(|| panic!("no decision in {body}"))
+                .1;
+            assert!(decision.contains("Which way?"), "{decision}");
+            assert!(decision.contains("Go left"), "{decision}");
+            assert!(!body.contains("pw0123secret"), "{body}");
+        }
+
         #[tokio::test]
         async fn an_older_coordinators_other_comments_never_reach_the_body_file() {
             let rig = rig(Script::EndsWith(passing()));
@@ -670,7 +768,7 @@ mod tests {
             assert_eq!(
                 *first,
                 Message {
-                    line: crate::factory::director::first_message(),
+                    line: crate::factory::director::first_message(None),
                     body: None,
                 }
             );

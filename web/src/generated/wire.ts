@@ -84,6 +84,8 @@ export type DirectorMessage = { id: DirectorMessageId, place: Stamp, at: string,
 
 export type DirectorMessageId = string;
 
+export type DirectorQuestion = { question: string, choices: Array<string>, leaning: number, why: string, asked: CouncilAsked, reason?: string, };
+
 export type DirectorQuote = { event: Stamp, text: string, };
 
 export type DirectorReply = { message: DirectorMessageId, place: Stamp, at: string, work?: DirectorWork, actions?: Array<DirectorAct>, left?: number, follow_up?: boolean, decision?: CouncilPlace, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
@@ -126,7 +128,7 @@ export type HeldAnswer = { text: string, citations?: Array<HeldCitation>, learni
 
 export type HeldCitation = { "kind": "learning", number: number, } | { "kind": "read", path: string, } | { "kind": "issue" } | { "kind": "unknown" };
 
-export type HeldDraft = { kind: HeldDraftKind, state: string, reason?: string, machine?: string, questions?: string, answer?: HeldAnswer, retry?: HeldRetry, decision?: string, comment?: string, version?: number, };
+export type HeldDraft = { kind: HeldDraftKind, state: string, reason?: string, machine?: string, questions?: string, answer?: HeldAnswer, retry?: HeldRetry, decision?: string, comment?: string, version?: number, council?: DirectorQuestion, };
 
 export type HeldDraftKind = "needs_info" | "stuck_retry" | "unknown";
 
@@ -230,7 +232,7 @@ export type Project = { id: ProjectId, name: string, repo: string, login?: strin
 
 export type ProjectDefaults = { login: string, on: boolean, priority: Priority, };
 
-export type ProjectFactory = { on: boolean, logins: Array<string>, login?: string, paused: boolean, priority: Priority, arbiter?: string, director?: string, machines?: Array<MachineId>, merge_queue?: MergeQueue, release_manager?: boolean, model?: string, effort?: string, builder?: string, follows?: Follows, council_gate?: CouncilGate, director_responses?: DirectorResponses, };
+export type ProjectFactory = { on: boolean, logins: Array<string>, login?: string, paused: boolean, priority: Priority, arbiter?: string, director?: string, machines?: Array<MachineId>, merge_queue?: MergeQueue, release_manager?: boolean, model?: string, effort?: string, builder?: string, follows?: Follows, council_gate?: CouncilGate, director_responses?: DirectorResponses, council_first?: boolean, };
 
 export type ProjectHost = { on: boolean, paused: boolean, login: string, } & ({ "kind": "vims" } & VimsOptions);
 

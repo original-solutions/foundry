@@ -25,6 +25,7 @@ import { type AllowedChoice, allowedChoices, allowedLine, BUILDER_HELP, BUILDER_
 import { AddProjectForm, RemoveButtons, RemoveRefusal, RenameForm, RenameRefusal } from "./ProjectForms";
 import { ArrowIcon16, BranchIcon, GitHubIcon17, InheritIcon, LayersIcon20, MoreIcon18, ResetIcon14 } from "./projectIcons";
 import { MergeQueueBlock } from "./ProjectMergeQueue";
+import { ProjectCouncilFirst } from "./ProjectCouncilFirst";
 import { ProjectNote } from "./ProjectNote";
 import { ChildRows, hasRuns } from "./ProjectRuns";
 import { claimsWork, counted, lacksConfig, problemsOf, projectStatus, rowSettings, settingOn, type StatusWords } from "./projectStatus";
@@ -842,6 +843,7 @@ function ProjectSections({ project: p, draft, state, machines, className }: Proj
   const noteFor = (...keys: string[]) => <ProjectNote projectId={p.id} keys={keys} draft={draft} />;
   return (
     <div data-testid="project-sections" className={`@container space-y-4 text-sm [&>*]:overflow-hidden [&>*]:rounded-xl [&>*]:bg-(--set-card) [&>*]:outline-1 [&>*]:outline-offset-[-0.5px] [&>*]:outline-(--set-border) [&>*]:outline-solid [&>*>*]:border-y-0! ${className}`}>
+      {saved && <ProjectCouncilFirst project={p} draft={draft} />}
       <div>
         <table aria-label={`Runs for ${p.name}`} className="w-full table-fixed border-collapse text-left text-sm">
           <colgroup className="@max-3xl:hidden">

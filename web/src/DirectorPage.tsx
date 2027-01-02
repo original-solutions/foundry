@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Fragment, useId, useState, type ReactNode } from "react";
 import { ApiError, directorThread, directorWork, isNotCarried, isOffline, sendDirectorMessage, type DirectorThreadEntry, type IssueKey } from "./api";
-import { choiceOf, voterOf } from "./councilVote";
+import { CouncilQuestion } from "./CouncilQuestion";
 import { DirectorProposals } from "./DirectorProposals";
 import { inRepo, issueShown, issueUrl, parseRun } from "./factory";
 import { DIRECTOR_MESSAGE_LIMIT, DIRECTOR_MOST_ACTIONS } from "./generated/limits";
@@ -294,42 +294,21 @@ function Action({ line, machines }: { line: DirectorActionLine; machines: Props[
 
 function Council({ act, asked }: { act: Extract<DirectorAct, { do: "council" }>; asked: DirectorActionLine["council"] }) {
   const { question, choices, leaning, why, issues = [], runs = [] } = act;
-  const votes = asked?.votes ?? [];
   return (
     <div className="flex flex-col gap-1 break-words text-neutral-400">
-      <p className="whitespace-pre-line text-neutral-200">{question}</p>
-      <ul aria-label="Choices">
-        {choices.map((_, at) => (
-          <li key={at}>{choiceOf(choices, at + 1)}</li>
-        ))}
-      </ul>
-      <p className="whitespace-pre-line">{`The Director leans to: ${choices[leaning - 1] ?? choiceOf(choices, leaning)}. ${why}`}</p>
-      {issues.length + runs.length > 0 && (
-        <p className="flex flex-wrap gap-x-2">
-          About
-          {issues.map(({ repo, issue }) => (
-            <IssueAt key={`${repo}#${issue}`} repo={repo} issue={issue} />
-          ))}
-          {runs.map((run) => (
-            <RunAt key={run} run={run} />
-          ))}
-        </p>
-      )}
-      {votes.length > 0 && (
-        <ul aria-label="Votes" className="flex flex-col gap-1 border-l-2 border-neutral-800 pl-3">
-          {votes.map((vote) => (
-            <li key={vote.member}>
-              <p className="flex flex-wrap gap-x-2">
-                <span>{vote.member}</span>
-                <span className="min-w-0 break-words">{voterOf(vote)}</span>
-                <span className="min-w-0 break-words text-neutral-200">{choiceOf(choices, vote.choice)}</span>
-              </p>
-              <p className="whitespace-pre-line">{vote.why}</p>
-            </li>
-          ))}
-        </ul>
-      )}
-      {asked?.decided !== undefined && <p className="text-neutral-200">{`The council decided: ${choiceOf(choices, asked.decided)}`}</p>}
+      <CouncilQuestion question={question} choices={choices} leaning={leaning} why={why} asked={asked} strong="text-neutral-200" rule="border-neutral-800 pl-3">
+        {issues.length + runs.length > 0 && (
+          <p className="flex flex-wrap gap-x-2">
+            About
+            {issues.map(({ repo, issue }) => (
+              <IssueAt key={`${repo}#${issue}`} repo={repo} issue={issue} />
+            ))}
+            {runs.map((run) => (
+              <RunAt key={run} run={run} />
+            ))}
+          </p>
+        )}
+      </CouncilQuestion>
     </div>
   );
 }

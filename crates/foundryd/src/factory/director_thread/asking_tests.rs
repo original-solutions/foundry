@@ -1190,3 +1190,274 @@ mod what_it_is_about {
         assert_eq!(rig.threads.questions().len(), 1);
     }
 }
+
+mod a_draft {
+    use foundry_proto::factory::{DirectorRecord, DirectorState, DirectorStop, FactoryBody, RunId};
+
+    use super::*;
+
+    const ASKED: &str = "Which colour does the flag take?";
+
+    fn run(issue: u64) -> RunId {
+        RunId::new(REPO, issue, 1).unwrap()
+    }
+
+    fn put(rig: &Rig, issue: u64, change: impl FnOnce(&mut DirectorRecord)) {
+        let mut store = rig.store.lock().unwrap();
+        let held = store.director_record(&run(issue)).unwrap();
+        let mut record = held.map_or_else(
+            || DirectorRecord {
+                run: run(issue),
+                generation: 1,
+                stop: DirectorStop::NeedsInfo {
+                    mode: NeedsInfoMode::Draft,
+                },
+                title_digest: "a".repeat(64),
+                body_digest: "b".repeat(64),
+                approved_at: format_ts(T0),
+                approved_by: "tom".into(),
+                state: DirectorState::Waiting,
+                reason: Some("Waits for the council.".into()),
+                draft: None,
+                comment: None,
+                decision: None,
+                decided: None,
+                posted_by: None,
+                apps: vec![],
+                refused_label: None,
+                council: Some(DirectorQuestion {
+                    question: format!("{ASKED} ({issue})"),
+                    choices: vec!["Green".into(), "Amber".into()],
+                    leaning: 2,
+                    why: LEANING.into(),
+                    asked: CouncilAsked::default(),
+                    reason: None,
+                }),
+            },
+            |held| held.record,
+        );
+        change(&mut record);
+        store
+            .write_own_factory(machine(1), FactoryBody::Director(record))
+            .unwrap();
+    }
+
+    fn drafted(issues: &[u64]) -> Rig {
+        let rig = Rig::new();
+        drafts_wait(&rig, issues);
+        rig
+    }
+
+    fn drafts_wait(rig: &Rig, issues: &[u64]) {
+        rig.set(|settings| settings.director.needs_info = NeedsInfoMode::Draft);
+        for issue in issues {
+            put(rig, *issue, |_| {});
+        }
+    }
+
+    fn held(rig: &Rig, issue: u64) -> (DirectorState, DirectorQuestion) {
+        let store = rig.store.lock().unwrap();
+        let record = store.director_record(&run(issue)).unwrap().unwrap().record;
+        (record.state, record.council.unwrap())
+    }
+
+    fn briefs(rig: &Rig) -> Vec<String> {
+        let asked = rig.threads.questions();
+        asked.into_iter().map(|(_, asked)| asked.brief).collect()
+    }
+
+    fn asked_about(rig: &Rig) -> Vec<u64> {
+        briefs(rig)
+            .iter()
+            .map(|brief| {
+                (1..100)
+                    .find(|issue| brief.contains(&format!("{ASKED} ({issue})")))
+                    .unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn its_question_goes_once_to_every_member_without_the_leaning() {
+        let mut rig = drafted(&[7]);
+        for _ in 0..3 {
+            rig.tick();
+        }
+
+        let asked = rig.threads.questions();
+        assert_eq!(asked.len(), 1);
+        let start = &asked[0].1;
+        assert_eq!(start.key, draft_key(&run(7).to_string()));
+        assert_eq!(
+            (start.project, start.choices, start.members.len()),
+            (project(), 2, 3)
+        );
+        for said in [ASKED, "1. Green", "2. Amber", "acme/app#7"] {
+            assert!(start.brief.contains(said), "{said}: {}", start.brief);
+        }
+        assert!(!start.brief.contains(LEANING), "{}", start.brief);
+        assert!(rig.records().is_empty());
+    }
+
+    #[test]
+    fn a_choice_every_member_makes_is_kept_on_it_and_only_the_pass_moves_it() {
+        let mut rig = drafted(&[7]);
+        rig.tick();
+        rig.hears(answered([Some(1); 3]));
+
+        let (state, question) = held(&rig, 7);
+        assert_eq!(state, DirectorState::Waiting);
+        assert_eq!(question.chosen(), Some("Green"));
+        assert_eq!(question.asked.votes.len(), 3);
+        assert_eq!(question.reason, None);
+        assert_eq!(rig.threads.question_hold(), None);
+        rig.tick();
+        assert_eq!(rig.threads.questions().len(), 1);
+    }
+
+    #[test]
+    fn a_council_that_does_not_decide_says_why_and_keeps_each_vote() {
+        for (read, said, votes) in [
+            (answered([Some(1), Some(1), Some(2)]), SPLIT.to_owned(), 3),
+            (
+                answered([Some(1), Some(1), None]),
+                TO_A_PERSON.to_owned(),
+                3,
+            ),
+            (
+                QuestionRead::CouldNotRun {
+                    reason: "Member 01 did not answer".into(),
+                    votes: vec![],
+                },
+                "The council could not answer: Member 01 did not answer.".to_owned(),
+                0,
+            ),
+        ] {
+            let mut rig = drafted(&[7]);
+            rig.tick();
+            rig.hears(read);
+
+            let (_, question) = held(&rig, 7);
+            assert_eq!(question.reason, Some(said));
+            assert_eq!(question.chosen(), None);
+            assert!(!question.open());
+            assert_eq!(question.asked.votes.len(), votes);
+            assert_eq!(rig.threads.question_hold(), None);
+        }
+    }
+
+    #[test]
+    fn it_rests_while_the_director_answers_no_questions_and_is_asked_again_after() {
+        type Change = fn(&mut SharedSettings);
+        let pause: (Change, Change) = (|s| s.director.paused = true, |s| s.director.paused = false);
+        let off: (Change, Change) = (
+            |s| s.director.needs_info = NeedsInfoMode::Off,
+            |s| s.director.needs_info = NeedsInfoMode::Draft,
+        );
+        for (stop, go) in [pause, off] {
+            let mut rig = drafted(&[7]);
+            rig.tick();
+            rig.set(stop);
+            rig.tick();
+
+            let key = draft_key(&run(7).to_string());
+            let stopped: Vec<_> = rig
+                .threads
+                .stopped()
+                .into_iter()
+                .map(|ask| ask.key)
+                .collect();
+            assert_eq!(stopped, [key]);
+            assert_eq!(rig.threads.question_hold(), None);
+            let (state, question) = held(&rig, 7);
+            assert_eq!(state, DirectorState::Waiting);
+            assert!(question.open());
+            assert_eq!(question.asked, CouncilAsked::default());
+            rig.tick();
+            assert_eq!(rig.threads.questions().len(), 1);
+
+            rig.pass(90);
+            rig.set(go);
+            rig.tick();
+            assert_eq!(rig.threads.questions().len(), 2);
+            rig.hears(answered([Some(2); 3]));
+            assert_eq!(held(&rig, 7).1.chosen(), Some("Amber"));
+        }
+    }
+
+    #[test]
+    fn a_run_that_left_the_wait_stops_its_council_and_the_next_one_is_asked() {
+        let mut rig = drafted(&[7, 8]);
+        rig.tick();
+        put(&rig, 7, |record| record.state = DirectorState::Left);
+        rig.tick();
+
+        assert_eq!(rig.threads.stopped().len(), 1);
+        assert_eq!(asked_about(&rig), [7, 8]);
+        assert_eq!(held(&rig, 7).0, DirectorState::Left);
+        assert_eq!(held(&rig, 7).1.chosen(), None);
+    }
+
+    #[test]
+    fn a_council_that_runs_is_not_overtaken_by_a_question_from_the_conversation() {
+        let mut rig = drafted(&[7]);
+        rig.tick();
+        rig.asks(1, &[question("Retry it?")]);
+        rig.tick();
+        assert_eq!(asked_about(&rig), [7]);
+
+        rig.hears(answered([Some(1); 3]));
+        rig.tick();
+        let briefs = briefs(&rig);
+        assert_eq!(briefs.len(), 2);
+        assert!(briefs[1].contains("Retry it?"));
+    }
+
+    #[test]
+    fn a_question_whose_hour_began_is_asked_before_one_that_came_later() {
+        let mut rig = drafted(&[7, 8]);
+        rig.threads
+            .on_question_place(QuestionPlace::Waits("Every slot is used.".into()));
+        rig.tick();
+        rig.tick();
+        assert!(held(&rig, 7).1.asked.turn_at.is_some());
+        assert_eq!(held(&rig, 8).1.asked.turn_at, None);
+
+        rig.threads.on_question_place(QuestionPlace::On(machine(1)));
+        rig.tick();
+        assert_eq!(asked_about(&rig), [7]);
+    }
+
+    #[test]
+    fn a_coordinator_that_restarts_asks_by_the_same_key() {
+        let mut rig = drafted(&[7]);
+        rig.tick();
+        rig.restarts();
+        rig.hears(answered([Some(1); 3]));
+
+        let keys: Vec<_> = rig
+            .threads
+            .questions()
+            .into_iter()
+            .map(|(_, asked)| asked.key)
+            .collect();
+        assert!(keys.iter().all(|key| *key == keys[0]), "{keys:?}");
+        assert_eq!(held(&rig, 7).1.chosen(), Some("Green"));
+    }
+
+    #[test]
+    fn a_secret_in_what_a_member_says_is_not_kept() {
+        let mut rig = Rig::hiding(hiding(SECRET));
+        drafts_wait(&rig, &[7]);
+        rig.tick();
+        let mut told = vote("Member 01", Some(1));
+        told.why = format!("It is {SECRET}.");
+        rig.hears(QuestionRead::Answered {
+            votes: vec![told, vote("Member 02", Some(1)), vote("Member 03", Some(1))],
+        });
+
+        let (_, question) = held(&rig, 7);
+        assert_eq!(question.chosen(), Some("Green"));
+        assert!(!serde_json::to_string(&question).unwrap().contains(SECRET));
+    }
+}

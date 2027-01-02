@@ -10,6 +10,7 @@ export const keyMachines = (id: string) => `${id}:machines`;
 export const keyModel = (id: string) => `${id}:model`;
 export const keyEffort = (id: string) => `${id}:effort`;
 export const keyBuilder = (id: string) => `${id}:builder`;
+export const keyCouncilFirst = (id: string) => `${id}:council_first`;
 export const keyCouncil = (id: string) => `${id}:council_gate`;
 export const FLEET_MODEL = "fleet:model";
 export const FLEET_EFFORT = "fleet:effort";
@@ -87,7 +88,7 @@ export interface ProjectRefusal extends Refusal {
 
 export const queueKeys = (id: string) => [keyMergeQueue(id), keyReleaseManager(id)];
 export const followKeys = (id: string) => FOLLOWED.map((setting) => keyFollows(id, setting));
-export const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPriority(id), keyDirector(id), keyMachines(id), keyModel(id), keyEffort(id), keyBuilder(id), keyCouncil(id), ...followKeys(id), ...queueKeys(id)];
+export const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPriority(id), keyDirector(id), keyMachines(id), keyModel(id), keyEffort(id), keyBuilder(id), keyCouncil(id), keyCouncilFirst(id), ...followKeys(id), ...queueKeys(id)];
 export const hostKeys = (id: string) => [keyVims(id), keyTemplate(id), keyGate(id)];
 
 export function reviewLines(changes: Change[], projects: Project[], followers: (setting: Setting) => number): Change[] {
@@ -166,6 +167,7 @@ export function flat(id: string, f: ProjectFactory): Values {
     [keyEffort(id)]: f.effort ?? "",
     [keyBuilder(id)]: f.builder ?? "",
     [keyCouncil(id)]: f.council_gate ?? "",
+    [keyCouncilFirst(id)]: f.council_first ?? false,
     ...Object.fromEntries(FOLLOWED.map((setting) => [keyFollows(id, setting), f.follows?.[setting] === true])),
   };
 }
@@ -188,6 +190,7 @@ export function fieldsOf(projects: Project[], vimsIds: Set<string>, allowed: (va
       { key: keyModel(p.id), label: `${p.name} model`, show: orFleet },
       { key: keyEffort(p.id), label: `${p.name} effort`, show: orFleet },
       { key: keyCouncil(p.id), label: `${p.name} council review`, show: (v: boolean | string) => (v === "" ? "all projects' default" : councilGateLabel(String(v))) },
+      { key: keyCouncilFirst(p.id), label: `${p.name} ask Council before answering`, show: onOff },
       { key: keyBuilder(p.id), label: `${p.name} build workflow`, show: (v: boolean | string) => String(v) || FACTORY_BUILD },
       { key: keyOn(p.id), label: `${p.name} factory`, show: (v: boolean | string) => (v ? "Enabled" : "Disabled") },
       { key: keyLogins(p.id), label: `${p.name} GitHub login`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
@@ -209,6 +212,8 @@ export function fieldsOf(projects: Project[], vimsIds: Set<string>, allowed: (va
 
 export const COUNCIL_LABEL = "Council review";
 export const COUNCIL_HELP = "Whether Council reviews pull requests alongside Review Gate.";
+export const COUNCIL_FIRST_LABEL = "Ask Council before answering";
+export const COUNCIL_FIRST_HELP = "Council checks the issue and this project’s files. If it can’t answer, the run waits for you.";
 export const COUNCIL_GATES = [
   { value: "off", label: "Off" },
   { value: "advises", label: "Advises" },
@@ -221,4 +226,3 @@ export function heldLogins(held: Record<string, MachineHeld>, machines: MachineV
   const listed = new Set(machines.map((m) => m.id));
   return [...new Set(Object.entries(held).flatMap(([id, h]) => (listed.has(id) ? h.logins : [])))].sort();
 }
-

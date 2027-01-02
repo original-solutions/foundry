@@ -3108,6 +3108,56 @@ describe("flow peek director", () => {
     expect(within(live.drawer()).getByRole("button", { name })).toBeDefined();
   });
 
+  describe("a question asked of the council before the draft", () => {
+    const question = {
+      question: "Which amount is right?",
+      choices: ["Raise the funding", "Lower the bills"],
+      leaning: 2,
+      why: "The bills came first.",
+      asked: {},
+    };
+    const votes = [
+      { member: "1", provider: "claude" as const, model: "opus", choice: 1, why: "The seed is wrong." },
+      { member: "2", provider: "codex" as const, model: "gpt-5", why: "Only the owner knows." },
+    ];
+    const councilOf = (drawer: HTMLElement) => drawer.querySelector("[data-draft-council]") as HTMLElement | null;
+    const listed = (part: HTMLElement, name: string) => within(within(part).getByRole("list", { name })).getAllByRole("listitem").map((row) => row.textContent);
+
+    it("shows the question, its choices and the Director's own leaning while the council answers, with no draft", async () => {
+      fakeDaemon({});
+      const drawer = await peekAs(card(drafted({ state: "waiting", reason: "Waits for the council.", answer: undefined, council: question })));
+      const part = councilOf(drawer)!;
+      expect(within(part).getByRole("heading", { name: "ASKED THE COUNCIL" })).toBeTruthy();
+      expect(part.textContent).toContain("Which amount is right?");
+      expect(listed(part, "Choices")).toEqual(["1. Raise the funding", "2. Lower the bills"]);
+      expect(part.textContent).toContain("The Director leans to: Lower the bills. The bills came first.");
+      expect(within(part).queryByRole("list", { name: "Votes" })).toBeNull();
+      expect(part.textContent).not.toContain("The council decided");
+      expect(partOf(drawer)!.textContent).toContain("Waits for the council.");
+      expect(partOf(drawer)!.textContent).not.toContain("DRAFT ANSWER");
+    });
+
+    it("shows each vote and the choice above the draft the council's choice became", async () => {
+      const drawer = await peekAs(card(drafted({ council: { ...question, asked: { votes, decided: 1 } } })));
+      const part = councilOf(drawer)!;
+      expect(listed(part, "Votes")).toEqual(["1Claude · opus1. Raise the fundingThe seed is wrong.", "2Codex · gpt-5The personOnly the owner knows."]);
+      expect(part.textContent).toContain("The council decided: 1. Raise the funding");
+      expect(before(part, within(partOf(drawer)!).getByRole("heading", { name: "DRAFT ANSWER" }))).toBe(true);
+    });
+
+    it("shows the votes of a council that did not decide, and why the run is left for the person", async () => {
+      fakeDaemon({});
+      const drawer = await peekAs(card({ kind: "needs_info", state: "left_for_person", questions: QUESTIONS, reason: "The council did not decide.", council: { ...question, asked: { votes }, reason: "The council did not decide." } }));
+      expect(listed(councilOf(drawer)!, "Votes")).toHaveLength(2);
+      expect(councilOf(drawer)!.textContent).not.toContain("The council decided");
+      expect(partOf(drawer)!.textContent!.match(/The council did not decide\./g)).toHaveLength(1);
+    });
+
+    it("shows no council part for a draft that asked none", async () => {
+      expect(councilOf(await peekAs(card(drafted())))).toBeNull();
+    });
+  });
+
   describe("director edit", () => {
     const EDITED = "1. Keep the bill amounts.\n2. No. The Late tab seed belongs to #2390. Leave it alone here.";
     const LEARNING = "The Late tab seed belongs to its own issue";

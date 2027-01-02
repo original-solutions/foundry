@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Answering;
+use super::council::ready::too_old;
 use super::director_thread::message::{MessageAsk, Told};
 use super::director_thread::question::{QuestionAsk, QuestionRead, QuestionStart};
 use super::director_thread::sessions::{
@@ -646,6 +647,17 @@ fn director_state_read(answer: &Answer) -> Result<DirectorRead, WorkerError> {
                 DirectorResult::Person { reason } => DirectorResult::Person {
                     reason: redact(&reason),
                 },
+                DirectorResult::Council {
+                    question,
+                    choices,
+                    leaning,
+                    why,
+                } => DirectorResult::Council {
+                    question: redact(&question),
+                    choices: choices.iter().map(|choice| redact(choice)).collect(),
+                    leaning,
+                    why: redact(&why),
+                },
                 other @ (DirectorResult::Failed { .. } | DirectorResult::Unknown) => other,
             },
         },
@@ -829,21 +841,8 @@ fn too_old_to_ask(
     settings: &SharedSettings,
     protocols: &BTreeMap<MachineId, u16>,
 ) -> Option<String> {
-    let old: Vec<&str> = settings
-        .machines
-        .iter()
-        .filter(|machine| {
-            protocols
-                .get(&machine.id)
-                .is_some_and(|speaks| *speaks < COUNCIL_ASK_SINCE)
-        })
-        .map(|machine| machine.name.as_str())
-        .collect();
-    (!old.is_empty()).then(|| {
-        format!(
-            "{} runs a Foundry too old to ask the council; update it",
-            old.join(", ")
-        )
+    too_old(settings, COUNCIL_ASK_SINCE, |machine| {
+        protocols.get(&machine).copied()
     })
 }
 
@@ -3112,6 +3111,7 @@ mod tests {
                         number: 3,
                         text: "clockwise".into(),
                     }],
+                    council: None,
                 },
             }
         }
@@ -3261,18 +3261,36 @@ mod tests {
                     "citations": [{"read": format!("src/{SECRET}")}, {"learning": 3}, "issue"],
                 }),
                 serde_json::json!({"kind": "person", "reason": format!("see {SECRET}")}),
+                serde_json::json!({
+                    "kind": "council",
+                    "question": format!("which of {SECRET}"),
+                    "choices": ["left", format!("right {SECRET}")],
+                    "leaning": 2,
+                    "why": format!("see {SECRET}"),
+                }),
             ] {
                 let body = serde_json::json!({"state": "done", "result": result}).to_string();
                 let read = director_state_read(&answer(200, &body)).unwrap();
                 let shown = serde_json::to_string(&read).unwrap();
                 assert!(!shown.contains("ghs_secret0123"), "{shown}");
-                if let DirectorState::Done {
-                    result: DirectorResult::Answer { citations, .. },
-                } = read.state
-                {
-                    assert_eq!(citations.len(), 3);
-                    assert_eq!(citations[1], DirectorCitation::Learning(3));
-                    assert_eq!(citations[2], DirectorCitation::Issue);
+                match read.state {
+                    DirectorState::Done {
+                        result: DirectorResult::Answer { citations, .. },
+                    } => {
+                        assert_eq!(citations.len(), 3);
+                        assert_eq!(citations[1], DirectorCitation::Learning(3));
+                        assert_eq!(citations[2], DirectorCitation::Issue);
+                    }
+                    DirectorState::Done {
+                        result:
+                            DirectorResult::Council {
+                                choices, leaning, ..
+                            },
+                    } => {
+                        assert_eq!((choices.len(), leaning), (2, 2));
+                        assert_eq!(choices[0], "left");
+                    }
+                    _ => {}
                 }
             }
         }

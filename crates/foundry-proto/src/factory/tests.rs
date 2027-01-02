@@ -408,6 +408,7 @@ pub(crate) fn status() -> FactoryStatus {
                     decision: Some("sent".into()),
                     comment: Some("https://example.com/c".into()),
                     version: Some(3),
+                    council: None,
                 }),
                 code: None,
                 run: id.clone(),
@@ -2433,6 +2434,7 @@ fn a_held_ups_draft_is_left_out_when_absent_and_read_back_when_present() {
             decision: Some("sent".into()),
             comment: Some("https://example.com/c".into()),
             version: Some(7),
+            council: None,
         }),
         ..held_up(None, None)
     };
@@ -2663,6 +2665,7 @@ fn a_project_setting_marked_for_its_legacy_login_equals_the_same_setting_unmarke
         follows: Follows::default(),
         council_gate: None,
         director_responses: DirectorResponses::default(),
+        council_first: false,
     };
     assert_eq!(setting.with_legacy_login(), setting);
     assert_eq!(setting, setting.with_legacy_login());
@@ -2688,6 +2691,7 @@ fn a_project_setting_differing_in_any_field_but_the_legacy_login_mark_is_unequal
         follows: Follows::default(),
         council_gate: None,
         director_responses: DirectorResponses::default(),
+        council_first: false,
     };
     let changed = [
         ProjectFactory {
@@ -5785,5 +5789,49 @@ mod queue_note {
         assert!(note.is(stamp(), 2));
         assert!(!note.is(stamp(), 1));
         assert!(!note.is(Stamp { seq: 8, ..stamp() }, 2));
+    }
+}
+
+mod council_first {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_council_first_switch_is_off_when_absent_and_is_written_only_when_on() {
+        let off: ProjectFactory = serde_json::from_value(json!({ "on": true })).unwrap();
+        assert!(!off.council_first);
+        let written = serde_json::to_value(&off).unwrap();
+        assert_eq!(written.get("council_first"), None, "{written}");
+        let on = ProjectFactory {
+            council_first: true,
+            ..off.clone()
+        };
+        assert_ne!(on, off);
+        let written = serde_json::to_value(&on).unwrap();
+        assert_eq!(written["council_first"], true);
+        assert_eq!(
+            serde_json::from_value::<ProjectFactory>(written).unwrap(),
+            on
+        );
+    }
+
+    #[test]
+    fn only_an_edit_that_names_the_council_first_switch_changes_it() {
+        let named = [ProjectFactory::COUNCIL_FIRST.to_string()];
+        let other = ["on".to_string()];
+        for held in [true, false] {
+            for sent in [true, false] {
+                let held = ProjectFactory {
+                    council_first: held,
+                    ..ProjectFactory::default()
+                };
+                let sent = ProjectFactory {
+                    council_first: sent,
+                    ..ProjectFactory::default()
+                };
+                assert_eq!(held.council_first_with(&sent, &named), sent.council_first);
+                assert_eq!(held.council_first_with(&sent, &other), held.council_first);
+            }
+        }
     }
 }

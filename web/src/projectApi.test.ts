@@ -448,6 +448,31 @@ describe("saveProjectFactory and the project's council review", () => {
   });
 });
 
+describe("saveProjectFactory and asking the council first", () => {
+  const answer = (extra: object = {}) => json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false, ...extra } });
+  const edit = { on: true, logins: ["bot"], paused: false };
+
+  it("sends the switch only when given, off included", async () => {
+    const calls = mockFetch(answer({ council_first: true }), answer(), answer({ council_first: true }));
+    await saveProjectFactory("p1", { ...edit, council_first: true });
+    await saveProjectFactory("p1", { ...edit, council_first: false });
+    await saveProjectFactory("p1", edit);
+    expect(calls.map((c) => (c.body as { council_first?: boolean }).council_first)).toEqual([true, false, undefined]);
+  });
+
+  it("keeps the switch sent, or the one held, when the answer is unreadable", async () => {
+    const unreadable = (extra: object = {}) => json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false, ...extra } });
+    mockFetch(unreadable({ council_first: true }), unreadable(), unreadable({ council_first: true }));
+    expect((await saveProjectFactory("p1", { ...edit, council_first: false }, undefined, { council_first: true })).council_first).toBe(false);
+    expect((await saveProjectFactory("p1", edit, undefined, { council_first: true })).council_first).toBe(true);
+    expect((await saveProjectFactory("p1", edit)).council_first).toBe(true);
+  });
+
+  it("maps a refusal naming the switch to that field", () => {
+    expect(factoryRefusalField("council_first")).toBe("council_first");
+  });
+});
+
 describe("saveProjectFactory and the project's model and effort", () => {
   const answer = (extra: object = {}) => json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false, ...extra } });
   const unreadable = () => json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false } });

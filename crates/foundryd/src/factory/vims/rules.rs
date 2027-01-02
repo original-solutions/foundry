@@ -37,6 +37,7 @@ pub mod field {
     pub const DIRECTOR_RESPONSES: &str = "director_responses";
     pub const MACHINES: &str = "machines";
     pub const COUNCIL_GATE: &str = "council_gate";
+    pub const COUNCIL_FIRST: &str = "council_first";
     /// A project's host pause switch.
     pub const PAUSED: &str = "paused";
     /// A project's build template.

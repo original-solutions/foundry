@@ -1,7 +1,7 @@
 import type { MachineView } from "./fleet";
-import { ACCOUNTS_SINCE, AWAY_SINCE, BUILDER_SINCE, COUNCIL_GATE_SINCE, COUNCIL_MEMBERS_SINCE, COUNCIL_SETTINGS_SINCE, DETAILED_SESSIONS_SINCE, DIRECTOR_SETTINGS_SINCE, FLEET_LIMITS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, REVIEW_PERSONAS_SINCE } from "./generated/limits";
+import { ACCOUNTS_SINCE, AWAY_SINCE, BUILDER_SINCE, COUNCIL_FIRST_SINCE, COUNCIL_GATE_SINCE, COUNCIL_MEMBERS_SINCE, COUNCIL_SETTINGS_SINCE, DETAILED_SESSIONS_SINCE, DIRECTOR_SETTINGS_SINCE, FLEET_LIMITS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, REVIEW_PERSONAS_SINCE } from "./generated/limits";
 
-export type Family = "factory" | "host" | "schedule" | "skill" | "lesson" | "account" | "director" | "learning" | "pause" | "council" | "council_members" | "council_gate" | "away" | "project_model" | "project_defaults" | "fleet_limits" | "review_gate" | "project_builder" | "detailed_sessions";
+export type Family = "factory" | "host" | "schedule" | "skill" | "lesson" | "account" | "director" | "learning" | "pause" | "council" | "council_members" | "council_gate" | "council_first" | "away" | "project_model" | "project_defaults" | "fleet_limits" | "review_gate" | "project_builder" | "detailed_sessions";
 
 export type Access = { editable: true } | { editable: false; reason: string };
 
@@ -23,6 +23,7 @@ const families: Record<Family, { since: number; noun: string }> = {
   council: { since: COUNCIL_SETTINGS_SINCE, noun: "A council setting" },
   council_members: { since: COUNCIL_MEMBERS_SINCE, noun: "A council member" },
   council_gate: { since: COUNCIL_GATE_SINCE, noun: "The council's gate" },
+  council_first: { since: COUNCIL_FIRST_SINCE, noun: "Ask Council before answering" },
   away: { since: AWAY_SINCE, noun: "A notification setting" },
   project_model: { since: PROJECT_MODEL_SINCE, noun: "A project's own model or effort" },
   project_defaults: { since: PROJECT_DEFAULTS_SINCE, noun: "A default for every project" },

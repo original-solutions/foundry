@@ -1686,7 +1686,9 @@ mod director_thread {
 #[cfg(not(macos_check))]
 mod protocol_floor {
     use foundry_proto::factory::MachineHeld;
-    use foundry_proto::messages::{REVIEW_SETTLES_SINCE, RULING_UNNAMED_SINCE};
+    use foundry_proto::messages::{
+        COUNCIL_FIRST_SINCE, REVIEW_SETTLES_SINCE, RULING_UNNAMED_SINCE,
+    };
     use foundry_proto::record::{MachineSample, Record};
     use foundry_proto::units::Bytes;
 
@@ -1761,6 +1763,7 @@ mod protocol_floor {
         for (need, floor, since) in [
             (Need::Gate, Floor::Settles, REVIEW_SETTLES_SINCE),
             (Need::Arbiter, Floor::UnnamedRuling, RULING_UNNAMED_SINCE),
+            (Need::Director, Floor::CouncilFirst, COUNCIL_FIRST_SINCE),
         ] {
             let view = speaking([(newer, since), (older, since - 1)]);
             let both = BTreeSet::from([newer, older]);

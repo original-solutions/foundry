@@ -389,6 +389,7 @@ impl Room for DraftRoom<'_> {
         login: &str,
         run: &RunId,
         name: &str,
+        floor: placing::Floor,
     ) -> Result<MachineId, placing::Refused> {
         let room = Queueing {
             book: self.book,
@@ -399,7 +400,7 @@ impl Room for DraftRoom<'_> {
             &room,
             view,
             shared,
-            placing::For::any(login),
+            placing::For::any(login).above(floor),
             placing::Need::Director,
             run,
             name,
@@ -3233,6 +3234,10 @@ impl<'a, 'w> Pass<'a, 'w> {
         let responses = world.shared.director_of(world.project.id);
         let asking = responses.needs_info != NeedsInfoMode::Off;
         let retrying = responses.stuck_retry != StuckRetryMode::Off;
+        let council = directing::Council {
+            first: world.shared.council_first(world.project.id),
+            cannot: crate::factory::council::ready::cannot_settle_drafts(world.shared, world.view),
+        };
         let director = (asking || retrying).then(|| Director {
             project: world.project,
             guard: world.guard,
@@ -3263,6 +3268,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                 required: &self.config.required_checks,
                 in_ci: self.config.gate_in_ci,
             },
+            council: &council,
         });
         let room = DraftRoom {
             book: world.book,
@@ -3285,6 +3291,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             resent: &self.memo.resent,
             director: self.ledger.director_records(),
             drafts: &self.drafts,
+            council: &council,
         };
         let sent = self.ledger.director_records();
         let desk = directing::Desk {

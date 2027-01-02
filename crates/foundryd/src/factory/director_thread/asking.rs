@@ -2,11 +2,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use foundry_proto::director_thread::{
-    CouncilAsked, CouncilVote, DirectorAct, DirectorAction, DirectorActionState, DirectorReply,
+    CouncilAsked, CouncilVote, DirectorAct, DirectorAction, DirectorActionState, DirectorIssue,
+    DirectorReply,
 };
-use foundry_proto::factory::{FactorySettings, Provider};
+use foundry_proto::factory::{DirectorQuestion, FactorySettings, Provider};
 use foundry_proto::ids::{MachineId, ProjectId};
-use foundry_proto::settings::{CouncilSeat, SharedSettings};
+use foundry_proto::settings::{CouncilSeat, NeedsInfoMode, SharedSettings};
 
 use super::acts::{self, PAUSED, Results};
 use super::body::numbered;
@@ -17,11 +18,13 @@ use super::question::{
 use super::sessions::{QuestionPlace, ThreadSessions};
 use super::sight::{Eyes, capped, run_name};
 use super::{DirectorThreadError, message, replies_in_order};
+use crate::factory::director_records::keep_question;
 use crate::factory::ledger::{Hide, WallClock, format_ts, parse_ts};
-use crate::factory::text::{data_block, layout, unverified_block};
+use crate::factory::text::{data_block, layout, sha256, unverified_block};
 use crate::factory::worker::WorkerError;
 use crate::lock::lock;
 use crate::store::Store;
+use crate::store::factory::StoredDirector;
 
 pub const WAIT_WITHIN: Duration = Duration::from_secs(60 * 60);
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(50 * 60);
@@ -35,6 +38,69 @@ const NEWER_ANSWER: &str = "its machine gave an answer this build does not know"
 const TOO_LONG: &str = "its members did not answer in time";
 const NO_PROJECT: &str = "no project of this fleet holds the issues or runs it names";
 
+#[derive(Clone)]
+enum Home {
+    Thread(Box<DirectorAction>),
+    Draft(Box<StoredDirector>, Box<DirectorQuestion>),
+}
+
+enum Ended {
+    Decided,
+    Undecided(String),
+}
+
+#[derive(Clone)]
+struct Open {
+    key: String,
+    act: DirectorAct,
+    asked: CouncilAsked,
+    home: Home,
+}
+
+impl Open {
+    fn of_thread(action: DirectorAction) -> Self {
+        Self {
+            key: message::key(&action.reply, action.index),
+            act: action.act.clone(),
+            asked: action.council.clone().unwrap_or_default(),
+            home: Home::Thread(Box::new(action)),
+        }
+    }
+
+    fn of_draft(held: StoredDirector) -> Option<Self> {
+        let record = &held.record;
+        let question = record.council.clone()?;
+        Some(Self {
+            key: draft_key(&record.run.to_string()),
+            act: DirectorAct::Council {
+                question: question.question.clone(),
+                choices: question.choices.clone(),
+                leaning: question.leaning,
+                why: question.why.clone(),
+                issues: vec![DirectorIssue {
+                    repo: record.run.repo().to_owned(),
+                    issue: record.run.issue(),
+                }],
+                runs: vec![record.run.clone()],
+            },
+            asked: question.asked.clone(),
+            home: Home::Draft(Box::new(held), Box::new(question)),
+        })
+    }
+
+    fn rests(&self, settings: &SharedSettings) -> bool {
+        matches!(self.home, Home::Draft(..))
+            && about(settings, &self.act).is_none_or(|project| {
+                let director = settings.director_of(project);
+                director.paused || director.needs_info == NeedsInfoMode::Off
+            })
+    }
+}
+
+fn draft_key(run: &str) -> String {
+    format!("draft-{}", sha256(run))
+}
+
 pub(super) struct Asking {
     me: MachineId,
     store: Arc<Mutex<Store>>,
@@ -42,9 +108,9 @@ pub(super) struct Asking {
     wall: WallClock,
     eyes: Eyes,
     issues: Issues,
-    open: Vec<DirectorAction>,
+    open: Vec<Open>,
     read: Option<(u64, i64)>,
-    running: Option<String>,
+    running: Option<(String, MachineId)>,
     holds: bool,
     waits: String,
 }
@@ -94,35 +160,73 @@ impl Asking {
         if self.read.take() != Some(revision) {
             self.open = self.read_open()?;
         }
-        let Some(first) = self.open.first().cloned() else {
+        self.stop_what_closed(threads);
+        if self.open.is_empty() {
             self.read = Some(revision);
             self.release(threads);
             return Ok(());
-        };
-        let settings = self.lock().settings()?;
-        if settings.director.paused {
-            for action in std::mem::take(&mut self.open) {
-                let asked = action.council.clone().unwrap_or_default();
-                self.stop_council(threads, &action, &asked);
-                self.end(threads, action, asked, acts::refused(PAUSED))?;
-            }
-            return Ok(());
         }
-        let asked = first.council.clone().unwrap_or_default();
-        self.ask(threads, &settings, first, asked)?;
-        if self.lock().thread_revision()? == revision {
+        let settings = self.lock().settings()?;
+        for open in self.open.clone() {
+            if open.rests(&settings) {
+                self.rest(threads, open)?;
+            } else if settings.director.paused {
+                self.stop_council(threads, &open);
+                self.end(threads, open, Ended::Undecided(PAUSED.to_owned()))?;
+            }
+        }
+        if settings.director.paused {
+            self.open.retain(|open| open.rests(&settings));
+        }
+        let first = self.open.iter().find(|open| !open.rests(&settings));
+        match first.cloned() {
+            Some(first) => self.ask(threads, &settings, first)?,
+            None => self.release(threads),
+        }
+        if !self.open.is_empty() && self.lock().thread_revision()? == revision {
             self.read = Some(revision);
         }
         Ok(())
     }
 
-    fn read_open(&self) -> Result<Vec<DirectorAction>, DirectorThreadError> {
-        let (thread, actions, settings) = {
+    fn stop_what_closed(&mut self, threads: &dyn ThreadSessions) {
+        let Some((key, machine)) = &self.running else {
+            return;
+        };
+        if self.open.iter().any(|open| open.key == *key) {
+            return;
+        }
+        stop_question(threads, *machine, key);
+        self.running = None;
+        self.release(threads);
+    }
+
+    fn rest(
+        &mut self,
+        threads: &dyn ThreadSessions,
+        mut open: Open,
+    ) -> Result<(), DirectorThreadError> {
+        if open.asked == CouncilAsked::default() {
+            return Ok(());
+        }
+        self.stop_council(threads, &open);
+        if open.asked.machine.is_some() {
+            self.running = None;
+            self.release(threads);
+        }
+        open.asked = CouncilAsked::default();
+        self.keep(threads, &mut open)?;
+        Ok(())
+    }
+
+    fn read_open(&self) -> Result<Vec<Open>, DirectorThreadError> {
+        let (thread, actions, settings, drafts) = {
             let store = self.lock();
             (
                 store.director_thread()?,
                 store.director_actions()?,
                 store.settings()?,
+                store.director_questions(self.me)?,
             )
         };
         let results = Results::of(actions).among(&thread);
@@ -150,6 +254,12 @@ impl Asking {
                 }
             }
         }
+        let mut open: Vec<_> = open
+            .into_iter()
+            .map(Open::of_thread)
+            .chain(drafts.into_iter().filter_map(Open::of_draft))
+            .collect();
+        open.sort_by_key(|open| (open.asked.machine.is_none(), open.asked.turn_at.is_none()));
         Ok(open)
     }
 
@@ -184,31 +294,33 @@ impl Asking {
         &mut self,
         threads: &dyn ThreadSessions,
         settings: &SharedSettings,
-        mut action: DirectorAction,
-        mut asked: CouncilAsked,
+        mut open: Open,
     ) -> Result<(), DirectorThreadError> {
-        let Some(project) = about(settings, &action.act) else {
-            return self.could_not(threads, action, asked, NO_PROJECT);
+        let Some(project) = about(settings, &open.act) else {
+            return self.could_not(threads, open, NO_PROJECT);
         };
         let now = (self.wall)();
         let since =
             |at: &str| Duration::from_millis(now.saturating_sub(parse_ts(at).unwrap_or(now)));
-        let waited = match &asked.turn_at {
+        let waited = match &open.asked.turn_at {
             Some(at) => since(at),
             None => {
-                asked.turn_at = Some(format_ts(now));
-                self.keep(&mut action, &asked)?;
+                open.asked.turn_at = Some(format_ts(now));
+                if !self.keep(threads, &mut open)? {
+                    return Ok(());
+                }
                 Duration::ZERO
             }
         };
         let ask = QuestionAsk {
-            key: message::key(&action.reply, action.index),
+            key: open.key.clone(),
         };
-        let placed_before = asked.machine.is_some();
-        let machine = match asked.machine {
+        let placed_before = open.asked.machine.is_some();
+        let machine = match open.asked.machine {
             Some(machine) => machine,
-            None if waited >= WAIT_WITHIN => return self.waited_out(threads, action, asked),
-            None if asked
+            None if waited >= WAIT_WITHIN => return self.waited_out(threads, open),
+            None if open
+                .asked
                 .given_at
                 .as_deref()
                 .is_some_and(|at| since(at) < ASK_AGAIN_AFTER) =>
@@ -218,144 +330,141 @@ impl Asking {
             None => match threads.place_question(project) {
                 QuestionPlace::On(machine) => {
                     self.holds = true;
-                    asked.machine = Some(machine);
-                    asked.given_at = Some(format_ts(now));
-                    self.keep(&mut action, &asked)?;
+                    open.asked.machine = Some(machine);
+                    open.asked.given_at = Some(format_ts(now));
+                    if !self.keep(threads, &mut open)? {
+                        return Ok(());
+                    }
                     machine
                 }
                 QuestionPlace::Waits(why) => {
                     self.waits = why;
                     return Ok(());
                 }
-                QuestionPlace::Never(why) => return self.could_not(threads, action, asked, &why),
+                QuestionPlace::Never(why) => return self.could_not(threads, open, &why),
             },
         };
         if !self.holds {
             threads.hold_question(Some(machine));
             self.holds = true;
         }
-        let read = if self.running.as_ref() == Some(&ask.key) {
+        let read = if self
+            .running
+            .as_ref()
+            .is_some_and(|(key, _)| *key == ask.key)
+        {
             threads.council_read(machine, &ask)
         } else {
-            let start = self.start(threads, settings, project, &ask, &action.act)?;
+            let start = self.start(threads, settings, project, &ask, &open.act)?;
             threads.ask_council(machine, &start)
         };
-        let given = asked.given_at.as_deref().map_or(waited, since);
+        let given = open.asked.given_at.as_deref().map_or(waited, since);
         let late = given >= ANSWER_WITHIN + SETUP_WITHIN;
         let read = match read {
             Ok(read) => read,
             Err(WorkerError::Gone(_)) => QuestionRead::Unknown,
             Err(error) if !placed_before => {
                 self.waits = error.to_string();
-                self.stop_council(threads, &action, &asked);
-                return self.wait_again(threads, action, asked);
+                self.stop_council(threads, &open);
+                return self.wait_again(threads, open);
             }
             Err(_) if !late => return Ok(()),
             Err(_) => QuestionRead::Running,
         };
         match read {
             QuestionRead::Running if late => {
-                self.stop_council(threads, &action, &asked);
-                self.could_not(threads, action, asked, TOO_LONG)
+                self.stop_council(threads, &open);
+                self.could_not(threads, open, TOO_LONG)
             }
             QuestionRead::Running => {
-                self.running = Some(ask.key);
+                self.running = Some((ask.key, machine));
                 self.waits.clear();
                 Ok(())
             }
             QuestionRead::Waits { reason } => {
                 self.waits = reason;
                 if waited >= WAIT_WITHIN {
-                    return self.waited_out(threads, action, asked);
+                    return self.waited_out(threads, open);
                 }
-                self.wait_again(threads, action, asked)
+                self.wait_again(threads, open)
             }
             QuestionRead::Answered { votes } => {
-                asked.votes = self.shown(votes);
-                asked.decided = question::decided(&asked.votes);
-                let state = if asked.decided.is_some() {
-                    DirectorActionState::Done
-                } else if asked.votes.iter().any(|vote| vote.choice.is_none()) {
-                    acts::refused(TO_A_PERSON)
+                open.asked.votes = self.shown(votes);
+                open.asked.decided = question::decided(&open.asked.votes);
+                let ended = if open.asked.decided.is_some() {
+                    Ended::Decided
+                } else if open.asked.votes.iter().any(|vote| vote.choice.is_none()) {
+                    Ended::Undecided(TO_A_PERSON.to_owned())
                 } else {
-                    acts::refused(SPLIT)
+                    Ended::Undecided(SPLIT.to_owned())
                 };
-                self.end(threads, action, asked, state)
+                self.end(threads, open, ended)
             }
             QuestionRead::CouldNotRun { reason, votes } => {
-                asked.votes = self.shown(votes);
-                self.could_not(threads, action, asked, &reason)
+                open.asked.votes = self.shown(votes);
+                self.could_not(threads, open, &reason)
             }
-            QuestionRead::Unknown => self.could_not(threads, action, asked, LOST),
-            QuestionRead::Newer => self.could_not(threads, action, asked, NEWER_ANSWER),
+            QuestionRead::Unknown => self.could_not(threads, open, LOST),
+            QuestionRead::Newer => self.could_not(threads, open, NEWER_ANSWER),
         }
     }
 
     fn waited_out(
         &mut self,
         threads: &dyn ThreadSessions,
-        action: DirectorAction,
-        asked: CouncilAsked,
+        open: Open,
     ) -> Result<(), DirectorThreadError> {
         let mut why = "no machine or account was free within 60 minutes".to_owned();
         if !self.waits.is_empty() {
             why = format!("{why}: {}", self.waits);
         }
-        self.could_not(threads, action, asked, &why)
+        self.could_not(threads, open, &why)
     }
 
     fn wait_again(
         &mut self,
         threads: &dyn ThreadSessions,
-        mut action: DirectorAction,
-        mut asked: CouncilAsked,
+        mut open: Open,
     ) -> Result<(), DirectorThreadError> {
-        asked.machine = None;
-        asked.given_back = asked.given_back.saturating_add(1);
+        open.asked.machine = None;
+        open.asked.given_back = open.asked.given_back.saturating_add(1);
         self.running = None;
         self.release(threads);
-        self.keep(&mut action, &asked)
+        self.keep(threads, &mut open)?;
+        Ok(())
     }
 
-    fn stop_council(
-        &self,
-        threads: &dyn ThreadSessions,
-        action: &DirectorAction,
-        asked: &CouncilAsked,
-    ) {
-        let Some(machine) = asked.machine else {
-            return;
-        };
-        let ask = QuestionAsk {
-            key: message::key(&action.reply, action.index),
-        };
-        if let Err(error) = threads.council_stop(machine, &ask) {
-            tracing::debug!(%machine, %error, "a council's question was not stopped");
+    fn stop_council(&self, threads: &dyn ThreadSessions, open: &Open) {
+        if let Some(machine) = open.asked.machine {
+            stop_question(threads, machine, &open.key);
         }
     }
 
     fn could_not(
         &mut self,
         threads: &dyn ThreadSessions,
-        action: DirectorAction,
-        asked: CouncilAsked,
+        open: Open,
         why: &str,
     ) -> Result<(), DirectorThreadError> {
         let why = (self.hide)(why);
         let why = why.trim_end_matches('.');
-        let state = acts::refused(&format!("The council could not answer: {why}."));
-        self.end(threads, action, asked, state)
+        let ended = Ended::Undecided(format!("The council could not answer: {why}."));
+        self.end(threads, open, ended)
     }
 
     fn end(
         &mut self,
         threads: &dyn ThreadSessions,
-        mut action: DirectorAction,
-        asked: CouncilAsked,
-        state: DirectorActionState,
+        mut open: Open,
+        ended: Ended,
     ) -> Result<(), DirectorThreadError> {
-        action.state = state;
-        self.keep(&mut action, &asked)?;
+        match (&mut open.home, ended) {
+            (Home::Thread(action), Ended::Decided) => action.state = DirectorActionState::Done,
+            (Home::Thread(action), Ended::Undecided(why)) => action.state = acts::refused(&why),
+            (Home::Draft(..), Ended::Decided) => {}
+            (Home::Draft(_, question), Ended::Undecided(why)) => question.reason = Some(why),
+        }
+        self.keep(threads, &mut open)?;
         self.running = None;
         self.waits.clear();
         self.release(threads);
@@ -363,12 +472,29 @@ impl Asking {
     }
 
     fn keep(
-        &self,
-        action: &mut DirectorAction,
-        asked: &CouncilAsked,
-    ) -> Result<(), DirectorThreadError> {
-        action.council = Some(asked.clone());
-        self.write(action.clone())
+        &mut self,
+        threads: &dyn ThreadSessions,
+        open: &mut Open,
+    ) -> Result<bool, DirectorThreadError> {
+        let held = match &mut open.home {
+            Home::Thread(action) => {
+                action.council = Some(open.asked.clone());
+                return self.write((**action).clone()).map(|()| true);
+            }
+            Home::Draft(held, question) => {
+                question.asked = open.asked.clone();
+                let mut store = lock(&self.store);
+                keep_question(&mut store, self.me, &self.hide, held, (**question).clone())?
+                    .map(|now| **held = now)
+            }
+        };
+        if held.is_none() {
+            self.stop_council(threads, open);
+            self.open.clear();
+            self.running = None;
+            self.release(threads);
+        }
+        Ok(held.is_some())
     }
 
     fn release(&mut self, threads: &dyn ThreadSessions) {
@@ -454,6 +580,15 @@ impl Asking {
 
     fn lock(&self) -> MutexGuard<'_, Store> {
         lock(&self.store)
+    }
+}
+
+fn stop_question(threads: &dyn ThreadSessions, machine: MachineId, key: &str) {
+    let ask = QuestionAsk {
+        key: key.to_owned(),
+    };
+    if let Err(error) = threads.council_stop(machine, &ask) {
+        tracing::debug!(%machine, %error, "a council's question was not stopped");
     }
 }
 

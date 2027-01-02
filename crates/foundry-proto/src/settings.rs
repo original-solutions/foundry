@@ -1229,6 +1229,12 @@ impl SharedSettings {
             .unwrap_or(self.council.gate)
     }
 
+    pub fn council_first(&self, project: ProjectId) -> bool {
+        self.project_factory
+            .get(&project)
+            .is_some_and(|factory| factory.council_first)
+    }
+
     pub fn removed(&self) -> impl Iterator<Item = MachineId> + '_ {
         self.stamps.keys().filter_map(|key| match key {
             StampKey::Setting(SettingKey::Machine(id)) if self.machine(*id).is_none() => Some(*id),

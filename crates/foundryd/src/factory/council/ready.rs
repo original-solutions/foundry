@@ -5,6 +5,7 @@ use foundry_proto::factory::{
     IdentityKey, KeysMode, MachineHeld, Provider,
 };
 use foundry_proto::ids::MachineId;
+use foundry_proto::messages::COUNCIL_FIRST_SINCE;
 use foundry_proto::settings::{CouncilSeat, CouncilSettings, SharedSettings};
 
 use crate::factory::placing::{
@@ -128,6 +129,33 @@ pub fn cannot_answer(
         return Some("it needs at least two members on different models".to_owned());
     }
     not_ready(&wanted(members), settings, view)
+}
+
+pub fn too_old(
+    settings: &SharedSettings,
+    since: u16,
+    speaks: impl Fn(MachineId) -> Option<u16>,
+) -> Option<String> {
+    let old: Vec<&str> = settings
+        .machines
+        .iter()
+        .filter(|machine| speaks(machine.id).is_some_and(|speaks| speaks < since))
+        .map(|machine| machine.name.as_str())
+        .collect();
+    (!old.is_empty()).then(|| {
+        format!(
+            "{} runs a Foundry too old to ask the council; update it",
+            old.join(", ")
+        )
+    })
+}
+
+pub fn cannot_settle_drafts(settings: &SharedSettings, view: &dyn FleetView) -> Option<String> {
+    cannot_answer(&settings.council.members, settings, view).or_else(|| {
+        too_old(settings, COUNCIL_FIRST_SINCE, |machine| {
+            view.protocol(Target::Machine(machine))
+        })
+    })
 }
 
 pub fn members_lack(

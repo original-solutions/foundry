@@ -30,10 +30,11 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
-    ARBITER_SINCE, BUILDER_SINCE, BUILT_IN_REVIEW_SINCE, CODEX_PLANS_SINCE, COUNCIL_REVIEW_SINCE,
-    CREATE_LOGIN_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE,
-    GATE_SESSION_SINCE, LOGIN_CASE_SINCE, QUEUE_NOTE_SINCE, RELEASE_MANAGER_SINCE,
-    REVIEW_SESSION_SINCE, REVIEW_SETTLES_SINCE, RULING_UNNAMED_SINCE, SANDBOX_SINCE,
+    ARBITER_SINCE, BUILDER_SINCE, BUILT_IN_REVIEW_SINCE, CODEX_PLANS_SINCE, COUNCIL_FIRST_SINCE,
+    COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_SINCE,
+    DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE, LOGIN_CASE_SINCE, QUEUE_NOTE_SINCE,
+    RELEASE_MANAGER_SINCE, REVIEW_SESSION_SINCE, REVIEW_SETTLES_SINCE, RULING_UNNAMED_SINCE,
+    SANDBOX_SINCE,
 };
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
@@ -119,6 +120,7 @@ pub enum Floor {
     Any,
     Settles,
     UnnamedRuling,
+    CouncilFirst,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1234,7 +1236,13 @@ fn not_held(
                 .then(|| below(speaks, RULING_UNNAMED_SINCE, "RULING_UNNAMED_SINCE"))
                 .flatten()
         })),
-        Need::Director => why.extend(below(speaks, DIRECTOR_SINCE, "DIRECTOR_SINCE")),
+        Need::Director => {
+            why.extend(below(speaks, DIRECTOR_SINCE, "DIRECTOR_SINCE").or_else(|| {
+                (who.floor == Floor::CouncilFirst)
+                    .then(|| below(speaks, COUNCIL_FIRST_SINCE, "COUNCIL_FIRST_SINCE"))
+                    .flatten()
+            }))
+        }
         Need::ReleaseManager => why.extend(below(
             speaks,
             RELEASE_MANAGER_SINCE,

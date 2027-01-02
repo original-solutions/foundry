@@ -7,7 +7,7 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
-    ALLOWED_MACHINES_SINCE, AWAY_SINCE, BUILDER_SINCE, COUNCIL_MEMBERS_SINCE,
+    ALLOWED_MACHINES_SINCE, AWAY_SINCE, BUILDER_SINCE, COUNCIL_FIRST_SINCE, COUNCIL_MEMBERS_SINCE,
     DIRECTOR_RESPONSES_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, PROJECT_DEFAULTS_SINCE,
     PROJECT_LOGIN_SINCE, PROJECT_MODEL_SINCE, RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE,
 };
@@ -634,6 +634,21 @@ pub(super) fn with_copy_among(
         ));
         copy.director_stamps.clone_from(&held.director_stamps);
     }
+    if speak < COUNCIL_FIRST_SINCE {
+        let none_held = held
+            .project_factory
+            .values()
+            .all(|factory| !factory.council_first);
+        refused.extend(keep_in_factories(
+            held,
+            &mut copy,
+            speaks,
+            COUNCIL_FIRST_SINCE,
+            none_held,
+            false,
+            |theirs, ours| theirs.council_first = ours.council_first,
+        ));
+    }
     if speak < COUNCIL_MEMBERS_SINCE {
         let none_held = held
             .project_factory
@@ -673,6 +688,11 @@ pub(super) fn with_copy_among(
         for side in [held, &copy] {
             restore_gates(&mut merged, side);
             restore_council_extras(&mut merged, side);
+        }
+    }
+    if speak >= COUNCIL_FIRST_SINCE {
+        for side in [held, &copy] {
+            restore_council_first(&mut merged, side);
         }
     }
     if !refused.is_empty() {
@@ -797,6 +817,18 @@ fn restore_gates(merged: &mut SharedSettings, side: &SharedSettings) {
             && kept.council_gate.is_none()
         {
             kept.council_gate = factory.council_gate;
+        }
+    }
+}
+
+fn restore_council_first(merged: &mut SharedSettings, side: &SharedSettings) {
+    for (project, factory) in &side.project_factory {
+        let key = StampKey::Setting(SettingKey::ProjectFactory(*project));
+        let same_change = stamp(merged, &key) == stamp(side, &key);
+        if let Some(kept) = merged.project_factory.get_mut(project)
+            && same_change
+        {
+            kept.council_first |= factory.council_first;
         }
     }
 }

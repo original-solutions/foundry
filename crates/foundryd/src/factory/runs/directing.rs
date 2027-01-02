@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use foundry_proto::director_thread::DirectorEventKind;
 use foundry_proto::factory::{
-    DirectorDraft, DirectorRecord, DirectorState, DirectorStateName, DirectorStop, HeldDraft,
-    HostKind, IssueKey, RunId,
+    DirectorDraft, DirectorQuestion, DirectorRecord, DirectorState, DirectorStateName,
+    DirectorStop, HeldDraft, HostKind, IssueKey, RunId,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::{DirectorSettings, NeedsInfoMode, SharedSettings, StuckRetryMode};
@@ -46,6 +46,7 @@ pub const NEWER: &str = "A newer run of the issue started before a draft was mad
 pub const NO_SLOT: &str = "Waits for a free gate slot.";
 pub const BUSY: &str = "No machine is free to run the director session: ";
 pub const MACHINES_PAUSED: &str = "Every machine that can take it is paused: ";
+pub const CANNOT_BE_TOLD: &str = "The director session cannot start: ";
 pub const NO_MACHINE: &str = "No machine can run the director session.";
 pub const NO_ANSWER: &str = "The director session ended with no answer.";
 pub const TIMED_OUT: &str = "The director session was stopped after 30 minutes.";
@@ -341,6 +342,19 @@ pub struct Rounds {
     pub now_ms: u64,
 }
 
+pub struct Council {
+    pub first: bool,
+    pub cannot: Option<String>,
+}
+
+#[cfg(test)]
+const NO_COUNCIL: Council = Council {
+    first: false,
+    cannot: None,
+};
+
+const WAITS_FOR_THE_COUNCIL: &str = "Waits for the council.";
+
 pub struct Director<'a> {
     pub project: &'a RunProject,
     pub guard: &'a dyn Guard,
@@ -352,6 +366,30 @@ pub struct Director<'a> {
     pub rounds: Rounds,
     pub never: OnceCell<Option<String>>,
     pub checks: Checks<'a>,
+    pub council: &'a Council,
+}
+
+impl Council {
+    fn step(&self, asked: Option<&DirectorQuestion>) -> (DirectorState, Option<String>) {
+        match asked {
+            Some(asked) if asked.open() => (
+                DirectorState::Waiting,
+                Some(WAITS_FOR_THE_COUNCIL.to_owned()),
+            ),
+            Some(DirectorQuestion {
+                reason: Some(reason),
+                ..
+            }) => (DirectorState::LeftForPerson, Some(reason.clone())),
+            Some(_) => (DirectorState::Waiting, None),
+            None => match &self.cannot {
+                Some(why) if self.first => (
+                    DirectorState::LeftForPerson,
+                    Some(format!("The council could not answer: {why}.")),
+                ),
+                _ => (DirectorState::Waiting, None),
+            },
+        }
+    }
 }
 
 impl Director<'_> {
@@ -397,6 +435,12 @@ impl Director<'_> {
                 DirectorState::Waiting,
                 waiting_reason(self.settings.paused, || self.never()),
             ),
+        };
+        let (state, reason) = match reason {
+            None => self
+                .council
+                .step(own.and_then(|held| held.record.council.as_ref())),
+            Some(_) => (state, reason),
         };
         let ready = state == DirectorState::Waiting && reason.is_none();
         if ready
@@ -798,7 +842,10 @@ pub fn shown(
 }
 
 pub fn waits_for_room(reason: &str) -> bool {
-    reason == NO_SLOT || reason.starts_with(BUSY) || reason.starts_with(MACHINES_PAUSED)
+    reason == NO_SLOT
+        || [BUSY, MACHINES_PAUSED, CANNOT_BE_TOLD]
+            .iter()
+            .any(|head| reason.starts_with(head))
 }
 
 fn or_none(read: Result<Vec<StoredDirector>, StoreError>, repo: &str) -> Vec<StoredDirector> {
@@ -1258,6 +1305,7 @@ mod tests {
                 now_ms: 0,
             },
             never: OnceCell::new(),
+            council: &crate::factory::runs::directing::NO_COUNCIL,
             checks: super::Checks {
                 required: &[],
                 in_ci: false,
@@ -1879,6 +1927,7 @@ mod tests {
                         now_ms: NOW,
                     },
                     never: OnceCell::new(),
+                    council: &crate::factory::runs::directing::NO_COUNCIL,
                     checks: Checks {
                         required: &self.required,
                         in_ci: false,

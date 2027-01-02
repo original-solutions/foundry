@@ -4,8 +4,9 @@ import { type ComponentType, type MouseEvent, type ReactNode, useEffect, useLayo
 import { ApiError, type Project, runFindings, settleFindings } from "../api";
 import { retryable } from "../attention/attention";
 import { issueShown } from "../factory";
-import type { HeldDraft } from "../generated/wire";
+import type { DirectorQuestion, HeldDraft } from "../generated/wire";
 import { totals } from "../changes";
+import { CouncilQuestion } from "../CouncilQuestion";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
 import { ended } from "../ends";
 import { useExperiment } from "../experiments";
@@ -582,6 +583,15 @@ function LearningBlock({ project, draft, onSkip }: { project: string; draft: str
   );
 }
 
+function DraftCouncil({ question }: { question: DirectorQuestion }) {
+  return (
+    <section data-draft-council className="flex flex-col gap-1 text-xs leading-[17px] break-words text-(--flow-muted)">
+      <h3 className={PEEK_HEAD}>ASKED THE COUNCIL</h3>
+      <CouncilQuestion {...question} strong="text-(--flow-text)" rule="border-(--flow-border) pl-2.5" />
+    </section>
+  );
+}
+
 function DirectorPeek({ card, edit }: { card: Placed; edit: Editing | null }) {
   const draft = useShownDraft(card);
   const editable = editedBody(draft);
@@ -611,6 +621,7 @@ function DirectorPeek({ card, edit }: { card: Placed; edit: Editing | null }) {
           <p className="text-[11px] text-(--flow-dim)">unverified text from the build session</p>
         </section>
       )}
+      {draft.council && <DraftCouncil question={draft.council} />}
       {body && (
         <section className="flex flex-col gap-1">
           <h3 className={PEEK_HEAD}>{kind.head}</h3>
