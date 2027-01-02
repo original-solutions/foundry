@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::finding::{Earlier, Finding, Severity, Site, State, Told, ids_hold};
-use super::prompts::Prompts;
 use super::rules::{Held, How};
 use super::run::Reviewed;
 use super::score::score;
@@ -12,6 +11,7 @@ use crate::base64;
 use crate::factory::review::{
     POSTED_HANDED_OFF, POSTED_MARKER, POSTED_STATE, POSTED_STATE_END, last_state_block,
 };
+use crate::review_prompts::Prompts;
 
 pub const OTHER: &str = "other";
 const TOOL_VERSION: &str = "0.1.0";
@@ -26,6 +26,8 @@ pub struct Past {
     pub last_comment: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_review: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ran: String,
     pub rounds: Vec<RoundLine>,
     pub findings: Vec<Kept>,
 }
@@ -141,6 +143,7 @@ impl Past {
             score: Some(score),
             last_comment: self.last_comment,
             last_review: self.last_review.clone(),
+            ran: reviewed.ran.clone(),
             rounds,
             findings,
         }
@@ -237,6 +240,8 @@ struct Place {
 struct More {
     round: u32,
     head: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    ran: String,
     rounds: Vec<RoundLine>,
     findings: Vec<Extra>,
 }
@@ -269,9 +274,13 @@ pub fn read(body: &str) -> Result<Past, Unread> {
         .map(decoded::<More>)
         .transpose()?
         .filter(|more| more.round == block.round && more.head == block.head);
-    let (rounds, mut extras) = match more {
-        Some(more) => (more.rounds, by_id(more.findings)),
-        None => (unrecorded(block.round, block.score), BTreeMap::new()),
+    let (ran, rounds, mut extras) = match more {
+        Some(more) => (more.ran, more.rounds, by_id(more.findings)),
+        None => (
+            String::new(),
+            unrecorded(block.round, block.score),
+            BTreeMap::new(),
+        ),
     };
     let findings = block
         .findings
@@ -292,6 +301,7 @@ pub fn read(body: &str) -> Result<Past, Unread> {
         score: block.score,
         last_comment: block.last_comment.unwrap_or(0),
         last_review: block.last_review,
+        ran,
         rounds,
         findings,
     };
@@ -419,6 +429,7 @@ pub fn blocks_without(past: &Past, oldest_fixed: usize) -> String {
     let more = More {
         round: past.round,
         head: past.head.clone(),
+        ran: past.ran.clone(),
         rounds: past.rounds.clone(),
         findings: extras,
     };

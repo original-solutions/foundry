@@ -136,13 +136,15 @@ The council can answer once it has at least two members on different models, and
 
 **Newest decision** shows the last question the council decided: the question, each member's model, choice and reason, and the result. If it has decided none, the last question it was asked stands there. Before the first question, **Example vote** shows what an answer will look like. It is not a real question. After you add or change a member, `Claude will vote on the next question sent to Council.` stands in its place until you remove a member or open the page again.
 
-Under it, a line says whether **Council Review Gate** is off, advises or decides, and names each project whose own setting differs, such as `On shop it advises.` **Shadow review settings** beside it opens [Council Review Gate](#council-review-gate), where you change it.
+**Past votes** lists every question the members voted on, the newest first: the date and time it was asked, in your time zone, the question, and what each member chose. A member that left the choice to you shows `The person`. Each member keeps the agent and model it had when it voted, also after you change or remove it. The section shows once there is a vote.
+
+At the end of the page, a line says whether **Council Review Gate** is off, advises or decides, and names each project whose own setting differs, such as `On shop it advises.` **Shadow review settings** beside it opens [Council Review Gate](#council-review-gate), where you change it.
 
 ## Review Gate
 
 The page holds the personas of Foundry's built-in review, for every project. Each persona reads a pull request with its own question, and all of them run at the same time.
 
-**Built-in review** chooses who reviews: Foundry itself, or the review-gate checkout on each machine. It cannot be turned on yet, and the line under it says why. Until it is on, what you set here changes no review.
+**Built-in review** chooses who reviews: Foundry itself, or the review-gate checkout on each machine. It starts off, and while it is off, what you set here changes no review. While a machine in the fleet runs a Foundry too old for it, or one Foundry has not heard from, it cannot be turned on, and the line under it names that machine.
 
 When the council decides for a project, this gate does not review it. **Replaced by Council** names those projects and links to each. With none, the panel is not there.
 
@@ -227,7 +229,7 @@ The page says when every seat is on one provider, such as `All seats use Claude`
 
 The list opens with **Default GitHub login** above it and an **All projects** row that holds **Factory**, **Priority**, **Model** and **Effort**. A change there reaches every project that uses the default, and the bar says how many, such as `All projects priority (3 projects follow) Normal → Low`. A project whose own GitHub login, Factory or Priority equals the new default uses the default from then on. A project's own Model or Effort stays its own until you press **Use default**.
 
-Each project below has one row. A ring under a setting means it uses the default, and a chip such as `Low` is the project's own value. If a project that uses a default cannot take a new one, such as **Enabled** for a repo that is not on GitHub, Foundry refuses the change for every project and names that one. Override the setting on that project too. The override and the new default can go in one save.
+Each project below has one row, with what its factory is doing under its name, such as `1 building, first attempt` or `stopped · .dw/config.yml is missing`. When the factory is on and that file is missing, or has no `factory` key, press **Add config** on the row, or **Create the config** on a narrow screen: Foundry checks the repo and opens New task with the task that writes the file. A ring under a setting means it uses the default, and a chip such as `Low` is the project's own value. A project's own **GitHub login** or **Council review** has no column, so it is named beside the project's name, such as `Council review: Advises`. The list does not read `.dw/config.yml`: it counts and shows the Council review saved here even when that file sets another one, which the project's own page shows. On a phone the projects with a value of their own come first, under **Project overrides**, and the rest are under **Using defaults**. If a project that uses a default cannot take a new one, such as **Enabled** for a repo that is not on GitHub, Foundry refuses the change for every project and names that one. Override the setting on that project too. The override and the new default can go in one save.
 
 Foundry sets the defaults for GitHub login, Factory and Priority about a minute after the fleet is updated. GitHub login and Factory start from what your projects already have. Priority starts at **Normal**, so a project on another priority starts with its own value. Until they are set, they read **Not set yet** and cannot be changed, and each project keeps its own values, which you can still edit. Foundry sets them once there is a project, while every machine in the fleet is online, since one that is offline may already hold them. If a machine is gone for good, remove it in **Settings → Machines**. A new project uses every default, except that while the default is **Enabled**, one that cannot have its factory on starts with its own **Disabled**.
 
@@ -237,9 +239,9 @@ Click a project to open it. The address names the project, so you can link to it
 
 - **Override** gives the project its own value, starting from the default. It keeps that value when the default changes, even while the two are equal.
 - **Use default** goes back to the default, and follows it from then on.
-- **Reset all to defaults** does the same for all six. A **Council review** value the repo's file sets is not counted and is not reset.
+- **Reset all to defaults** does the same for all six. It never changes the repo's file. A **Council review** value saved here is counted and cleared even while that file sets another one.
 
-A project whose `.dw/config.yml` has a `review` key takes its reviewer from that file. Its **Council review** row shows the file's value with `Set in .dw/config.yml`, and has no button.
+A project whose `.dw/config.yml` has a `review` key takes its reviewer from that file. Its **Council review** row shows the file's value with `Set in .dw/config.yml`, and has no button. A value you saved here before still counts as an override: the row reads, for example, `The Off saved here is not used. Use default clears it.` Press **Use default** on the row to clear only that value.
 
 Foundry reads that file before it lets you change **Council review**, and the row says `Checking .dw/config.yml…` while it does. When it cannot tell what the file says, the row cannot be changed, gives the reason and offers **Try again**:
 
@@ -247,6 +249,8 @@ Foundry reads that file before it lets you change **Council review**, and the ro
 - `.dw/config.yml does not load, so Foundry cannot tell whether it sets this.` Fix the file in the repo first.
 
 **Reset all to defaults** waits for the file too when the project has its own **Council review** value.
+
+The links under the table open **GitHub logins**, **Factory settings** and the project's **Workflow** page.
 
 The table's last row is **Build workflow**, the skill a build session of the project runs. It has no value for all projects, so it reads `Set per project` in that column. The list offers `factory-build`, which is what a project runs until you choose another, and the skills the project's machines hold in their skills hub. [Build workflows](build-workflows.md) says what a skill has to do to be one. The **Build** row of the project's Workflow page names the skill, and its **Change** link opens this row.
 
@@ -760,8 +764,14 @@ Nothing is sent until these have been saved once. Until then the page says so, a
 
 ## Labs
 
-New features you can try before they change Foundry for everyone. Every experiment starts off. Its switch saves at once, for this browser only, and you can turn it off at any time. The top of the page says how many are on, such as `1 of 2 enabled`. If the browser refuses to store the choice, it lasts until you reload the page.
+New features you can try before they change Foundry for everyone. Every experiment starts off. Its switch saves at once, and you can turn it off at any time.
+
+The first experiments on the page are for this browser only. The top of the page says how many of them are on, such as `1 of 2 enabled`. If the browser refuses to store the choice, it lasts until you reload the page.
 
 **What this unlocks** names the waiting issues under each blocker on the board, whichever column it is in. A blocker that itself waits on another issue shows only how many wait on it. Without the experiment, **Up next** shows only how many there are. The page has a preview of it. While it is on, **Open the board** takes you to the column with the first names. While it is off, it takes you to **Up next**. [Set what is up next](board.md#set-what-is-up-next) says how to read the names.
 
 **Click away to close** closes a card's peek when you click empty space on the board, such as the gap between two columns. `Esc` and the close button still work. **Open the board** takes you there. The peek stays open while you select text in it, and while it holds text you typed and did not send or a council finding you ticked. [Peek at a card](board.md#peek-at-a-card) has more.
+
+**On every machine** holds the experiments the whole fleet shares. They are not in the count at the top, and a choice here is everyone's.
+
+**Detailed sessions** shows each command, its output and a summary of Claude's thinking in session terminals, instead of folding them into one line. It covers every Claude session Foundry starts on your machines: yours, scheduled ones, factory builds, reviews, council seats and the Director. It applies to sessions started from now on, and a session that is running doesn't change until it is resumed. Codex, Antigravity and Grok sessions, and anything on Vims, stay as they are. When the change can't be saved, the switch goes back and the page says why. While the acting coordinator is too old for the setting, the switch is locked and says so.

@@ -36,13 +36,15 @@ export type ConfigProposed = { url: string, number: number, };
 
 export type CouncilFindingState = "open" | "settled";
 
-export type CouncilMembers = { missing?: string, newest?: CouncilQuestion, };
+export type CouncilMembers = { missing?: string, newest?: CouncilQuestion, voted?: number, };
 
 export type CouncilQuestion = { question: string, choices: Array<string>, project_name?: string, issue?: IssueKey, votes: Array<CouncilVote>, decided?: number, } & ({ "state": "asked" } | { "state": "done" } | { "state": "refused", reason: string, } | { "state": "unknown", reason: string, } | { "state": "later" });
 
 export type CouncilReviewSeats = { missing?: string, };
 
 export type CouncilSaved = { settings: CouncilSettings, };
+
+export type CouncilVotes = { votes: Array<PastVote>, };
 
 export type Digest = { from: EpochMs, needs_you: Array<DigestNeed>, wedged_runs: Array<DigestRun>, wedged_slots: Array<DigestWedgedSlot>, ready: Array<DigestRun>, merged: Array<DigestRun>, merged_by_factory: Array<DigestRun>, held: Array<DigestHeld>, ended: Array<DigestRun>, scheduled: Array<DigestSlot>, };
 
@@ -150,6 +152,10 @@ export type OpenDecision = { issue: IssueKey, issue_url?: string, pr: number, pr
 
 export type OpenQuestion = { id: string, question: string, site?: string, title?: string, reasoning?: string, objection?: string, choices: Array<OpenChoice>, lines: Array<string>, };
 
+export type PastChoice = { provider: Provider, model: string, choice?: string, };
+
+export type PastVote = { at: string, question: string, votes: Array<PastChoice>, };
+
 export type PersonaView = { id: string, name: string, on: boolean, default_prompt: string, prompt: string, edited: boolean, };
 
 export type Phase = "waiting" | "placing" | "failed";
@@ -182,7 +188,7 @@ export type Resumed = { terminal: TerminalId, };
 
 export type Review = "none" | "required" | "approved" | "changes_requested";
 
-export type ReviewGateView = { built_in: boolean, personas: Array<PersonaView>, shared: PromptView, checker: PromptView, };
+export type ReviewGateView = { built_in: boolean, built_in_refused?: string, personas: Array<PersonaView>, shared: PromptView, checker: PromptView, };
 
 export type ReviewMode = "off" | "review-gate" | "council" | "shadow";
 

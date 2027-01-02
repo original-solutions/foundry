@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use foundry_proto::hex::Hex;
 use foundry_proto::ids::MachineId;
-use foundry_proto::messages::REVIEW_PERSONAS_SINCE;
+use foundry_proto::messages::{BUILT_IN_REVIEW_SINCE, REVIEW_PERSONAS_SINCE};
 use foundry_proto::settings::{Machine, SharedSettings};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
@@ -283,11 +283,6 @@ async fn each_refusal_has_its_words_names_its_field_and_saves_nothing() {
             "A prompt can be 16 KB at most.",
             json!("checker"),
         ),
-        (
-            json!({ "built_in": true }),
-            review_personas::BUILT_IN_NOT_YET,
-            json!("built_in"),
-        ),
         (json!({ "shared": [SECRET] }), NOT_A_TEXT, json!("shared")),
         (
             json!({ "personas": { "security": { "on": SECRET } } }),
@@ -332,4 +327,88 @@ async fn an_acting_machine_below_the_constant_is_503_and_nothing_is_stored() {
     );
     assert!(!error.contains(SECRET));
     assert_eq!(served.settings(), before);
+}
+
+mod the_built_in_switch {
+    use super::*;
+
+    const SILENT: &str = "Foundry cannot tell yet whether trilogy-mac can run the built-in review. Bring it online, or remove it from the fleet, then try again.";
+    const OLDER: &str = "trilogy-mac runs an older Foundry, which cannot run the built-in review. Update it, or remove it from the fleet, then try again.";
+
+    async fn beside(peer: MachineId) -> Served {
+        Served::with(move |me, settings| {
+            settings
+                .machines
+                .push(machine(peer, "trilogy-mac", "100.64.0.2"));
+            settings.priority = vec![me, peer];
+        })
+        .await
+    }
+
+    async fn speaking(peer: MachineId, protocol: u16) -> Served {
+        let served = beside(peer).await;
+        served
+            .coordinator
+            .take_settings(peer, protocol, served.settings())
+            .await
+            .unwrap();
+        served
+    }
+
+    #[tokio::test]
+    async fn a_machine_alone_can_turn_it_on_and_off() {
+        let served = Served::new().await;
+        assert_eq!(served.get().await.get("built_in_refused"), None);
+        let on = served.saved(json!({ "built_in": true })).await;
+        assert_eq!(on["built_in"], true);
+        assert_eq!(on.get("built_in_refused"), None);
+        let off = served.saved(json!({ "built_in": false })).await;
+        assert_eq!(off["built_in"], false);
+        assert_eq!(off.get("built_in_refused"), None);
+    }
+
+    #[tokio::test]
+    async fn the_page_reads_the_refusal_a_save_would_answer() {
+        let served = speaking(MachineId::random(), BUILT_IN_REVIEW_SINCE - 1).await;
+        assert_eq!(served.get().await["built_in_refused"], OLDER);
+        let (status, answer) = served.post(json!({ "built_in": true })).await;
+        assert!((400..500).contains(&status), "{status} {answer}");
+        assert_eq!(answer["error"], OLDER);
+        assert!(!served.settings().review_gate.built_in);
+    }
+
+    #[tokio::test]
+    async fn a_machine_not_heard_from_is_named_and_a_save_is_refused() {
+        let served = beside(MachineId::random()).await;
+        assert_eq!(served.get().await["built_in_refused"], SILENT);
+        let (status, answer) = served.post(json!({ "built_in": true })).await;
+        assert!((400..500).contains(&status), "{status} {answer}");
+        assert!(answer["error"].as_str().unwrap().contains("trilogy-mac"));
+        assert!(!served.settings().review_gate.built_in);
+    }
+
+    #[tokio::test]
+    async fn a_machine_that_can_run_it_refuses_nothing() {
+        let served = speaking(MachineId::random(), BUILT_IN_REVIEW_SINCE).await;
+        assert_eq!(served.get().await.get("built_in_refused"), None);
+    }
+
+    #[tokio::test]
+    async fn another_edit_answers_with_the_refusal_and_one_already_on_has_none() {
+        let peer = MachineId::random();
+        let served = speaking(peer, REVIEW_PERSONAS_SINCE).await;
+        let view = served.saved(json!({ "shared": "Our rules." })).await;
+        assert_eq!(view["built_in_refused"], OLDER);
+        let on = Served::with(move |me, settings| {
+            settings
+                .machines
+                .push(machine(peer, "trilogy-mac", "100.64.0.2"));
+            settings.priority = vec![me, peer];
+            settings.review_gate.built_in = true;
+        })
+        .await;
+        let view = on.get().await;
+        assert_eq!(view["built_in"], true);
+        assert_eq!(view.get("built_in_refused"), None);
+    }
 }

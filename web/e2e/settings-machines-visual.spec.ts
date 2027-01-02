@@ -110,7 +110,7 @@ const drawn = {
       ...snapshot.settings,
       machines: machines.map(({ id, name }, at) => ({ id, name, address: `100.64.0.${at + 20}`, key: id.replace(/-/g, "").repeat(2) })),
       priority: machines.map((one) => one.id),
-      projects: [teal, pink],
+      projects: [pink, teal],
       fleet_limits: { max_sessions: 2, max_load_per_core: 2, min_free_disk: 50 * GB },
       limits: Object.fromEntries(machines.filter((one) => one.own !== undefined).map((one) => [one.id, { max_sessions: one.own, max_load_per_core: 1.7976931348623157e308, min_free_disk: 0 }])),
       accounts: { providers: { codex: { order: ["codex/Work", "codex/Personal"] } } },

@@ -560,6 +560,9 @@ async fn review(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Ap
     if !is_commit_id(&ask.review.head) {
         return Err(unprocessable("review.head is not a commit sha".to_owned()));
     }
+    if let Some(built_in) = &ask.review.built_in {
+        built_in.prompts.known_here().map_err(unprocessable)?;
+    }
     owned_here(api, id).await?;
     if api.rounds.has(id, &ask.review.head, ask.review.k) {
         return Ok(StatusCode::ACCEPTED.into_response());
@@ -569,13 +572,16 @@ async fn review(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Ap
     api.sessions.end_factory(id).await?;
     api.workspaces
         .start_in(id, move |worktree| async move {
-            session_job::clear_result(
-                &worktree,
-                crate::workspaces::REVIEW_RESULT,
-                crate::workspaces::REVIEW_REVIEWED,
-            )
-            .await
-            .map_err(not_cleared)
+            use crate::workspaces::{REVIEW_FOUND, REVIEW_PAST, REVIEW_RESULT, REVIEW_REVIEWED};
+            for (path, writing) in [
+                (REVIEW_RESULT, REVIEW_REVIEWED),
+                (REVIEW_PAST, REVIEW_FOUND),
+            ] {
+                session_job::clear_result(&worktree, path, writing)
+                    .await
+                    .map_err(not_cleared)?;
+            }
+            Ok::<(), ApiError>(())
         })
         .await?;
     api.rounds.begin(

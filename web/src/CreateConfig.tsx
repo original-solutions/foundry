@@ -1,11 +1,10 @@
-import { useMutation } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Shown } from "./factoryReadout";
 import type { FleetState, MachineView } from "./fleet";
 import { holds, targetsOf } from "./githubAccounts";
 import { repoConfig, type RepoConfig } from "./githubRepos";
 import { githubRepo } from "./integrations";
-import { compactButton, lostFocus } from "./Modal";
+import { compactButton, lostFocus, rowButton } from "./Modal";
 import { useTerminalActions } from "./TerminalMenu";
 
 export interface Fleet {
@@ -55,38 +54,78 @@ function said({ answer, repo }: { answer: Answer; repo: string }): string | unde
   return answer.state === "empty" ? `${repo} has no commits yet.` : undefined;
 }
 
-export function CreateConfig({ shown, fleet }: { shown: Shown; fleet: Fleet }) {
-  const { entry, factory } = shown;
+const LOOK = {
+  block: { label: "Create the config", box: "mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 pl-3.5 text-[0.8125rem]", button: compactButton },
+  row: {
+    label: "Add config",
+    box: "text-xs [&>p]:px-5 [&>p]:pb-3",
+    button: `absolute top-[31px] right-(--add-right) pb-px whitespace-nowrap ${rowButton}`,
+  },
+};
+
+interface Check {
+  asking: boolean;
+  found?: Awaited<ReturnType<typeof check>>;
+  failed?: string;
+}
+
+export interface ConfigChecks {
+  of: (project: string) => Check | undefined;
+  ask: (shown: Shown, fleet: Fleet) => Promise<void>;
+}
+
+export function useConfigChecks(opened = false): ConfigChecks {
   const actions = useTerminalActions();
-  const asking = useRef<AbortController>(undefined);
-  useEffect(() => () => asking.current?.abort(), []);
-  const look = useMutation({
-    mutationFn: (signal: AbortSignal) => check(factory.logins, fleet, entry.id, signal),
-    onSuccess: ({ answer }) => {
-      if (answer.state === "absent") actions?.onNewTask?.({ project: entry.id, task: answer.setup_task, name: "" });
-    },
-  });
-  const pressed = useRef<HTMLButtonElement>(null);
-  const answered = look.isSuccess || look.isError;
+  const [checks, setChecks] = useState<Record<string, Check | undefined>>({});
+  const going = useRef(new Set<AbortController>());
   useEffect(() => {
-    if (answered && lostFocus()) pressed.current?.focus();
-  }, [answered]);
+    const all = going.current;
+    return () => all.forEach((one) => one.abort());
+  }, [opened]);
 
-  const ask = () => {
-    asking.current = new AbortController();
-    look.mutate(asking.current.signal);
+  const ask = async ({ entry, factory }: Shown, fleet: Fleet) => {
+    const put = (now: Check | undefined) => setChecks((was) => ({ ...was, [entry.id]: now }));
+    const stop = new AbortController();
+    going.current.add(stop);
+    stop.signal.addEventListener("abort", () => put(undefined));
+    put({ asking: true });
+    try {
+      const found = await check(factory.logins, fleet, entry.id, stop.signal);
+      put({ asking: false, found });
+      if (found.answer.state === "absent") actions?.onNewTask?.({ project: entry.id, task: found.answer.setup_task, name: "" });
+    } catch (error) {
+      if (!stop.signal.aborted) put({ asking: false, failed: error instanceof Error ? error.message : UNCHECKED });
+    } finally {
+      going.current.delete(stop);
+    }
   };
+  return { of: (project) => checks[project], ask };
+}
 
-  const label = look.isError ? "Try again" : "Create the config";
-  const words = look.data && said(look.data);
+export function CreateConfig({ shown, fleet }: { shown: Shown; fleet: Fleet }) {
+  return <ConfigButton shown={shown} fleet={fleet} checks={useConfigChecks()} place="block" />;
+}
+
+export function ConfigButton({ shown, fleet, checks, place }: { shown: Shown; fleet: Fleet; checks: ConfigChecks; place: keyof typeof LOOK }) {
+  const now = checks.of(shown.entry.id);
+  const asking = now?.asking === true;
+  const pressed = useRef<HTMLButtonElement>(null);
+  const waited = useRef(asking);
+  useEffect(() => {
+    if (waited.current && !asking && lostFocus()) pressed.current?.focus();
+    waited.current = asking;
+  }, [asking]);
+
+  const label = now?.failed === undefined ? LOOK[place].label : "Try again";
+  const words = now?.found && said(now.found);
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 pl-3.5 text-[0.8125rem]">
-      <button ref={pressed} type="button" disabled={look.isPending} className={compactButton} onClick={ask}>
-        {look.isPending ? "Checking…" : label}
+    <div className={LOOK[place].box}>
+      <button ref={pressed} type="button" disabled={asking} className={LOOK[place].button} onClick={() => void checks.ask(shown, fleet)}>
+        {asking ? "Checking…" : label}
       </button>
-      {look.isError && (
+      {now?.failed !== undefined && (
         <p role="alert" className="text-(--set-err)">
-          {look.error.message}
+          {now.failed}
         </p>
       )}
       {words && (
