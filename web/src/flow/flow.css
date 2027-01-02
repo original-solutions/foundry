@@ -139,6 +139,14 @@
   fill: var(--flow-muted);
 }
 
+.flow-ok-icon path {
+  fill: var(--flow-ok);
+}
+
+.flow-dim-icon path {
+  fill: var(--flow-dim);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .flow-activity-spin {
     animation: none;

@@ -1,5 +1,5 @@
 import type { AnyRecord } from "../api";
-import { CHECKER, type MachineView, providerOf, reviewerName } from "../fleet";
+import { CHECKER, type MachineView, providerOf, reviewerName, stateOn } from "../fleet";
 import type { ReviewChecked, ReviewSession, Session } from "../generated/wire";
 import { plural, sessionLabel } from "../labels";
 import { modelName } from "../modelName";
@@ -52,7 +52,7 @@ function flowSession({ body, closed, owner }: Seat, machines: MachineView[]): Fl
     kind: "session",
     terminal: body.terminal,
     session: body.id,
-    state: !closed && machine?.status === "offline" ? "unreachable" : body.state,
+    state: closed ? body.state : stateOn(body.state, machine),
     ...(body.since != null && { since: body.since }),
     ...providerOf(body),
     model: modelName(body),

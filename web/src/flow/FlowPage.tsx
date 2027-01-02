@@ -337,6 +337,8 @@ export function FlowPage({
     setFacing({ key: card.key, id: idOf(card) });
   };
   const peekCard = peeking ?? left;
+  const [reviewed, setReviewed] = useState<{ key: string }>();
+  if (reviewed && reviewed.key !== peekCard?.key) setReviewed(undefined);
   const shown = faced ?? peeking;
   const peeked = shown && idOf(shown);
   const { changes } = useChanges();
@@ -567,6 +569,10 @@ export function FlowPage({
                 typical={card.project === undefined ? undefined : factory?.[card.project]?.typical_minutes}
                 selected={card.key === selected?.key}
                 onPick={(event, keep) => pick(card, event, keep)}
+                onReview={(event) => {
+                  pick(card, event, true);
+                  setReviewed({ key: card.key });
+                }}
                 reach={reachOf(card)}
                 stranded={strandedBy(card)}
               />
@@ -688,7 +694,7 @@ export function FlowPage({
           }}
         />
       )}
-      {peekCard && <FlowPeek key={chosen?.key} card={peekCard} left={left !== undefined} projects={settings.projects} here={here} ahead={peeking && ahead.runs.get(peeking.key)} onHold={setRowHeld} onClose={closePeek} />}
+      {peekCard && <FlowPeek key={chosen?.key} card={peekCard} left={left !== undefined} projects={settings.projects} here={here} ahead={peeking && ahead.runs.get(peeking.key)} reviewed={reviewed} onHold={setRowHeld} onClose={closePeek} />}
     </div>
   );
 }

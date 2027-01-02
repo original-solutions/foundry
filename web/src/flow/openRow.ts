@@ -20,6 +20,7 @@ interface Watched {
   workspace: string;
   shadow?: Shadow;
   settled?: boolean;
+  review?: true;
 }
 
 export interface KeptRow {
@@ -48,7 +49,8 @@ export function useOpenRow(card: Placed, own: FlowTerminal[]) {
   const [chosen, setChosen] = useState<string>();
   const [watched, setWatched] = useState<Watched>();
   const shadows = card.shadows ?? [];
-  const all = [...own, ...shadows.flatMap((shadow) => shadow.seats)];
+  const reviewRows = card.review?.rows ?? [];
+  const all = [...own, ...shadows.flatMap((shadow) => shadow.seats), ...reviewRows.flatMap((row) => row.session ?? [])];
 
   const found = watched && all.find((t) => t.terminal === watched.row.terminal);
   const session = watched?.row.kind === "session" ? watched.row.session : undefined;
@@ -56,11 +58,12 @@ export function useOpenRow(card: Placed, own: FlowTerminal[]) {
   const settled = watched !== undefined && ((found?.kind === "session" && found.settled === true) || settledSessions(state.records, now).some((s) => s.terminal === watched.row.terminal));
   const gone = watched !== undefined && found === undefined;
   const at = watched && locate(machines, watched.row.terminal)?.workspace;
-  const ran = at?.sessions.find((s) => s.terminal === watched?.row.terminal);
+  const ran = [...(at?.sessions ?? []), ...(at?.reviewers ?? [])].find((s) => s.terminal === watched?.row.terminal);
   const live = at !== undefined && !(ran ? sessionEnded(ran.state) : at.shells.find((s) => s.id === watched?.row.terminal)?.state === "exited");
   const stays =
     watched !== undefined &&
     !resumed &&
+    !(gone && watched.review) &&
     (found ? over(found) : settled || !live) &&
     stillKept({ settled, was: watched.settled === true, archived: gone && archiving.includes(watched.row.workspace) });
 
@@ -77,14 +80,16 @@ export function useOpenRow(card: Placed, own: FlowTerminal[]) {
   else if (openRow && !(openRow.kind === "session" && openRow.settled)) {
     const workspace = card.workspaces.find((w) => w.workspace.id === openRow.workspace)?.workspace;
     const shadow = shadows.find((s) => s.seats.some((seat) => seat.terminal === openRow.terminal));
+    const reviewer = reviewRows.find((row) => row.session?.terminal === openRow.terminal);
     if (keeps(openRow, workspace)) {
-      const look = rowLook(openRow, card, now);
+      const look = reviewer ? { name: reviewer.name, model: undefined } : rowLook(openRow, card, now);
       next = {
         row: openRow,
         name: look.name,
         model: look.model,
         at: (shadow?.seats ?? own).findIndex((t) => t.terminal === openRow.terminal),
         workspace: workspace?.name ?? "",
+        ...(reviewer && { review: true as const }),
         ...(shadow && { shadow: { workspace: shadow.workspace, number: shadow.number } }),
       };
     }

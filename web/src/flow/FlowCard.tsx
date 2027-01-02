@@ -22,6 +22,7 @@ import { MergeCheck, UnlocksLine } from "./MergeBrief";
 import { QueueActions } from "./QueueActions";
 import type { Reach } from "./reach";
 import { ResolveButton, ResolveRefusal } from "./ResolveButton";
+import { ReviewIcon } from "./ReviewIcon";
 import { longerThanClamp, RunMessage } from "./RunMessage";
 import { OfflineLine, Stranded } from "./OfflineLine";
 import { ageText, attemptOf, type FlowCard as Placed, type FlowEnded, type FlowTerminal, issueOf, liveOf, newestGate } from "./place";
@@ -372,6 +373,7 @@ export function FlowCard({
   typical,
   selected = false,
   onPick,
+  onReview,
   reach,
   stranded,
 }: {
@@ -382,6 +384,7 @@ export function FlowCard({
   typical: number | undefined;
   selected?: boolean;
   onPick?: (event: MouseEvent, keep?: boolean) => void;
+  onReview?: (event: MouseEvent) => void;
   reach?: Reach;
   stranded?: { cards: Placed[]; since: number | undefined; onGo: (card: Placed) => void };
 }) {
@@ -432,6 +435,12 @@ export function FlowCard({
             {title}
           </h3>
           {named && <Names card={card} names={names} />}
+          {card.review && (
+            <button type="button" data-review onClick={onReview} className="flex max-w-full items-center gap-[5px] self-start text-left text-[11px] text-(--flow-muted) hover:text-(--flow-text)">
+              <ReviewIcon review={card.review} className="size-[11px]" />
+              {card.review.line}
+            </button>
+          )}
           <ReadyReason card={card} />
           {need && card.run?.held && <RunMessage kind={card.run.held} text={need.reason} clamp={clamps} tight={clamps && need.reason.length <= WHOLE_REASON_AFTER && longerThanClamp(need.reason)} />}
           {need && !card.run?.held && (

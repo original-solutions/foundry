@@ -9,13 +9,12 @@ import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
 import { ended } from "../ends";
 import { useExperiment } from "../experiments";
-import { branchOf, locate, resumesHere } from "../fleet";
+import { branchOf, locate } from "../fleet";
 import { plural } from "../labels";
 import { addLearning, directorCountsKey, directorLearningsKey } from "../directorApi";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
 import { newId } from "../projectApi";
-import { reasonOf, resumableOn, useResume } from "../resume";
 import { actingCoordinator } from "../settingAccess";
 import { useNow } from "../StepsPanel";
 import { type Act, actsFor, shellKey, useTerminalActions } from "../TerminalMenu";
@@ -56,7 +55,9 @@ import { onThis, PeekTerminal } from "./PeekTerminal";
 import { type FlowCard as Placed, type FlowTerminal, liveOf, relayed, stoppable } from "./place";
 import { recordViewed, useRecent } from "./recent";
 import { Stage, StageDot } from "./RecentStrip";
+import { ReviewPanel } from "./ReviewPanel";
 import { Linked, RunMessage } from "./RunMessage";
+import { SessionHead } from "./SessionHead";
 import { type KeptRow, useOpenRow } from "./openRow";
 import { directorTokenWait, leadOf, rowLook, titleOf } from "./cardText";
 import { needOf, TONE } from "./needText";
@@ -67,8 +68,6 @@ const BUTTON = "flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap ro
 const OUTLINE = `${BUTTON} outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid hover:outline-(--flow-muted)`;
 
 const OUTLINED = `${OUTLINE} disabled:opacity-60 disabled:hover:outline-(--flow-border) max-md:h-10`;
-
-const NONE_RESUMING: ReadonlyMap<string, string> = new Map();
 
 const ACT_ICONS: Record<string, { name: string; Icon: ComponentType<{ className?: string }> }> = {
   changes: { name: "file-diff", Icon: LucideFileDiff },
@@ -167,41 +166,9 @@ function RowIcon({ terminal }: { terminal: FlowTerminal }) {
 function RowHead({ terminal, now, children }: { terminal: FlowTerminal; now: number; children: ReactNode }) {
   if (terminal.kind === "shell") return <div className="flex items-center">{children}</div>;
   return (
-    <SessionHead session={terminal.session} terminal={terminal.terminal} now={now}>
+    <SessionHead session={terminal.session} terminal={terminal.terminal} now={now} look={`${OUTLINED} text-(--flow-text)`}>
       {children}
     </SessionHead>
-  );
-}
-
-function SessionHead({ session, terminal, now, children }: { session: string; terminal: string; now: number; children: ReactNode }) {
-  const { state, machines, link } = useFleetView();
-  const resuming = useTerminalActions()?.resuming ?? NONE_RESUMING;
-  const { start, pending, failed } = useResume(session, false);
-  const resumable = resumableOn(state.records, terminal, now) === session;
-  const owner = state.records.find((r) => r.kind === "session" && r.body.id === session)?.owner;
-  const unreachable = machines.find((m) => m.id === owner)?.status === "offline";
-  return (
-    <>
-      <div className={`flex items-center ${resumable ? "pr-3" : ""}`}>
-        {children}
-        {resumable && (
-          <button
-            type="button"
-            onClick={start}
-            disabled={pending || link.lostAt !== undefined || !resumesHere({ id: session }, unreachable, resuming)}
-            title={unreachable ? "Its machine is unreachable" : undefined}
-            className={`${OUTLINED} text-(--flow-text)`}
-          >
-            {pending ? "Resuming…" : "Resume"}
-          </button>
-        )}
-      </div>
-      {failed !== undefined && (
-        <p role="alert" className={`px-3 pb-2.5 text-xs ${TONE.err}`}>
-          {reasonOf(failed)}
-        </p>
-      )}
-    </>
   );
 }
 
@@ -644,7 +611,7 @@ function StagePill({ card }: { card: Placed }) {
   );
 }
 
-export function FlowPeek({ card, left = false, projects, here, ahead, onHold, onClose }: { card: Placed; left?: boolean; projects: Project[]; here: string | undefined; ahead?: RunAhead; onHold?: (holds: boolean) => void; onClose: (held: boolean) => void }) {
+export function FlowPeek({ card, left = false, projects, here, ahead, reviewed, onHold, onClose }: { card: Placed; left?: boolean; projects: Project[]; here: string | undefined; ahead?: RunAhead; reviewed?: object; onHold?: (holds: boolean) => void; onClose: (held: boolean) => void }) {
   const panel = useRef<HTMLElement>(null);
   const close = () => onClose(panel.current?.contains(document.activeElement) ?? false);
   const { connected, machines } = useFleetView();
@@ -770,6 +737,20 @@ export function FlowPeek({ card, left = false, projects, here, ahead, onHold, on
           <p className="text-xs text-(--flow-dim)">No workspace on this fleet</p>
         ) : (
           shownRows.length === 0 && <p className="text-xs text-(--flow-dim)">No terminals in this workspace</p>
+        )}
+        {card.review && (
+          <ReviewPanel
+            review={card.review}
+            open={open}
+            asked={reviewed}
+            onOpen={choose}
+            screen={(row, name) => (
+              <>
+                <PeekTerminal terminal={row} name={name} here={here} readOnly={false} kept={kept?.terminal === row.terminal ? kept : undefined} resumeOnRow />
+                <TerminalControls id={row.terminal} gating={false} />
+              </>
+            )}
+          />
         )}
         {shadows.map((shadow) => (
           <section key={shadow.workspace} className="flex flex-col gap-2.5">
