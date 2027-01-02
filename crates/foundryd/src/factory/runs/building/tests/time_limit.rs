@@ -416,6 +416,16 @@ mod a_stop_says_what_its_session_was_doing {
     }
 
     #[test]
+    fn a_hosted_session_stuck_since_a_time_its_host_does_not_know_gets_the_plain_reason() {
+        let host = OnAHost {
+            state: SessionState::Stuck,
+            since: None,
+            unread: false,
+        };
+        a_hosted_stop_says(&host, TIME_LIMIT);
+    }
+
+    #[test]
     fn a_hosted_session_was_quiet_since_its_host_says() {
         let quiet = "the run passed its time limit (300 min worked; last session activity 120 min before the stop: the session looked idle)";
         for (since, reason) in [(minutes_before_the_stop(120), quiet), (None, TIME_LIMIT)] {

@@ -5128,6 +5128,8 @@ mod a_relayed_session_s_quiet_time {
 
     use super::hold::{grip, idle};
     use super::*;
+    use crate::factory::vims::relay::schedule::UNREADABLE_AFTER;
+    use crate::sessions::STUCK_AFTER;
 
     fn recorded(relayed: &Relayed) -> (SessionState, Option<u64>) {
         relayed
@@ -5158,19 +5160,91 @@ mod a_relayed_session_s_quiet_time {
         assert_eq!(shown(&relayed), (Some(SessionState::Idle), since));
     }
 
+    fn working() -> Relayed {
+        let relayed = Relayed::new();
+        relayed.started();
+        relayed.append(&marked(1));
+        relayed.ticks(2);
+        assert_eq!(recorded(&relayed).0, SessionState::Working);
+        relayed
+    }
+
+    fn ticks_in(time: Duration) -> usize {
+        (time.as_secs() / READ_EVERY.as_secs()) as usize
+    }
+
+    fn stuck_unread() -> Relayed {
+        let relayed = working();
+        let ticks = ticks_in(UNREADABLE_AFTER) + 5;
+        for _ in 0..ticks {
+            relayed
+                .rig
+                .fake
+                .when("exec", "foundry-relay-read", Reply::timeout());
+        }
+        relayed.ticks(ticks);
+        let (state, since) = recorded(&relayed);
+        assert_eq!(state, SessionState::Stuck);
+        assert!(since.is_some());
+        relayed
+    }
+
     #[test]
-    fn is_its_owner_s_while_it_waits_or_is_stuck() {
-        for state in [SessionState::WaitingForYou, SessionState::Stuck] {
-            let relayed = Relayed::new();
-            idle(&relayed);
-            let (_, since) = recorded(&relayed);
-            assert!(since.is_some());
+    fn is_its_owner_s_while_it_waits() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        let (_, since) = recorded(&relayed);
+        assert!(since.is_some());
+        relayed
+            .relay
+            .with(session(), |owner, _| {
+                owner.set_state(SessionState::WaitingForYou)
+            })
+            .unwrap();
+        assert_eq!(shown(&relayed), (Some(SessionState::WaitingForYou), since));
+    }
+
+    #[test]
+    fn is_its_owner_s_once_it_is_stuck_for_saying_nothing() {
+        let relayed = working();
+        relayed.ticks(ticks_in(STUCK_AFTER) + 5);
+        let (state, since) = recorded(&relayed);
+        assert_eq!(state, SessionState::Stuck);
+        assert!(since.is_some());
+        assert_eq!(shown(&relayed), (Some(SessionState::Stuck), since));
+    }
+
+    #[test]
+    fn is_not_known_once_it_is_stuck_for_being_unreadable() {
+        let relayed = stuck_unread();
+        assert_eq!(shown(&relayed), (Some(SessionState::Stuck), None));
+    }
+
+    #[test]
+    fn is_still_not_known_when_a_session_stuck_for_being_unreadable_is_read_again() {
+        let relayed = stuck_unread();
+        relayed
+            .relay
+            .with(session(), |owner, ctx| {
+                owner.set_power(Power::Asleep, ctx);
+            })
+            .unwrap();
+        relayed.ticks(1);
+        relayed
+            .relay
+            .with(session(), |owner, ctx| {
+                owner.set_power(Power::Running, ctx);
+            })
+            .unwrap();
+        relayed.ticks(10);
+        assert!(
             relayed
                 .relay
-                .with(session(), |owner, _| owner.set_state(state))
-                .unwrap();
-            assert_eq!(shown(&relayed), (Some(state), since));
-        }
+                .with(session(), |owner, _| owner.heard())
+                .unwrap()
+        );
+        assert_eq!(recorded(&relayed).0, SessionState::Stuck);
+        assert_eq!(shown(&relayed), (Some(SessionState::Stuck), None));
     }
 
     #[test]

@@ -134,7 +134,7 @@ impl VimsView {
                         .filter(|record| {
                             read.as_ref().is_some_and(|read| read.state == record.state)
                         })
-                        .and_then(|record| record.since);
+                        .and_then(|_| owner.quiet_since());
                     let alive = self.online
                         && owner.heard()
                         && owner.record().is_some_and(|record| {
