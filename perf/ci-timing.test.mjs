@@ -714,6 +714,43 @@ describe("the tests that ran", () => {
     assert.equal(only(judge(item)).verdict, "met");
   });
 
+  const SCRIPT_LINE = "playwright test && playwright test -c playwright.fresh.config.ts";
+
+  test("a changed Playwright selection with the same tests", () => {
+    for (const [from, to] of [
+      [SCRIPT_LINE, "playwright test --grep opens && playwright test -c playwright.fresh.config.ts"],
+      [SCRIPT_LINE, "playwright test && playwright test -c playwright.fresh.config.ts --project first-run"],
+      ["\u001b[36;1mnpm --prefix web run e2e", "\u001b[36;1mnpm --prefix web run e2e -- --grep-invert slow"],
+      ["  CARGO_INCREMENTAL: 0", "  FOUNDRY_E2E_FRESH: 1"],
+    ]) {
+      const item = evidence("200");
+      editLog(item, "e2e", from, to);
+      unverified(item, /playwright main: the selection changed/);
+      unverified(item, /playwright fresh: the selection changed/);
+    }
+  });
+
+  test("more Playwright workers is the same selection", () => {
+    const item = evidence("200");
+    editLog(item, "e2e", SCRIPT_LINE, "playwright test --workers=4 && playwright test -c playwright.fresh.config.ts --workers 2");
+    assert.equal(only(judge(item)).verdict, "met");
+  });
+
+  test("a log that hides the Playwright command", () => {
+    const hide = (item) => {
+      editLog(item, "e2e", `> sh -c '${SCRIPT_LINE}'`, "");
+      return item;
+    };
+    unverified(hide(evidence("200")), /playwright main: its log does not show the playwright command/);
+    unverified(hide(evidence("200")), /playwright fresh: its log does not show the playwright command/, [hide(evidence("100"))]);
+  });
+
+  test("a changed doctest command with the same count", () => {
+    const item = evidence("200");
+    editLog(item, "e2e", "\u001b[36;1mcargo test --workspace --doc --locked", "\u001b[36;1mcargo test -p foundryd --doc --locked");
+    unverified(item, /e2e: command cargo test --workspace --doc --locked is not in the log/);
+  });
+
   test("fewer ignored contracts is flagged and more is not", () => {
     unverified(changed((suites) => (suites.ignored = 2)), /ignored tests went from 3 to 2/);
     assert.equal(only(judge(changed((suites) => (suites.ignored = 4)))).verdict, "met");
@@ -806,6 +843,32 @@ describe("results supplied beside the logs", () => {
 
   test("results that name fewer tests than the log counted are unverified", () => {
     unverified(supply(ran("200", 3), vitest("a", "b")), /vitest: the supplied results and the log differ/);
+  });
+
+  test("a supplied selection is compared when the log already names the tests", () => {
+    const suites = {
+      "playwright main": SUITES.main,
+      "playwright fresh": SUITES.fresh,
+      "nextest linux dev/default": SUITES.linux.flat(),
+    };
+    for (const [key, tests] of Object.entries(suites)) {
+      const executed = tests.map((name) => name.replace(/:\d+:\d+ ›/, " ›"));
+      const of = (selection) => ({ [key]: { complete: true, selection, executed, ignored: [] } });
+      const base = [supply(evidence("100"), of("all"))];
+      const same = suiteOf(only(judge(supply(evidence("200"), of("all")), base)), key);
+      assert.equal(same.state, "verified");
+      assert.ok(same.selections.includes("all"));
+      unverified(supply(evidence("200"), of("--grep opens")), new RegExp(`${key}: the selection changed in results.json`), base);
+      const oneSided = new RegExp(`${key}: only one side's results.json gives its selection`);
+      unverified(supply(evidence("200"), of("all")), oneSided);
+      unverified(evidence("200"), oneSided, base);
+    }
+  });
+
+  test("supplied results without a selection are unverified", () => {
+    const without = vitest("a");
+    delete without.vitest.selection;
+    unverified(supply(ran("200", 1), without), /vitest: the supplied results give no selection/, [supply(ran("100", 1), without)]);
   });
 
   test("results of another run, attempt or revision are refused", () => {

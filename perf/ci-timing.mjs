@@ -9,8 +9,8 @@ const NO_OP_STEP = "nothing this job checks changed";
 const SETUP_STEP = /^(Set up |Complete job$|Post |Pre |Run actions\/|Run \.\/\.github\/actions\/)/;
 const LANES = ["pull request", "queue", "main", "other"];
 const CLASSES = ["full", "path-selected", "no-op", "unconfirmed"];
-const STEP_OUTCOME_CHECKS = ["lint", "web", "release-cfg", "macos-check"];
-const GATE_COMMAND = /^(cargo (fmt|clippy|check|build)|npm .*\brun) /;
+const STEP_OUTCOME_CHECKS = ["lint", "web", "e2e", "release-cfg", "macos-check"];
+const GATE_COMMAND = /^(cargo (fmt|clippy|check|build|test)|npm .*\brun) /;
 const FLAG_NEEDS = [
   ["rust", "e2e"],
   ["web", "e2e"],
@@ -19,6 +19,7 @@ const FLAG_NEEDS = [
 ];
 const SPEED_OPTIONS = [
   [/ (--test-threads|-j|--jobs|--build-jobs|--archive-file|--workspace-remap|--extract-to|--partition)[ =]\S+/g, ""],
+  [/ --workers[ =][\w%]+/g, ""],
   [/ (--no-fail-fast|--extract-overwrite|--locked|--offline|--frozen)(?= |$)/g, ""],
 ];
 
@@ -26,6 +27,7 @@ export class EvidenceError extends Error {}
 
 const unquote = (text) => text.trim().replace(/^(["'])(.*)\1$/, "$2");
 const withoutComment = (text) => text.replace(/\s+#.*$/, "");
+const PLAYWRIGHT_START = /^Running \d+ tests? using \d+ workers?/;
 const baseName = (check) => check.split(" (")[0];
 const partitionOf = (check) => Number(check.match(/^test \((\d+)\)$/)?.[1] ?? 0);
 const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
@@ -309,7 +311,7 @@ function classifyWork(jobs, logs, graph, lane) {
   return { kinds, reasons, work };
 }
 
-const newSuite = (key) => ({ key, problems: [], executed: new Map(), ignored: null, ignoredNames: null, selections: [] });
+const newSuite = (key) => ({ key, problems: [], executed: new Map(), ignored: null, ignoredNames: null, selections: [], supplied: null });
 
 function addExecuted(suite, name, mark) {
   if (suite.executed.has(name)) suite.problems.push(`${name} ran twice`);
@@ -424,14 +426,26 @@ function nextestSuites(jobs, logs, required, suites, gaps) {
   }
 }
 
-function playwrightSuites(log, suites) {
-  const lines = log.sections.flatMap((section) => section.output);
-  const starts = lines.flatMap((line, i) => (/^Running \d+ tests? using \d+ workers?/.test(line) ? [i] : []));
+const npmScripts = (section) =>
+  section.output.filter((line) => /^> /.test(line) && !/^> \S+@\S+ \S+$/.test(line)).map((line) => line.slice(2).trim());
+
+function playwrightSelection(section) {
+  const { command, env } = section;
+  const text = [command, ...npmScripts(section)].join(" > ");
+  if (!/\bplaywright test\b/.test(text)) return null;
+  const settings = Object.keys(env).filter((name) => /^(FOUNDRY|PLAYWRIGHT)_/.test(name));
+  return [normalSelection({ command: text, env }), ...settings.map((name) => `${name}=${env[name]}`)].join("; ");
+}
+
+function playwrightSuites(section, suites) {
+  const lines = section.output;
+  const selection = playwrightSelection(section);
+  const starts = lines.flatMap((line, i) => (PLAYWRIGHT_START.test(line) ? [i] : []));
   starts.forEach((start, n) => {
     const expected = Number(lines[start].match(/\d+/)[0]);
-    const section = lines.slice(start + 1, starts[n + 1]);
+    const output = lines.slice(start + 1, starts[n + 1]);
     const tests = [];
-    for (const line of section) {
+    for (const line of output) {
       const result = line.match(/^\s+([✓✘x-]|ok)\s+\d+ \[([^\]]+)\] › (.+?):\d+:\d+ › (.+)$/);
       if (!result) continue;
       const title = result[4].replace(/ \(\d+(\.\d+)?(ms|s|m|h)\)$/, "");
@@ -443,12 +457,14 @@ function playwrightSuites(log, suites) {
     if (!repeated) suites.set(key, newSuite(key));
     const suite = suites.get(key);
     if (repeated) suite.problems.push("it ran twice");
+    if (selection === null) suite.problems.push("its log does not show the playwright command");
+    else suite.selections.push(selection);
     const skipped = tests.filter((entry) => entry.mark === "-");
     const ran = tests.filter((entry) => entry.mark !== "-");
     for (const entry of ran) addExecuted(suite, entry.name, entry.mark === "✘" || entry.mark === "x" ? "✘" : "✓");
     suite.ignoredNames = new Set(skipped.map((entry) => entry.name));
     suite.ignored = skipped.length;
-    const total = (word) => Number(section.join("\n").match(new RegExp(`^ {2}(\\d+) ${word}\\b`, "m"))?.[1] ?? 0);
+    const total = (word) => Number(output.join("\n").match(new RegExp(`^ {2}(\\d+) ${word}\\b`, "m"))?.[1] ?? 0);
     for (const word of ["failed", "flaky", "interrupted", "did not run"]) {
       if (total(word) > 0) suite.problems.push(`${total(word)} ${word}`);
     }
@@ -504,13 +520,15 @@ function suppliedSuites(item, suites, gaps) {
     for (const name of given.executed) addExecuted(suite, name, null);
     suite.ignoredNames = new Set(lists[1]);
     suite.ignored = suite.ignoredNames.size;
-    suite.selections = [String(given.selection ?? "")];
+    if (typeof given.selection === "string" && given.selection.trim()) suite.supplied = given.selection.trim();
+    else suite.problems.push("the supplied results give no selection");
     const logged = suites.get(key);
     if (logged && logged.count === undefined) {
       const same = logged.executed.size === suite.executed.size && [...suite.executed.keys()].every((name) => logged.executed.has(name));
       if (!same) logged.problems.push("the supplied results and the log differ");
       logged.problems.push(...suite.problems);
       logged.ignoredNames ??= suite.ignoredNames;
+      logged.supplied = suite.supplied;
       continue;
     }
     if (logged) {
@@ -532,7 +550,7 @@ function collectSuites(item, jobs, kinds, logs, required) {
       if (["lint", "e2e", "web"].includes(job.name)) gaps.push(`${job.name}: no log`);
       continue;
     }
-    if (job.name === "e2e") playwrightSuites(log, suites);
+    if (job.name === "e2e") for (const section of log.sections) playwrightSuites(section, suites);
     if (job.name === "e2e" || job.name === "web") countedSuites(log, job.name, suites);
   }
   suppliedSuites(item, suites, gaps);
@@ -547,10 +565,9 @@ function collectSuites(item, jobs, kinds, logs, required) {
 
 function gateCommands(log) {
   return log.sections.flatMap((section) => {
-    if (!GATE_COMMAND.test(`${section.command} `)) return [];
+    if (!GATE_COMMAND.test(`${section.command} `) || section.output.some((line) => PLAYWRIGHT_START.test(line))) return [];
     const flags = section.env.RUSTFLAGS ? ` with RUSTFLAGS=${section.env.RUSTFLAGS}` : "";
-    const scripts = section.output.filter((line) => /^> /.test(line) && !/^> \S+@\S+ \S+$/.test(line));
-    return [`${section.command}${flags}`, ...scripts.map((line) => line.slice(2).trim())];
+    return [`${section.command}${flags}`, ...npmScripts(section)];
   });
 }
 
@@ -625,7 +642,7 @@ function summary(suite, state, reasons, added = 0) {
     executed: suite.count ?? suite.executed.size,
     ignored: suite.ignored,
     added,
-    selections: suite.selections,
+    selections: [...suite.selections, suite.supplied].filter((selection) => selection !== null),
   };
 }
 
@@ -659,6 +676,9 @@ function compareSuite(suite, baseSuites) {
     if (!marks.has(name) && contracts.includes(name)) reasons.push(`ignored test ${name} ran`);
   }
   const selections = new Set(bases.flatMap((base) => base.selections));
+  const supplied = bases.map((base) => base.supplied).filter((selection) => selection !== null);
+  if ((suite.supplied === null) !== (supplied.length === 0)) reasons.push("only one side's results.json gives its selection");
+  else if (suite.supplied !== null && !supplied.includes(suite.supplied)) reasons.push("the selection changed in results.json");
   if (suite.selections.some((selection) => !selections.has(selection))) reasons.push("the selection changed");
   const added = [...suite.executed.keys()].filter((name) => !marks.has(name)).length;
   return summary(suite, reasons.length > 0 ? "unverified" : "verified", reasons, added);
