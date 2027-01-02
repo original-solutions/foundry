@@ -170,7 +170,8 @@ export function Composer({
   const added = addedLogin(login);
   const picksLogin = antigravity !== undefined && (login === null || takesAntigravityAccounts(antigravity));
   const account = antigravity ? added : accountOn(provider);
-  const pinned = draft.provider === undefined && runsOn !== undefined ? pin(provider) : {};
+  const pinHolds = draft.provider !== undefined && (!antigravity || draft.antigravityAccount?.machine === runsOn);
+  const pinned = pinHolds || runsOn === undefined ? {} : pin(provider);
   const antigravityBlocked = antigravity && antigravityRefusal(antigravity, runsOnName, login);
   const grokBlocked = grok && grokRefusal(grok, runsOnName, accountOn(provider));
   const refusal = antigravityBlocked ?? grokBlocked;

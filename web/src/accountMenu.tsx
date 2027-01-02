@@ -41,13 +41,13 @@ export function Retry({ terminal, ...rest }: { terminal: string } & Omit<Compone
   return <Link to="/terminals/$terminalId" params={{ terminalId: terminal }} {...rest} />;
 }
 
-export function RowItems({ accounts, row, from }: { accounts: Accounts; row: TableRow; from: RefObject<HTMLElement | null> }) {
+export function RowItems({ accounts, row, from, asked }: { accounts: Accounts; row: TableRow; from: RefObject<HTMLElement | null>; asked?: boolean }) {
   const { identity, record } = row;
   if (row.provider === "antigravity") {
     if (!ANTIGRAVITY_ACCOUNTS_OPEN) return null;
     return (
       <>
-        {record && (
+        {record && !asked && (
           <DropdownMenu.Item className={menuItem} onSelect={() => accounts.setAdding({ provider: "antigravity", selected: record.owner, email: record.email })}>
             {record.status === "signed_out" ? "Sign in" : "Sign in again"}
           </DropdownMenu.Item>

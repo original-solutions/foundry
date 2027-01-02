@@ -100,7 +100,7 @@ function AccountLine({ accounts, row, position, ordered }: { accounts: Accounts;
             <CellLine key={cell.machine.id} accounts={accounts} row={row} cell={cell} />
           ))}
           {(identity || ANTIGRAVITY_ACCOUNTS_OPEN) && <DropdownMenu.Separator className="my-1 h-px bg-(--set-border)" />}
-          <RowItems accounts={accounts} row={row} from={from} />
+          <RowItems accounts={accounts} row={row} from={from} asked={row.cells.some((cell) => !cell.offline && asksSignIn(cell.state))} />
         </MenuContent>
       </DropdownMenu.Root>
     </li>

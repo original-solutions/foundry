@@ -130,10 +130,10 @@ const UNREAD_ANTIGRAVITY: AgentHeld = { provider: "antigravity" };
 export const antigravityOn = (fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn =>
   agentSince("antigravity", ANTIGRAVITY_SINCE, UNREAD_ANTIGRAVITY, fleet, here, machine);
 
-export const antigravityInUse = (fleet: AgentFleet, here: string | undefined, machines: readonly { id: string }[]): boolean =>
+export const antigravityInUse = (fleet: AgentFleet & { accounts?: AccountRecord[] }, here: string | undefined, machines: readonly { id: string }[]): boolean =>
   machines.some((m) => {
     const on = antigravityOn(fleet, here, m.id);
-    return typeof on === "object" && on.signed_in === true;
+    return typeof on === "object" && (on.signed_in === true || antigravityAccounts(fleet.accounts, on, m.id).some((account) => account.status === "ready"));
   });
 
 export const grokOn = (fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn =>
