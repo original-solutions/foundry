@@ -2086,6 +2086,7 @@ mod the_project_defaults;
 
 mod the_council_gate;
 
+mod the_council_first_switch;
 mod the_director_responses;
 
 mod the_merge_queue_setting;

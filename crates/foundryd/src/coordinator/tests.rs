@@ -3885,6 +3885,7 @@ mod project_builder;
 mod a_copy_with_a_tracker;
 mod director_responses;
 
+mod project_council_first;
 mod project_council_gate;
 mod project_defaults;
 

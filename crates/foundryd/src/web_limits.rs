@@ -692,3 +692,15 @@ mod council_gate {
         assert!(written.contains(&line), "{line} in {written}");
     }
 }
+
+#[cfg(test)]
+mod council_first {
+    use super::*;
+
+    #[test]
+    fn the_web_reads_the_protocol_a_council_asked_before_answering_needs() {
+        let line = format!("export const COUNCIL_FIRST_SINCE = {COUNCIL_FIRST_SINCE};\n");
+        let written = build();
+        assert!(written.contains(&line), "{line} in {written}");
+    }
+}

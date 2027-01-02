@@ -2624,8 +2624,19 @@ mod council_ask {
     use super::*;
 
     #[test]
-    fn a_question_to_the_council_is_the_newest_thing_this_build_speaks() {
+    fn a_question_to_the_council_follows_a_plan_that_pays_for_factory_work() {
         assert_eq!(COUNCIL_ASK_SINCE, CODEX_PLANS_SINCE + 1);
-        assert_eq!(PROTOCOL, COUNCIL_ASK_SINCE);
+        const { assert!(PROTOCOL >= COUNCIL_ASK_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod council_first {
+    use super::*;
+
+    #[test]
+    fn a_council_asked_before_answering_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(COUNCIL_FIRST_SINCE, COUNCIL_ASK_SINCE + 1);
+        assert_eq!(PROTOCOL, COUNCIL_FIRST_SINCE);
     }
 }
