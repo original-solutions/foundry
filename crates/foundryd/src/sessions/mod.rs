@@ -664,12 +664,20 @@ impl Sessions {
             .collect()
     }
 
-    /// Every step session `id` took since this daemon started, oldest first, or `None` when it
-    /// is not one of this daemon's sessions.
     pub fn trail(&self, id: SessionId) -> Option<Vec<brief::Mark>> {
         let live = lock(&self.inner.live).get(&id).cloned()?;
-        let trail = lock(&live.brief).trail.iter().cloned().collect();
-        Some(trail)
+        let trail: Vec<brief::Mark> = lock(&live.brief).trail.iter().cloned().collect();
+        let known = self.inner.live_secrets();
+        Some(
+            trail
+                .into_iter()
+                .map(|mark| mark.hidden_again(&known))
+                .collect(),
+        )
+    }
+
+    pub fn secrets(&self) -> Option<Arc<dyn Secrets>> {
+        self.inner.secrets.get().cloned()
     }
 
     pub async fn close_terminal(&self, terminal: TerminalId) -> Result<(), TerminalError> {

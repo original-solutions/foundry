@@ -132,7 +132,7 @@ export type MachineList = { me: MachineId, machines: Array<MachineChoice>, };
 
 export type Made = { id: string, error?: string, warning?: string, };
 
-export type Mark = { kind: StepKind, text: string, tool?: string, at: number, };
+export type Mark = { kind: StepKind, text: string, tool?: string, at: number, outcome?: StepOutcome, code?: number, error?: string, said?: string, };
 
 export type Measured = { at: number, size: number, free: number, worktrees: number, build_files: number, clones: number, foundry: number, other: number | null, unread: number, };
 
@@ -223,6 +223,8 @@ export type SlotWedged = "stuck" | "failed" | "over_limit";
 export type Step = { kind: StepKind, text: string, tool?: string, };
 
 export type StepKind = "prompt" | "tool" | "ask" | "done";
+
+export type StepOutcome = "failed" | "stopped";
 
 export type StopRecorded = { stopped: boolean, already: boolean, message: string, };
 

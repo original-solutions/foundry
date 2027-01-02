@@ -9,11 +9,12 @@
 //! the password of any URL.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use serde::Serialize;
 
 use super::state::Hook;
-use crate::secrets::redact;
+use crate::secrets::{HIDDEN_UNREADABLE, Hider, Secrets, redact};
 
 /// The longest text kept, in characters, before an ellipsis.
 const LONGEST: usize = 120;
@@ -22,6 +23,9 @@ const LONGEST: usize = 120;
 const TOKEN_LENGTH: usize = 24;
 /// The longest answer kept, in characters, before an ellipsis: enough to read, not a document.
 pub const SAID_LONGEST: usize = 600;
+const SAID_ON_A_TRAIL: usize = 4000;
+const ERROR_LONGEST: usize = 1000;
+const EXIT_CODE: &str = "Exit code ";
 /// The most steps a trail keeps; past it, the oldest go.
 pub const TRAIL_LONGEST: usize = 200;
 /// What a hidden secret or token shows as.
@@ -59,6 +63,97 @@ pub struct Mark {
     #[cfg_attr(test, ts(optional))]
     pub tool: Option<String>,
     pub at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub outcome: Option<StepOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub code: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub said: Option<String>,
+    #[serde(skip)]
+    pub id: Option<IdHash>,
+    #[serde(skip)]
+    runs_a_command: bool,
+}
+
+pub type IdHash = [u8; 32];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum StepOutcome {
+    Failed,
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Noted {
+    Counts,
+    OnlyMarks,
+}
+
+pub struct Known {
+    live: Vec<String>,
+    stored: Option<Arc<Hider>>,
+}
+
+impl Known {
+    pub fn read(live: Vec<String>, secrets: Option<&dyn Secrets>) -> Self {
+        let stored = secrets.and_then(|secrets| {
+            Hider::from_secrets(secrets)
+                .inspect_err(|error| {
+                    tracing::warn!(%error, "a step's text is not kept: the secret store could not be read");
+                })
+                .ok()
+        });
+        Self { live, stored }
+    }
+
+    #[cfg(test)]
+    pub fn of(live: &[&str]) -> Self {
+        Self {
+            live: live.iter().map(|&secret| secret.to_owned()).collect(),
+            stored: Some(Arc::new(Hider::from_values(&[]))),
+        }
+    }
+
+    fn hide(&self, text: &str) -> Option<String> {
+        let stored = self.stored.as_ref()?;
+        let text = live_hidden(&plain(text), &self.live);
+        Some(tokens_hidden(&stored.hide(&text)))
+    }
+
+    fn line(&self, text: &str) -> String {
+        if text.trim().is_empty() {
+            return String::new();
+        }
+        match self.hide(text) {
+            Some(text) => one_short_line(&text),
+            None => HIDDEN_UNREADABLE.to_owned(),
+        }
+    }
+}
+
+impl Mark {
+    pub(super) fn hidden_again(mut self, live: &[String]) -> Self {
+        let hide = |text: &mut String| *text = tokens_hidden(&live_hidden(text, live));
+        hide(&mut self.text);
+        for text in [&mut self.tool, &mut self.error, &mut self.said] {
+            text.iter_mut().for_each(hide);
+        }
+        self
+    }
+}
+
+fn live_hidden(text: &str, live: &[String]) -> String {
+    live.iter()
+        .filter(|secret| !secret.is_empty())
+        .fold(text.to_owned(), |text, secret| text.replace(secret, HIDDEN))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -99,19 +194,23 @@ impl Brief {
         }
     }
 
-    /// Takes in one hook payload that arrived at `at`, in milliseconds since the Unix epoch.
-    /// `secrets` are hidden wherever they appear.
-    pub fn note(&mut self, payload: &serde_json::Value, secrets: &[&str], at: u64) {
+    pub fn note(&mut self, payload: &serde_json::Value, known: &Known, at: u64) -> Noted {
+        if is_a_failure(payload) {
+            return self.failed(payload, known);
+        }
         let field = |name: &str| payload.get(name).and_then(|v| v.as_str());
+        let id = id_of(payload);
         let step = |kind, text: &str| {
-            let text = shown(text, secrets);
+            let text = known.line(text);
             (!text.is_empty()).then_some(Step {
                 kind,
                 text,
                 tool: None,
             })
         };
-        let taken = match Hook::from_name(field("hook_event_name").unwrap_or_default()) {
+        let hook = Hook::from_name(field("hook_event_name").unwrap_or_default());
+        let mut said_at_the_end = None;
+        let taken = match hook {
             // `/clear` and `/resume` both put another conversation in the same session.
             Hook::SessionStart if matches!(field("source"), Some("clear" | "resume")) => {
                 self.title = None;
@@ -128,9 +227,10 @@ impl Brief {
                 self.said = None;
                 self.now.clone()
             }
+            Hook::PreToolUse if id.is_some() && self.trail.iter().any(|mark| mark.id == id) => None,
             Hook::PreToolUse => {
                 self.now = step(StepKind::Tool, &tool(payload)).map(|s| Step {
-                    tool: field("tool_name").map(str::to_owned),
+                    tool: field("tool_name").map(|name| known.line(name)),
                     ..s
                 });
                 self.now.clone()
@@ -144,7 +244,9 @@ impl Brief {
             },
             Hook::Stop | Hook::StopFailure => {
                 self.now = None;
-                self.said = field("last_assistant_message").and_then(|text| said(text, secrets));
+                let said = field("last_assistant_message").and_then(|text| known.hide(text));
+                self.said = said.as_deref().and_then(said_in_short);
+                said_at_the_end = said.as_deref().and_then(said_on_a_trail);
                 Some(Step {
                     kind: StepKind::Done,
                     text: String::new(),
@@ -166,9 +268,101 @@ impl Brief {
                 text,
                 tool,
                 at,
+                outcome: (hook == Hook::StopFailure).then_some(StepOutcome::Failed),
+                code: None,
+                error: None,
+                said: said_at_the_end,
+                id: id.filter(|_| kind == StepKind::Tool),
+                runs_a_command: kind == StepKind::Tool
+                    && field("tool_name").is_some_and(runs_a_command),
             });
         }
+        Noted::Counts
     }
+
+    fn failed(&mut self, payload: &serde_json::Value, known: &Known) -> Noted {
+        let Some(place) = id_of(payload)
+            .and_then(|id| self.trail.iter().rposition(|mark| mark.id == Some(id)))
+            .filter(|&place| self.trail[place].outcome.is_none())
+        else {
+            return Noted::OnlyMarks;
+        };
+        let turn_is_over = self
+            .trail
+            .iter()
+            .skip(place)
+            .any(|mark| matches!(mark.kind, StepKind::Done | StepKind::Prompt));
+        let mark = &mut self.trail[place];
+        if is_an_interrupt(payload) {
+            mark.outcome = Some(StepOutcome::Stopped);
+            return Noted::OnlyMarks;
+        }
+        let error = payload
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        mark.outcome = Some(StepOutcome::Failed);
+        mark.code = exit_code(error);
+        if mark.runs_a_command {
+            mark.error = known.hide(error).as_deref().and_then(end_of_error);
+        }
+        if turn_is_over {
+            Noted::OnlyMarks
+        } else {
+            Noted::Counts
+        }
+    }
+}
+
+pub(super) fn is_a_failure(payload: &serde_json::Value) -> bool {
+    ["hook_event_name", "event"]
+        .iter()
+        .filter_map(|name| payload.get(name)?.as_str())
+        .any(|name| Hook::from_name(name) == Hook::PostToolUseFailure)
+}
+
+pub(super) fn is_an_interrupt(payload: &serde_json::Value) -> bool {
+    payload.get("is_interrupt").and_then(|v| v.as_bool()) == Some(true)
+}
+
+fn id_of(payload: &serde_json::Value) -> Option<IdHash> {
+    let id = payload
+        .get("tool_use_id")?
+        .as_str()
+        .filter(|id| !id.is_empty())?;
+    let digest = ring::digest::digest(&ring::digest::SHA256, id.as_bytes());
+    digest.as_ref().try_into().ok()
+}
+
+fn runs_a_command(tool: &str) -> bool {
+    matches!(tool, "Bash" | "run_terminal_command")
+}
+
+fn exit_code(error: &str) -> Option<i32> {
+    let after = error.strip_prefix(EXIT_CODE)?;
+    let end = after
+        .find(|c: char| !c.is_ascii_digit() && c != '-')
+        .unwrap_or(after.len());
+    after[..end].parse().ok()
+}
+
+fn end_of_error(text: &str) -> Option<String> {
+    let text = text.trim_end();
+    let extra = text.chars().count().saturating_sub(ERROR_LONGEST);
+    let end: String = text.chars().skip(extra).collect();
+    (!end.trim().is_empty()).then_some(end)
+}
+
+fn said_on_a_trail(text: &str) -> Option<String> {
+    let text = text.trim_end();
+    if text.is_empty() {
+        return None;
+    }
+    let mut kept: String = text.chars().take(SAID_ON_A_TRAIL).collect();
+    if kept.len() < text.len() {
+        kept.push('…');
+    }
+    Some(kept)
 }
 
 /// A tool call as one line: the tool and what it acts on, a path shown from the session's
@@ -217,15 +411,16 @@ pub(super) fn acts_on<'a>(name: &str, input: &'a serde_json::Value) -> Option<&'
     }
 }
 
-/// `text` on one line, with `secrets`, token-shaped words and the password of any URL hidden,
-/// then cut to [`LONGEST`]. Hidden before the cut, so a cut never leaves part of a secret with
-/// nothing left to mark it as one.
 pub fn shown(text: &str, secrets: &[&str]) -> String {
     let mut line = redact(&text.split_whitespace().collect::<Vec<_>>().join(" "));
     for secret in secrets.iter().filter(|s| !s.is_empty()) {
         line = line.replace(secret, HIDDEN);
     }
-    let line = tokens_hidden(&line);
+    one_short_line(&tokens_hidden(&line))
+}
+
+fn one_short_line(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= LONGEST {
         return line;
     }
@@ -233,9 +428,7 @@ pub fn shown(text: &str, secrets: &[&str]) -> String {
     format!("{}…", cut.trim_end())
 }
 
-/// What Claude said, its lines kept but blank runs cut to one, with `secrets`, token-shaped words
-/// and the password of any URL hidden, then cut to [`SAID_LONGEST`]; `None` when nothing is left.
-fn said(text: &str, secrets: &[&str]) -> Option<String> {
+fn said_in_short(text: &str) -> Option<String> {
     let mut lines: Vec<&str> = Vec::new();
     for line in text.lines().map(str::trim_end) {
         if !(line.is_empty() && lines.last().is_none_or(|l| l.is_empty())) {
@@ -245,11 +438,7 @@ fn said(text: &str, secrets: &[&str]) -> Option<String> {
     while lines.last().is_some_and(|l| l.is_empty()) {
         lines.pop();
     }
-    let mut text = redact(&lines.join("\n"));
-    for secret in secrets.iter().filter(|s| !s.is_empty()) {
-        text = text.replace(secret, HIDDEN);
-    }
-    let text = tokens_hidden(&text);
+    let text = lines.join("\n");
     if text.is_empty() {
         return None;
     }
@@ -258,6 +447,42 @@ fn said(text: &str, secrets: &[&str]) -> Option<String> {
     }
     let cut: String = text.chars().take(SAID_LONGEST - 1).collect();
     Some(format!("{}…", cut.trim_end()))
+}
+
+fn plain(text: &str) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = String::with_capacity(text.len());
+    let mut state = Escape::None;
+    for c in text.chars() {
+        state = match (state, c) {
+            (Escape::Esc, '[') => Escape::Csi,
+            (Escape::Esc, ']' | 'P' | 'X' | '^' | '_') => Escape::Str,
+            (Escape::Esc | Escape::EscIntermediate, ' '..='/') => Escape::EscIntermediate,
+            (Escape::Esc | Escape::EscIntermediate, '0'..='~') => Escape::None,
+            (Escape::Csi, ' '..='?') => Escape::Csi,
+            (Escape::Csi, '@'..='~') => Escape::None,
+            (Escape::Str, '\u{7}' | '\u{9c}') => Escape::None,
+            (Escape::Str, c) if c != '\n' && c != '\u{1b}' => Escape::Str,
+            (_, '\u{1b}') => Escape::Esc,
+            (_, '\u{9b}') => Escape::Csi,
+            (_, '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}') => Escape::Str,
+            (_, c) if c.is_control() && c != '\t' && c != '\n' => Escape::None,
+            (_, c) => {
+                out.push(c);
+                Escape::None
+            }
+        };
+    }
+    out
+}
+
+#[derive(Clone, Copy)]
+enum Escape {
+    None,
+    Esc,
+    EscIntermediate,
+    Csi,
+    Str,
 }
 
 /// `text` with each run of letters, digits, `-` and `_` that is at least [`TOKEN_LENGTH`] long
