@@ -45,12 +45,16 @@ fn workspace(f: &Fixture, id: WorkspaceId, deleted: bool) {
     });
 }
 
-fn spoil_the_workspace(f: &Fixture, id: WorkspaceId) {
+pub(super) fn spoil_the_workspace(f: &Fixture, id: WorkspaceId) {
+    spoil(f, "workspace", &id.to_string());
+}
+
+pub(super) fn spoil(f: &Fixture, kind: &str, id: &str) {
     let db = rusqlite::Connection::open(f.data.path().join("foundry.db")).unwrap();
     let spoilt = db
         .execute(
-            "UPDATE records SET record = '{}' WHERE kind = 'workspace' AND id = ?1",
-            [id.to_string()],
+            "UPDATE records SET record = '{}' WHERE kind = ?1 AND id = ?2",
+            [kind, id],
         )
         .unwrap();
     assert_eq!(spoilt, 1);

@@ -30,10 +30,10 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
-    ARBITER_SINCE, BUILDER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_CALLS_SINCE,
-    DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE, LOGIN_CASE_SINCE, QUEUE_NOTE_SINCE,
-    RELEASE_MANAGER_SINCE, REVIEW_SESSION_SINCE, REVIEW_SETTLES_SINCE, RULING_UNNAMED_SINCE,
-    SANDBOX_SINCE,
+    ARBITER_SINCE, BUILDER_SINCE, CODEX_PLANS_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE,
+    DIRECTOR_CALLS_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE,
+    LOGIN_CASE_SINCE, QUEUE_NOTE_SINCE, RELEASE_MANAGER_SINCE, REVIEW_SESSION_SINCE,
+    REVIEW_SETTLES_SINCE, RULING_UNNAMED_SINCE, SANDBOX_SINCE,
 };
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
@@ -272,7 +272,7 @@ impl<'a> For<'a> {
         let can = |agent: &AgentHeld| agent.seat.clone();
         let codex = self.codex_seats.and_then(|settings| {
             agent_reason(settings, machine, held, CODEX, can, "a Codex seat")
-                .or_else(|| no_factory_account(view.accounts(), settings, machine))
+                .or_else(|| no_factory_account(view, settings, machine))
         });
         let grok = self.grok_seats.and_then(|settings| {
             let agent = (Provider::Grok, "Grok");
@@ -298,7 +298,7 @@ impl<'a> For<'a> {
         let settings = self.codex_build.filter(|_| need == Need::Run)?;
         let can = |codex: &AgentHeld| codex.build.clone();
         agent_reason(settings, machine, held, CODEX, can, "a Codex build")
-            .or_else(|| no_factory_account(view.accounts(), settings, machine))
+            .or_else(|| no_factory_account(view, settings, machine))
     }
 
     pub fn only_allows(&self, machines: &[MachineId]) -> bool {
@@ -1295,21 +1295,35 @@ pub fn seats_wait(view: &dyn FleetView, who: &For<'_>, machine: MachineId) -> Op
 }
 
 pub(crate) fn no_factory_account(
-    accounts: &[AccountRecord],
+    view: &dyn FleetView,
     settings: &SharedSettings,
     machine: MachineId,
 ) -> Option<String> {
-    let Some(account) = factory_candidate(accounts, settings, machine, Provider::Codex) else {
-        return Some("no OpenAI API key or endpoint".to_owned());
+    let Some(account) = factory_candidate(view.accounts(), settings, machine, Provider::Codex)
+    else {
+        return Some("no Codex account".to_owned());
     };
     let status = match account.status {
-        AccountStatus::Ready => return None,
+        AccountStatus::Ready => return plan_below(view, machine, account),
         AccountStatus::AtLimit => "At limit",
         AccountStatus::SignedOut => "Signed out",
         AccountStatus::Failed => "Failed",
         AccountStatus::Unknown => "Unknown",
     };
     Some(format!("{} is {status}", account.email))
+}
+
+pub(crate) fn plan_below(
+    view: &dyn FleetView,
+    machine: MachineId,
+    account: &AccountRecord,
+) -> Option<String> {
+    let speaks = view.protocol(Target::Machine(machine));
+    account
+        .kind
+        .is_subscription()
+        .then(|| below(speaks, CODEX_PLANS_SINCE, "CODEX_PLANS_SINCE"))
+        .flatten()
 }
 
 pub(crate) fn sandbox_reason(held: &MachineHeld) -> Option<String> {
@@ -4151,7 +4165,7 @@ mod tests {
                 reasons.sort();
                 assert_eq!(
                     reasons,
-                    ["b: first is Failed", "c: no OpenAI API key or endpoint"],
+                    ["b: first is Failed", "c: no Codex account"],
                     "{need:?}"
                 );
             }
@@ -4179,20 +4193,24 @@ mod tests {
         }
 
         #[test]
-        fn a_chatgpt_plan_is_no_candidate_wherever_it_is_in_the_order() {
+        fn a_chatgpt_plan_pays_by_its_place_in_the_order() {
             let mac = MachineId::random();
             let settings = named(ordered(every(), &["plan", "ours"]), &[(mac, "mac")]);
             let machines = [(mac, held(Some(able()), PASSING))];
-            let plan = || account(mac, AccountKind::Subscription, "plan", AccountStatus::Ready);
-            let alone = view(&machines, [plan()]);
-            assert_eq!(
-                placed(&alone, &settings, Need::Council),
-                Err(vec!["mac: no OpenAI API key or endpoint".to_owned()])
-            );
+            let plan = |status| account(mac, AccountKind::Subscription, "plan", status);
+            let (ready, failed) = (AccountStatus::Ready, AccountStatus::Failed);
+            let alone = view(&machines, [plan(ready)]);
+            assert_eq!(placed(&alone, &settings, Need::Council), Ok(mac));
             for kind in [AccountKind::ApiKey, AccountKind::Endpoint] {
-                let after = [plan(), account(mac, kind, "ours", AccountStatus::Ready)];
-                let view = view(&machines, after);
-                assert_eq!(placed(&view, &settings, Need::Council), Ok(mac), "{kind:?}");
+                let ours = |status| account(mac, kind, "ours", status);
+                let pays = view(&machines, [plan(ready), ours(failed)]);
+                assert_eq!(placed(&pays, &settings, Need::Council), Ok(mac), "{kind:?}");
+                let holds = view(&machines, [plan(failed), ours(ready)]);
+                assert_eq!(
+                    placed(&holds, &settings, Need::Council),
+                    Err(vec!["mac: plan is Failed".to_owned()]),
+                    "{kind:?}"
+                );
             }
         }
 
@@ -4214,7 +4232,7 @@ mod tests {
             );
             assert_eq!(
                 placed(&view, &settings, Need::Council),
-                Err(vec!["mac: no OpenAI API key or endpoint".to_owned()])
+                Err(vec!["mac: no Codex account".to_owned()])
             );
         }
 

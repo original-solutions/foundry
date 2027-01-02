@@ -7,7 +7,9 @@ use crate::factory::runs::progress::UNREACHABLE_FOR;
 use crate::factory::runs::testing::{
     ON_CODEX, codex_choice, codex_key, first_codex_key, holds_codex,
 };
-use foundry_proto::factory::{AccountStatus, AgentCan, ClaudeCode, MachineHeld, Provider};
+use foundry_proto::factory::{
+    AccountRecord, AccountStatus, AgentCan, ClaudeCode, MachineHeld, Provider,
+};
 
 fn second() -> MachineId {
     MachineId(uuid::Uuid::from_u128(0x3))
@@ -32,6 +34,13 @@ fn both_with(
     second_can: bool,
     second_key: AccountStatus,
 ) -> crate::factory::worker::FleetViewBuilder {
+    both_paying_with(second_can, codex_key(second(), second_key))
+}
+
+fn both_paying_with(
+    second_can: bool,
+    second_account: AccountRecord,
+) -> crate::factory::worker::FleetViewBuilder {
     StoreView::builder()
         .online(me())
         .online(builder_machine())
@@ -48,7 +57,7 @@ fn both_with(
             }),
         )
         .account(codex_key(builder_machine(), AccountStatus::Ready))
-        .account(codex_key(second(), second_key))
+        .account(second_account)
 }
 
 #[test]
@@ -100,6 +109,41 @@ fn a_failed_key_keeps_the_next_build_off_its_machine_until_a_turn_completes_ther
     rig.view = both(true).build();
     rig.pass();
     assert_eq!(targets(&rig), [Target::Machine(second())]);
+}
+
+mod a_chatgpt_plan_pays {
+    use super::*;
+    use foundry_proto::factory::AccountKind;
+
+    fn on_a_plan(status: AccountStatus) -> StoreView {
+        let plan = AccountRecord {
+            kind: AccountKind::Subscription,
+            ..codex_key(second(), status)
+        };
+        both_paying_with(true, plan).build()
+    }
+
+    #[test]
+    fn a_plan_that_fails_after_one_claim_keeps_the_next_issue_waiting_until_a_turn_completes() {
+        let mut rig = Rig::new();
+        with_second(&mut rig);
+        rig.fleet_settings(|f| f.codex = Some(codex_choice()));
+        rig.view = on_a_plan(AccountStatus::Ready);
+        rig.hub.ready(5);
+        rig.pass();
+        assert_eq!(rig.claimed_issues(), [5]);
+
+        rig.view = on_a_plan(AccountStatus::Failed);
+        rig.hub.ready(6);
+        let report = rig.pass();
+        let reason = waiting_reason(&report, 6).unwrap();
+        assert!(reason.contains("second: main is Failed"), "{reason}");
+        assert_eq!(rig.claimed_issues(), [5]);
+
+        rig.view = on_a_plan(AccountStatus::Ready);
+        rig.pass();
+        assert_eq!(rig.claimed_issues(), [5, 6]);
+    }
 }
 
 #[test]

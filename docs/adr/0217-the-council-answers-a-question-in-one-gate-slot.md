@@ -1,4 +1,4 @@
-# 216. The council answers a question in one gate slot
+# 217. The council answers a question in one gate slot
 
 Status: accepted, 2027-01-02
 

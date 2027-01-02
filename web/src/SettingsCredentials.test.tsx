@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Capabilities, FactoryOverview, MachineHeld } from "./api";
 import { emptyState, type MachineView } from "./fleet";
 import { SettingsCredentials } from "./SettingsCredentials";
+import { SettingsBack } from "./SettingsMap";
 import { ME, OTHER, settings } from "./test-fixtures";
 import { fakeDaemon, json, pageProps, renderApp, type FakeDaemon } from "./test-utils";
 
@@ -12,12 +13,14 @@ const OLD = "machine-4";
 const TOKEN = "ghp_known_token";
 
 let phone = false;
+let menu = false;
 
 beforeEach(() => {
   phone = false;
+  menu = false;
   localStorage.clear();
   sessionStorage.clear();
-  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(min-width: 768px)" && !phone, media: query, addEventListener: () => {}, removeEventListener: () => {} }));
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(min-width: 720px)" ? menu || !phone : query === "(min-width: 768px)" && !phone, media: query, addEventListener: () => {}, removeEventListener: () => {} }));
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -66,7 +69,12 @@ async function show({ machines = mixed, held = { [ME]: holding(["octo"]), [OTHER
     fleet = setListed;
     report = (next) => setNow((was) => ({ ...was, ...next }));
     const state = { ...emptyState, synced, settings: settings(), held: now, capabilities };
-    return <SettingsCredentials {...pageProps({ state, machines: listed, here: ME })} />;
+    return (
+      <>
+        <SettingsBack groups={[]} where={{ category: "credentials", deeper: false }} parent={undefined} />
+        <SettingsCredentials {...pageProps({ state, machines: listed, here: ME })} />
+      </>
+    );
   }
   const view = await renderApp(<Shell />, "/settings/credentials");
   if (!waiting) await waitFor(() => expect(view.client.getQueryState(["factory"])?.status).toMatch(/success|error/));
@@ -89,7 +97,7 @@ const login = () => field("GitHub login");
 const token = () => field("Personal access token");
 const type = (input: HTMLInputElement, value: string) => fireEvent.change(input, { target: { value } });
 const press = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
-const add = () => screen.getByRole<HTMLButtonElement>("button", { name: /^Add token on/ });
+const add = () => screen.getByRole<HTMLButtonElement>("button", { name: /^Add (token )?on/ });
 const body = () => document.body.textContent ?? "";
 const allInputs = () => [...document.querySelectorAll("input")].map((i) => i.value);
 
@@ -159,6 +167,14 @@ describe("the chosen account", () => {
     expect(within(list()).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["studioToken stored", "laptopNo token", "atticOffline", "oldUpdate needed"]);
     expect(screen.getByText("1 of 4 machines confirmed")).toBeTruthy();
     expect(screen.getByText("Last reported status")).toBeTruthy();
+  });
+
+  it("draws a lock only beside a machine that cannot take a token", async () => {
+    await show();
+    const icons = (name: string) => row(name).querySelectorAll("svg").length;
+    expect(icons("attic")).toBe(2);
+    expect(icons("old")).toBe(2);
+    expect(icons("laptop")).toBe(0);
   });
 
   it("reads Offline for a machine whose capabilities are still kept", async () => {
@@ -247,7 +263,7 @@ describe("the form", () => {
     expect(screen.getByRole("heading", { name: "octo" })).toBeTruthy();
     expect(login().value).toBe("octo");
     expect(login().readOnly).toBe(true);
-    expect(within(choices()).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["studioAlready stored", "laptopAdd token", "atticOffline", "oldUpdate needed"]);
+    expect(within(choices()).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["studioAlready stored", "laptopAdd tokenSelected", "atticOffline", "oldUpdate needed"]);
     expect(ticked()).toEqual(["laptop"]);
     for (const name of ["attic", "old"]) {
       expect(within(choice(name)).queryByRole("checkbox")).toBeNull();
@@ -307,6 +323,156 @@ describe("the form", () => {
     await show();
     press("Add token");
     expect(screen.getByRole("heading", { name: "Share a token" })).toBeTruthy();
+  });
+});
+
+describe("the page on a desktop", () => {
+  it("gives every account an arrow, the chosen one too", async () => {
+    await show();
+    const arrows = [/^octo/, /^Work-Bot/].map((name) => account(name).querySelector("svg")!.getAttribute("viewBox"));
+    expect(arrows).toEqual(["0 0 16 16", "0 0 16 16"]);
+  });
+});
+
+describe("the page on a phone", () => {
+  beforeEach(() => {
+    phone = true;
+  });
+
+  const back = () => screen.queryByRole<HTMLButtonElement>("button", { name: "Credentials" });
+
+  it("gives the page to the form, with a way back to the accounts that empties the token", async () => {
+    await show();
+    expect(back()).toBeNull();
+    press("Add token");
+    expect(screen.queryByRole("list", { name: "GitHub accounts" })).toBeNull();
+    expect(screen.queryByText("One entry, local copies")).toBeNull();
+    type(token(), TOKEN);
+    press("Credentials");
+    expect(back()).toBeNull();
+    expect(accounts()).toHaveLength(2);
+    press("Add token");
+    expect(token().value).toBe("");
+  });
+
+  it("has no way back while a token is sent, and returns to the accounts once it is", async () => {
+    const answer = pending();
+    await show({ answers: [answer.promise] });
+    press("Add token");
+    await send();
+    expect(back()!.disabled).toBe(true);
+    await answer.resolve(stored());
+    expect(back()).toBeNull();
+    expect(within(row("laptop")).getByText("Token saved")).toBeTruthy();
+  });
+
+  it("has no way back from the first account, which has no list behind it", async () => {
+    await show({ held: {}, fallback: "" });
+    expect(screen.getByRole("heading", { name: "Share a token" })).toBeTruthy();
+    expect(back()).toBeNull();
+  });
+
+  it("keeps the accounts beside the form where the settings menu hides the back row", async () => {
+    menu = true;
+    await show();
+    press("Add token");
+    expect(screen.getByRole("heading", { name: "Share a token" })).toBeTruthy();
+    expect(accounts()).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Add account" })).toBeTruthy();
+    expect(back()).toBeNull();
+    press("Add account");
+    expect(login().value).toBe("");
+  });
+
+  it("hides the page's head only while the form has the back row above it", async () => {
+    const hidden = () => screen.getByRole("region", { name: "Credentials" }).querySelector("header")!.classList.contains("hidden");
+    await show();
+    expect(hidden()).toBe(false);
+    press("Add token");
+    expect(hidden()).toBe(true);
+    press("Cancel");
+    expect(hidden()).toBe(false);
+  });
+
+  const projectLinks = () => screen.getAllByRole("link", { name: /^Project login/ }).map((link) => link.getAttribute("href"));
+
+  it("links to the project logins once, beside an account or its form", async () => {
+    menu = true;
+    await show();
+    expect(projectLinks()).toEqual(["/settings/projects"]);
+    press("Add token");
+    expect(projectLinks()).toEqual(["/settings/projects"]);
+  });
+
+  it("links to the project logins before the first account", async () => {
+    await show({ held: {}, fallback: "" });
+    expect(projectLinks()).toEqual(["/settings/projects"]);
+  });
+
+  it("links to the project logins when nothing is stored and the default login cannot be read", async () => {
+    await show({ held: {}, factory: () => json(500, { error: "the disk is full" }) });
+    expect(screen.getByRole("alert").textContent).toContain("the disk is full");
+    expect(projectLinks()).toEqual(["/settings/projects"]);
+  });
+
+  it("calls the default account Default, and only speaks the note on project overrides", async () => {
+    await show();
+    expect(within(account(/^octo/)).getByText("Default")).toBeTruthy();
+    expect(within(account(/^octo/)).queryByText("Project default")).toBeNull();
+    expect(within(account(/^Work-Bot/)).getByText("Available for project overrides").classList.contains("sr-only")).toBe(true);
+  });
+
+  it("ticks the chosen account and gives the others an arrow", async () => {
+    await show();
+    const icon = (name: RegExp) => account(name).querySelector("svg")!.getAttribute("viewBox");
+    const tick = "0 0 14 14";
+    const arrow = "0 0 16 16";
+    expect([icon(/^octo/), icon(/^Work-Bot/)]).toEqual([tick, arrow]);
+    fireEvent.click(account(/^Work-Bot/));
+    expect([icon(/^octo/), icon(/^Work-Bot/)]).toEqual([arrow, tick]);
+  });
+
+  it("leaves the word Selected off a checked machine", async () => {
+    await show();
+    press("Add token");
+    expect(ticked()).toEqual(["laptop"]);
+    expect(choice("laptop").textContent).toBe("laptopAdd token");
+  });
+
+  it("counts one machine that needs a token as one", async () => {
+    await show({ machines: [studio, laptop] });
+    expect(screen.getByText("1 machine needs a token")).toBeTruthy();
+  });
+
+  it("says what the phone design says, and keeps every link", async () => {
+    await show({ machines: three, capabilities: allSpeaking, held: { [ME]: holding(["octo"]) } });
+    expect(screen.getByText("2 machines need a token")).toBeTruthy();
+    expect(screen.getByText("Enter once. Each selected machine stores a copy.")).toBeTruthy();
+    expect(screen.getByText("Offline machines and machines that need an update cannot receive a token.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Machine settings" }).getAttribute("href")).toBe("/settings/machines");
+    expect(screen.getByRole("link", { name: "Project logins" }).getAttribute("href")).toBe("/settings/projects");
+    press("Add token");
+    expect(screen.getByRole("button", { name: "Add on 2 machines" })).toBeTruthy();
+    expect(screen.getByText("Checking an existing login replaces its token on that machine only.")).toBeTruthy();
+  });
+});
+
+describe("the parts a pointer and a keyboard reach", () => {
+  it("keeps the same checkbox, and the focus on it, when a machine with a token is checked", async () => {
+    await show();
+    press("Add token");
+    const before = box("studio");
+    before.focus();
+    fireEvent.click(before);
+    expect(box("studio")).toBe(before);
+    expect(before.checked).toBe(true);
+    expect(document.activeElement).toBe(before);
+  });
+
+  it("draws an arrow only on a row that opens its machine", async () => {
+    await show({ held: { [ME]: holding(["octo"]), [ATTIC]: holding(["octo"]) } });
+    const arrows = within(list()).getAllByRole("listitem").filter((li) => li.querySelector("[data-open-machine]")).map((li) => li.getAttribute("aria-label"));
+    expect(arrows).toEqual(["studio"]);
   });
 });
 
@@ -422,7 +588,7 @@ describe("sending", () => {
     expect(calls[1]).toEqual({ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "github:Work-Bot", value: TOKEN } });
     await second.resolve(stored());
     expect(screen.getByText("Token saved on 2 machines")).toBeTruthy();
-    expect(screen.getByText("Offline and outdated machines were skipped.")).toBeTruthy();
+    expect(screen.getByText("The token field was cleared. Offline and outdated machines were skipped.")).toBeTruthy();
     expect(within(row("studio")).getByText("Token saved")).toBeTruthy();
     expect(within(row("laptop")).getByText("Token saved")).toBeTruthy();
     expectNoToken(client);
@@ -433,7 +599,7 @@ describe("sending", () => {
     press("Add token");
     await send();
     expect(screen.getByText("Token saved on 1 machine")).toBeTruthy();
-    expect(screen.queryByText("Offline and outdated machines were skipped.")).toBeNull();
+    expect(screen.getByText("The token field was cleared.")).toBeTruthy();
   });
 
   it("goes on after a machine refuses, and Retry sends to that machine alone", async () => {
@@ -450,6 +616,9 @@ describe("sending", () => {
     expect(screen.queryByRole("button", { name: "Retry failed machines" })).toBeNull();
     expectNoToken(client);
 
+    press("Retry failed machine");
+    expect(ticked()).toEqual(["laptop"]);
+    press("Cancel");
     fireEvent.click(within(row("laptop")).getByRole("button", { name: "Retry laptop" }));
     expect(ticked()).toEqual(["laptop"]);
     expect(token().value).toBe("");
@@ -470,6 +639,14 @@ describe("sending", () => {
     await send();
     expect(calls).toHaveLength(5);
     expect(screen.getByText("1 saved · 1 failed")).toBeTruthy();
+  });
+
+  it("checks one machine alone from its own Retry when several failed", async () => {
+    await show({ machines: three, capabilities: allSpeaking, held: {}, answers: [stored(), refusal("no"), refusal("no")] });
+    press("Add token");
+    await send();
+    fireEvent.click(within(row("tower")).getByRole("button", { name: "Retry tower" }));
+    expect(ticked()).toEqual(["tower"]);
   });
 
   it("drops each old refusal as the retry starts", async () => {
@@ -1152,7 +1329,7 @@ describe("the login's spelling", () => {
           return answer();
         });
         const open = () => {
-          press(/^(Add token|Manage tokens)$/);
+          press(/^(Add token|Manage tokens|Retry failed machine)$/);
           if (!box("studio").checked) fireEvent.click(box("studio"));
         };
         open();

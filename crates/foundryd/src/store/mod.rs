@@ -309,6 +309,18 @@ fn fault_on(faults: &std::cell::RefCell<BTreeMap<Op, usize>>, op: Op) -> Result<
 
 type CachedSettings = ((u64, i64), Arc<SharedSettings>);
 
+#[derive(Default)]
+pub(crate) struct SessionRows {
+    pub(crate) records: Vec<Record<Session>>,
+    pub(crate) unreadable: Vec<UnreadableSession>,
+}
+
+pub(crate) struct UnreadableSession {
+    pub(crate) id: String,
+    pub(crate) version: u64,
+    pub(crate) text: String,
+}
+
 /// One machine's SQLite database.
 pub struct Store {
     db: Db,
@@ -756,33 +768,61 @@ impl Store {
         &self,
         owner: MachineId,
     ) -> Result<(Vec<Record<Session>>, Vec<SessionId>), StoreError> {
+        let rows = self.session_rows_of(owner)?;
+        let unreadable = rows
+            .unreadable
+            .iter()
+            .filter_map(|row| uuid::Uuid::parse_str(&row.id).ok().map(SessionId))
+            .collect();
+        Ok((rows.records, unreadable))
+    }
+
+    pub(crate) fn session_rows_of(&self, owner: MachineId) -> Result<SessionRows, StoreError> {
         #[cfg(test)]
         self.fault(Op::SessionsOf)?;
+        self.sessions_above(owner, -1)
+    }
+
+    pub(crate) fn sessions_since(
+        &self,
+        owner: MachineId,
+        version: u64,
+    ) -> Result<SessionRows, StoreError> {
+        #[cfg(test)]
+        self.fault(Op::Since)?;
+        let version = i64::try_from(version).unwrap_or(i64::MAX);
+        self.sessions_above(owner, version)
+    }
+
+    fn sessions_above(&self, owner: MachineId, version: i64) -> Result<SessionRows, StoreError> {
         let mut query = self.db.read(
             "SELECT id, version, record FROM records WHERE owner = ?1 AND kind = 'session' \
-             ORDER BY version",
+             AND version > ?2 ORDER BY version",
         )?;
-        let rows = query.query_map(params![owner.to_string()], |row| {
+        let rows = query.query_map(params![owner.to_string(), version], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, i64>(1)?,
                 row.get::<_, String>(2)?,
             ))
         })?;
-        let mut records = Vec::new();
-        let mut unreadable = Vec::new();
+        let mut read = SessionRows::default();
         for row in rows {
             let (id, version, json) = row?;
             match serde_json::from_str(&json) {
-                Ok(AnyRecord::Session(record)) => records.push(record),
+                Ok(AnyRecord::Session(record)) => read.records.push(record),
                 Ok(_) => {}
                 Err(error) => {
                     tracing::warn!(%owner, version, %error, "a session record this build cannot read is left out");
-                    unreadable.extend(uuid::Uuid::parse_str(&id).map(SessionId));
+                    read.unreadable.push(UnreadableSession {
+                        id,
+                        version: u64::try_from(version).unwrap_or(0),
+                        text: json,
+                    });
                 }
             }
         }
-        Ok((records, unreadable))
+        Ok(read)
     }
 
     /// The session record with `id`, deleted or not, with its owner, read by its key without the
@@ -805,6 +845,15 @@ impl Store {
     /// cannot read is left out, and the next newest answers.
     pub fn session_in(&self, id: WorkspaceId) -> Result<Option<Record<Session>>, StoreError> {
         self.first_session(SESSION_IN_WORKSPACE, id.to_string(), |_| true)
+    }
+
+    pub fn reviewed_head_in(&self, id: WorkspaceId) -> Result<Option<String>, StoreError> {
+        let of_a_review = self.first_session(SESSION_IN_WORKSPACE, id.to_string(), |record| {
+            record.body.review.is_some()
+        })?;
+        Ok(of_a_review
+            .and_then(|record| record.body.review)
+            .map(|review| review.head))
     }
 
     pub fn replacement_in(
