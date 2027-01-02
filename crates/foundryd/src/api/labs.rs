@@ -1,3 +1,4 @@
+use std::fmt;
 use std::sync::Arc;
 
 use axum::Router;
@@ -6,8 +7,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use foundry_proto::settings::Edit;
-use serde::Deserialize;
-use serde_json::{Map, Value, from_value};
+use serde::de::{Error as _, IgnoredAny, MapAccess, Unexpected, Visitor};
+use serde::{Deserialize, Deserializer};
 
 use super::{ApiError, Body, unprocessable};
 use crate::coordinator::Coordinator;
@@ -20,19 +21,41 @@ pub fn router(coordinator: Arc<Coordinator>) -> Router {
         .with_state(coordinator)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Switch {
     on: bool,
 }
 
+impl<'de> Deserialize<'de> for Switch {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        from.deserialize_map(OnlyOn)
+    }
+}
+
+struct OnlyOn;
+
+impl<'de> Visitor<'de> for OnlyOn {
+    type Value = Switch;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an object that holds `on` once and nothing else")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Switch, A::Error> {
+        if fields.next_key::<String>()?.as_deref() == Some("on") {
+            let on = fields.next_value()?;
+            if fields.next_key::<IgnoredAny>()?.is_none() {
+                return Ok(Switch { on });
+            }
+        }
+        Err(A::Error::invalid_type(Unexpected::Map, &self))
+    }
+}
+
 async fn detailed_sessions(
     State(coordinator): State<Arc<Coordinator>>,
-    sent: Result<Body<Map<String, Value>>, ApiError>,
+    sent: Result<Body<Switch>, ApiError>,
 ) -> Result<Response, ApiError> {
-    let Body(fields) = sent.map_err(|_| unprocessable(WANTED.to_owned()))?;
-    let Switch { on } =
-        from_value(Value::Object(fields)).map_err(|_| unprocessable(WANTED.to_owned()))?;
+    let Body(Switch { on }) = sent.map_err(|_| unprocessable(WANTED.to_owned()))?;
     coordinator.edit(Edit::SetDetailedSessions { on }).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -50,6 +73,7 @@ mod tests {
     use foundry_proto::messages::{DETAILED_SESSIONS_SINCE, PeerMessage};
     use foundry_proto::settings::{Machine, SharedSettings};
     use futures::future::BoxFuture;
+    use serde_json::Value;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     use super::*;
@@ -224,6 +248,8 @@ mod tests {
             r#"{"on": 0}"#,
             r#"{"off": true}"#,
             r#"{"on": false, "machine": "studio"}"#,
+            r#"{"on": true, "on": false}"#,
+            r#"{"on": false, "on": false}"#,
         ] {
             let (status, answer) = served.send(body).await;
             assert_eq!(status, 422, "{body}: {answer}");
