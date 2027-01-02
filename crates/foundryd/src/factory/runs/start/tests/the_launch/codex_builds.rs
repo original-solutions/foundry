@@ -183,6 +183,47 @@ fn a_claimed_machine_whose_key_is_not_ready_holds_the_run_with_that_reason() {
     assert!(creates(&rig).is_empty());
 }
 
+mod a_chatgpt_plan_pays {
+    use super::*;
+    use foundry_proto::factory::{AccountKind, AccountRecord};
+
+    fn on_a_plan(status: AccountStatus) -> (Rig, RunId) {
+        let (mut rig, run) = claimed_on_codex();
+        rig.view = StoreView::builder()
+            .online(rig.machine)
+            .sample(sample(rig.machine, 0))
+            .held(rig.machine, holds_codex(able()))
+            .account(AccountRecord {
+                kind: AccountKind::Subscription,
+                ..codex_key(rig.machine, status)
+            })
+            .build();
+        (rig, run)
+    }
+
+    #[test]
+    fn a_claim_starts_on_a_ready_plan() {
+        let (mut rig, run) = on_a_plan(AccountStatus::Ready);
+        rig.worker.on_create(Ok(ws_id()));
+        assert_eq!(on_pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+        show_workspace(&mut rig);
+        assert!(matches!(on_pass(&rig, &run), StartStep::Started { .. }));
+        assert_eq!(rig.worker.started_providers(), [Provider::Codex]);
+    }
+
+    #[test]
+    fn a_claim_waits_on_a_failed_plan_and_names_it() {
+        let (rig, run) = on_a_plan(AccountStatus::Failed);
+        assert_eq!(
+            on_pass(&rig, &run),
+            StartStep::NeedsMachine {
+                reason: "mac: main is Failed".into()
+            }
+        );
+        assert!(creates(&rig).is_empty());
+    }
+}
+
 #[test]
 fn a_launch_decided_again_on_claude_reads_as_claude() {
     let (rig, run) = claimed_on_codex();
@@ -196,7 +237,7 @@ fn a_launch_decided_again_on_claude_reads_as_claude() {
 
 #[test]
 fn a_refused_codex_start_ends_the_run_with_the_workers_sentence_and_no_second_start() {
-    let refusal = "Codex factory work needs an OpenAI API key or an endpoint on mac.";
+    let refusal = "No Codex account is on mac.";
     let mut rig = Rig::new();
     rig.worker.on_create(Ok(ws_id()));
     rig.worker
