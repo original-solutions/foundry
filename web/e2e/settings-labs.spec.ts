@@ -89,6 +89,62 @@ for (const { name, viewport, colorScheme } of LOOKS) {
     test.use({ viewport, colorScheme });
     const phone = viewport.width < 768;
 
+    test("Click away to close turns on with no reload, and then a click on empty space closes the peek", async ({ page }) => {
+      test.skip(phone, "a phone's peek covers the board");
+      await serve(page, rates());
+      await page.goto(url("/settings/labs"));
+      const clickAway = page.getByRole("switch", { name: "Click away to close" });
+      await expect(clickAway).not.toBeChecked();
+      await clickAway.scrollIntoViewIfNeeded();
+      await picture(page, "1-off");
+      const loads: string[] = [];
+      page.on("load", () => loads.push(page.url()));
+
+      await page.getByRole("link", { name: "Open the board" }).click();
+      const peek = page.getByRole("complementary", { name: `Peek at ${BLOCKER}` });
+      const empty = async () => {
+        const box = (await upNext(page).boundingBox())!;
+        const last = (await entry(page, HELD).boundingBox())!;
+        return { x: box.x + box.width / 2, y: last.y + last.height + 40 };
+      };
+      await entry(page, BLOCKER).click({ position: { x: 20, y: 12 } });
+      await expect(peek).toBeVisible();
+      const space = await empty();
+      await page.mouse.click(space.x, space.y);
+      await expect(peek).toBeVisible();
+
+      await page.keyboard.press("ControlOrMeta+k");
+      await page.getByRole("combobox").fill("click away");
+      await page.getByRole("option", { name: /Click away to close/ }).click();
+      await expect(page).toHaveURL(url("/settings/labs#clickAway"));
+      await expect(clickAway).toBeFocused();
+      await page.keyboard.press("Space");
+      await expect(clickAway).toBeChecked();
+      await expect(page.getByText("1 of 2 enabled")).toBeVisible();
+      await picture(page, "2-on");
+      await page.getByRole("link", { name: "Open the board" }).click();
+
+      await entry(page, BLOCKER).click({ position: { x: 20, y: 12 } });
+      await expect(peek).toBeVisible();
+      const words = (await peek.getByText(BLOCKER).first().boundingBox())!;
+      await page.mouse.move(words.x + words.width - 4, words.y + words.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(words.x + 10, words.y + words.height / 2, { steps: 4 });
+      await page.mouse.move(space.x, space.y, { steps: 8 });
+      await page.mouse.up();
+      expect(await page.evaluate(() => getSelection()?.toString().length)).toBeGreaterThan(3);
+      await expect(peek).toBeVisible();
+      await picture(page, "3-selected");
+
+      await page.mouse.click(space.x, space.y, { button: "right" });
+      await expect(peek).toBeVisible();
+      await page.mouse.click(space.x, space.y);
+      await expect(peek).toHaveCount(0);
+      await expect(entry(page, BLOCKER)).toHaveAttribute("aria-current", "true");
+      await picture(page, "4-closed");
+      expect(loads).toEqual([]);
+    });
+
     test("the switch in Labs names what each blocker unlocks in Up next, in this browser only", async ({ page, browser }) => {
       await serve(page, rates());
       await page.goto(url("/"));
@@ -99,14 +155,14 @@ for (const { name, viewport, colorScheme } of LOOKS) {
       await expect(page.getByRole("link", { name: "Labs settings" })).toHaveCount(0);
 
       await page.goto(url("/settings/labs"));
-      await expect(page.getByText("0 of 1 enabled")).toBeVisible();
+      await expect(page.getByText("0 of 2 enabled")).toBeVisible();
       await expect(page.getByText("After #2411", { exact: true })).toBeVisible({ visible: !phone });
       await expect(page.getByText("When #2411 finishes", { exact: true })).toBeVisible({ visible: phone });
       expect(await sideways(page)).toEqual([]);
       await picture(page, "1-off");
 
       await experiment(page).check();
-      await expect(page.getByText("1 of 1 enabled")).toBeVisible();
+      await expect(page.getByText("1 of 2 enabled")).toBeVisible();
       expect(await page.evaluate(() => localStorage.getItem("foundry.labs"))).toBe('{"unlocks":true}');
       await picture(page, "2-on");
       await page.getByRole("link", { name: "Open Up next" }).click();

@@ -1771,6 +1771,235 @@ describe("director edit from the card", () => {
   });
 });
 
+describe("a click on empty board space while Click away to close is on", () => {
+  beforeEach(() => {
+    peekMode.real = true;
+    setExperiment("clickAway", true);
+  });
+  afterEach(() => {
+    peekMode.real = false;
+    forgetExperiments();
+    localStorage.clear();
+  });
+  const factory = { p1: status("p1", { runs: [holding(1, ME, { title: "one" }), holding(2, ME, { title: "two" })], ready: [ready(10)] }) };
+  const findings = { "GET /api/factory/runs/o__r__5__1/findings": () => json(200, { findings: [{ id: "c1", text: "the c1 text", state: "open" }] }) };
+  const ANSWER = "1. Keep the bill amounts.";
+  const held = heldUp({ run: "o__r__5__1", title: "five", kind: "needs_info", reason: "Run asked 1 question", draft: { kind: "needs_info", state: "drafted", answer: { text: ANSWER, citations: [] } } });
+  const peek = (name = "one") => screen.queryByRole("complementary", { name: `Peek at ${name}` });
+  const card = (name: string) => screen.getByRole("article", { name });
+  const column = (name = "Building") => screen.getByRole("region", { name });
+  const scroller = () => document.querySelector<HTMLElement>("[data-board-scroll]")!;
+  const press = (target: Element, over: PointerEventInit = {}) => fireEvent.pointerDown(target, { button: 0, isPrimary: true, clientX: 300, clientY: 400, ...over });
+  const release = (target: Element, over: MouseEventInit = {}) => fireEvent.click(target, { button: 0, clientX: 300, clientY: 400, ...over });
+  const click = (target: Element, over: PointerEventInit = {}) => {
+    press(target, over);
+    release(target, over);
+  };
+
+  async function showPeek() {
+    const shown = await showFlow(fleet({ factory }));
+    fireEvent.click(card("one"));
+    await screen.findByRole("complementary", { name: "Peek at one" });
+    return shown;
+  }
+
+  async function showHeld(draft = true) {
+    await showFlow(fleet({ factory: { p1: status("p1", { held_up: [draft ? held : { ...held, kind: "stuck", draft: undefined }] }) } }), undefined, {}, findings);
+    fireEvent.click(await screen.findByRole("article", { name: "five" }));
+    return screen.findByRole("complementary", { name: "Peek at five" });
+  }
+
+  it.each([
+    ["the page background", scroller],
+    ["a column, under its cards", () => column()],
+    ["the space between the columns", () => column().parentElement!],
+    ["an empty column", () => column("Gate")],
+    ["a column's heading", () => within(column()).getByRole("heading", { level: 2 })],
+  ])("closes the peek from %s, and keeps the card selected", async (_, place) => {
+    const { router } = await showPeek();
+    const at = router.state.location.href;
+    const focused = document.activeElement;
+    click(place());
+    expect(peek()).toBeNull();
+    expect(card("one").getAttribute("aria-current")).toBe("true");
+    expect(router.state.location.href).toBe(at);
+    expect(document.activeElement).toBe(focused);
+  });
+
+  it("leaves the peek open while the experiment is off, and follows the switch with no reload", async () => {
+    setExperiment("clickAway", false);
+    await showPeek();
+    click(column());
+    click(scroller());
+    expect(peek()).not.toBeNull();
+    act(() => setExperiment("clickAway", true));
+    click(column());
+    expect(peek()).toBeNull();
+  });
+
+  it("leaves the peek open on a click inside it", async () => {
+    await showPeek();
+    click(peek()!);
+    click(within(peek()!).getByRole("heading", { level: 2 }));
+    expect(peek()).not.toBeNull();
+  });
+
+  it("leaves a click on a card to the card", async () => {
+    await showPeek();
+    click(card("two"));
+    expect(peek()).toBeNull();
+    expect(await screen.findByRole("complementary", { name: "Peek at two" })).toBeDefined();
+    expect(card("two").getAttribute("aria-current")).toBe("true");
+  });
+
+  it("leaves the peek open on any control in a column", async () => {
+    await showPeek();
+    const put = (html: string) => {
+      const holder = document.createElement("div");
+      holder.innerHTML = html;
+      column().append(holder);
+      return holder.querySelector("[data-hit]")!;
+    };
+    for (const html of [
+      "<button type='button'><span data-hit>Do</span></button>",
+      "<button type='button' disabled data-hit>Do</button>",
+      "<a href='#x' data-hit>Go</a>",
+      "<label data-hit>Name</label>",
+      "<input data-hit>",
+      "<textarea data-hit></textarea>",
+      "<select data-hit></select>",
+      "<details><summary data-hit>More</summary></details>",
+      "<div role='button' data-hit>Do</div>",
+      "<div role='switch' data-hit>Do</div>",
+      "<div tabindex='0'><span data-hit>Do</span></div>",
+      "<div contenteditable='true' data-hit>Do</div>",
+    ]) {
+      const target = put(html);
+      press(target);
+      release(target);
+      expect(peek(), html).not.toBeNull();
+    }
+  });
+
+  it("leaves the peek open on a click outside the board", async () => {
+    await showPeek();
+    const toast = document.createElement("div");
+    document.body.append(toast);
+    click(toast);
+    click(document.body);
+    click(document.querySelector("[data-flow]")!);
+    toast.remove();
+    expect(peek()).not.toBeNull();
+  });
+
+  it.each(["dialog", "alertdialog", "menu", "listbox"])("leaves the peek open on the click that dismisses a %s", async (role) => {
+    await showPeek();
+    const over = document.createElement("div");
+    over.setAttribute("role", role);
+    document.body.append(over);
+    press(column());
+    over.remove();
+    release(column());
+    expect(peek()).not.toBeNull();
+    click(column());
+    expect(peek()).toBeNull();
+  });
+
+  it("leaves the peek open on the click that dismisses a card's menu", async () => {
+    await showPeek();
+    fireEvent.contextMenu(card("issue 10"));
+    await screen.findByRole("menu");
+    press(column());
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    release(column());
+    expect(peek()).not.toBeNull();
+  });
+
+  it("leaves the peek open on a drag that starts or ends inside it", async () => {
+    await showPeek();
+    press(peek()!);
+    release(document.querySelector("[data-flow]")!);
+    press(peek()!);
+    release(column());
+    press(column());
+    release(document.querySelector("[data-flow]")!);
+    press(column());
+    release(peek()!);
+    expect(peek()).not.toBeNull();
+  });
+
+  it("leaves the peek open when the pointer moved between press and release, and not for a shaky hand", async () => {
+    await showPeek();
+    press(column());
+    release(column(), { clientX: 340 });
+    press(column());
+    release(column(), { clientY: 440 });
+    expect(peek()).not.toBeNull();
+    press(column());
+    release(column(), { clientX: 302, clientY: 402 });
+    expect(peek()).toBeNull();
+  });
+
+  it("leaves the peek open on a right-click, a middle click, and a click with a key held", async () => {
+    await showPeek();
+    for (const over of [{ button: 2 }, { button: 1 }, { shiftKey: true }, { ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      press(column(), over);
+      if (over.button !== undefined) fireEvent(column(), new MouseEvent("auxclick", { bubbles: true, ...over }));
+      else release(column(), over);
+      expect(peek(), JSON.stringify(over)).not.toBeNull();
+    }
+  });
+
+  it("leaves the peek open after a touch scroll, and on a click no pointer made", async () => {
+    await showPeek();
+    press(column());
+    fireEvent.pointerCancel(column());
+    release(column());
+    release(column());
+    expect(peek()).not.toBeNull();
+  });
+
+  it("leaves the peek open on a press of the board's scrollbar", async () => {
+    await showPeek();
+    const box = scroller();
+    vi.spyOn(box, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 50, 1000, 600));
+    Object.defineProperty(box, "clientWidth", { value: 985, configurable: true });
+    Object.defineProperty(box, "clientHeight", { value: 585, configurable: true });
+    click(box, { clientX: 990 });
+    click(box, { clientY: 640 });
+    expect(peek()).not.toBeNull();
+    click(box, { clientX: 980, clientY: 630 });
+    expect(peek()).toBeNull();
+  });
+
+  it("leaves the peek open while it holds an edit of the Director's draft, and not an edit that changed nothing", async () => {
+    const panel = await showHeld();
+    const edit = () => fireEvent.click(within(panel).getByRole("button", { name: "Edit" }));
+    edit();
+    const field = await within(panel).findByRole("textbox", { name: "Edited answer" });
+    fireEvent.change(field, { target: { value: `${ANSWER} And the tab.` } });
+    click(column());
+    expect(peek("five")).not.toBeNull();
+    fireEvent.change(field, { target: { value: "" } });
+    click(column());
+    expect(peek("five")).not.toBeNull();
+    fireEvent.change(field, { target: { value: ANSWER } });
+    click(column());
+    expect(peek("five")).toBeNull();
+  });
+
+  it("leaves the peek open while it holds a Reason for council findings", async () => {
+    const panel = await showHeld(false);
+    const field = await within(panel).findByRole("textbox", { name: "Reason" });
+    fireEvent.change(field, { target: { value: "known" } });
+    click(column());
+    expect(peek("five")).not.toBeNull();
+    fireEvent.change(field, { target: { value: "  " } });
+    click(column());
+    expect(peek("five")).toBeNull();
+  });
+});
+
 describe("opening a card from the jump palette", () => {
   const studio = () => machine(ME, "studio", { workspaces: [manualView("w1", "first", "working")] });
   const records = [workspace(ME, "w1", "first"), terminal(ME, "t-w1", "w1"), session(ME, "s-w1", "w1", "t-w1", "working")];
