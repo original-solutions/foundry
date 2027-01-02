@@ -322,15 +322,57 @@ describe("removing a service's token", () => {
     expect(within(row("laptop")).getByText("Token stored")).toBeTruthy();
   });
 
-  it("takes an account no machine holds off the list, and opens the form after the last", async () => {
-    await show({ ...fleet, [OTHER]: holding([]) }, [stored(), stored()]);
+  it("takes an account no machine holds off the list, and reads No token until another is chosen", async () => {
+    const { report } = await show({ ...fleet, [OTHER]: holding([]) }, [stored(), stored()]);
     await choose("GitLab");
     await ask("studio");
     await answer("studio", "Remove");
     expect(accounts("GitLab accounts").map((a) => a.textContent)).toEqual(["packages1 of 3"]);
+    expect(screen.getByRole("heading", { name: "build-bot" })).toBeTruthy();
+    expect(within(row("studio")).getByText("No token")).toBeTruthy();
+    await report({ [ME]: holding(["gitlab:packages"]) });
+    expect(within(row("studio")).getByText("No token")).toBeTruthy();
+    await press(/^packages/);
+    expect(within(row("studio")).getByText("Token stored")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "build-bot" })).toBeNull();
+  });
+
+  it("opens on the form once the last account's token is removed and the service is chosen again", async () => {
+    await show({ [ME]: holding(["gitlab:packages"]), [OTHER]: holding([]) }, [stored()]);
+    await choose("GitLab");
     await ask("studio");
     await answer("studio", "Remove");
+    expect(within(row("studio")).getByText("No token")).toBeTruthy();
+    expect(removal("studio")).toBeNull();
+    expect(screen.queryByLabelText("GitLab login")).toBeNull();
+    await choose("GitHub");
+    await choose("GitLab");
     expect(screen.getByLabelText("GitLab login")).toBeTruthy();
+  });
+
+  it("stores a token again for an account whose last one was just removed", async () => {
+    const { calls } = await show({ [ME]: holding(["gitlab:packages"]), [OTHER]: holding([]) }, [stored(), stored()]);
+    await choose("GitLab");
+    await ask("studio");
+    await answer("studio", "Remove");
+    await press("Add token");
+    type("Personal access token", TOKEN);
+    fireEvent.click(within(choice("laptop")).getByRole("checkbox"));
+    await press("Add token on 1 machine");
+    expect(calls[1].body).toEqual({ name: "gitlab:packages", value: TOKEN });
+    expect(accounts("GitLab accounts").map((a) => a.textContent)).toEqual([expect.stringContaining("packages")]);
+    expect(within(row("studio")).getByText("Token saved")).toBeTruthy();
+  });
+
+  it("does not come back to an account its removal left empty after another was chosen", async () => {
+    const sent = pending();
+    await show({ ...fleet, [OTHER]: holding([]) }, [sent.promise]);
+    await choose("GitLab");
+    await ask("studio");
+    await answer("studio", "Remove");
+    await press(/^packages/);
+    await sent.resolve(stored());
+    expect(screen.getByRole("heading", { name: "packages" })).toBeTruthy();
   });
 
   it("takes an account added here off the list once its only copy is removed", async () => {

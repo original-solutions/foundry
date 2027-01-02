@@ -129,6 +129,7 @@ test("store a token for another service on this machine, see it stored from the 
   await machine.getByRole("button", { name: "Remove", exact: true }).click();
   await expect(machine).toContainText("No token");
   await expect(machine.getByRole("button", { name: /^Remove token from / })).toHaveCount(0);
+  await expect(service).toHaveCount(0);
 
   await page.reload();
   await page.getByRole("heading", { name: "GitHub", exact: true }).getByRole("button").click();

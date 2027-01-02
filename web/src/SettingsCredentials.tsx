@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState, type FC, type ReactNode, type Ref }
 import { createPortal } from "react-dom";
 import { CheckIcon, XIcon } from "./accountIcons";
 import { KeyIcon, MinusIcon } from "./credentialIcons";
-import { addedTo, GITHUB, lockedFor, newBook, onAnswer, onRemoved, onRemoving, onReport, onStart, removalOf, removingAny, SERVICES, viewOf, type Removal, type Service } from "./credentialServices";
+import { addedTo, GITHUB, keptIn, lockedFor, newBook, onAnswer, onRemoved, onRemoving, onReport, onStart, removalOf, removingAny, SERVICES, viewOf, type Removal, type Service } from "./credentialServices";
 import { LucideChevronDown, LucideChevronRight, LucideLock } from "./flow/icons";
 import { useFactoryOverview } from "./factory";
 import { accountsOf, copies, heldBack, holds, storing, targetsOf, type Account, type Answer, type Held, type Login, type Outcome, type Target, type Transfer, type Unsaved } from "./githubAccounts";
@@ -93,13 +93,14 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
   const read = !service.projects || overview.data !== undefined;
   const unread = read ? undefined : unreadable;
   const waiting = !state.synced || (!read && unread === undefined && accounts.length === 0 && draft === null);
-  const auto = state.synced && read && accounts.length === 0;
+  const kept = keptIn(book);
+  const auto = state.synced && read && accounts.length === 0 && !kept;
   const open: Draft | null = draft ?? (auto ? { id: seq, kind: "new", login: "", pick: "missing", chosen: {}, focus: false } : null);
 
   const phone = !useMediaQuery(MD, true);
   const backRow = !useMediaQuery(SETTINGS_MENU, true);
   const draftKey = open ? loginKey(open.login) : undefined;
-  const chosen = open ? accounts.find((account) => account.key === draftKey) : (accounts.find((account) => account.key === book.selected) ?? accounts[0]);
+  const chosen = open ? accounts.find((account) => account.key === draftKey) : (accounts.find((account) => account.key === book.selected) ?? kept ?? accounts[0]);
   const key = open ? draftKey! : (chosen?.key ?? "");
   const transfer = transfers.get(key);
 
@@ -115,6 +116,7 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
   };
 
   const start = (kind: Draft["kind"], login: string, pick: Pick) => {
+    if (kind === "new") setBook((now) => ({ ...now, kept: undefined }));
     setSeq(seq + 1);
     setDraft({ id: seq + 1, kind, login, pick, chosen: {}, focus: true });
   };
@@ -124,6 +126,7 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
     setDraft(null);
   };
   const choose = (next: Service) => {
+    setBook((now) => ({ ...now, kept: undefined }));
     setCurrent(next);
     setSeq(seq + 1);
     setDraft(null);
@@ -162,7 +165,7 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
     count: targets.filter((target) => confirmed(target, account)).length,
     current: chosen?.key === account.key,
     onOpen: () => {
-      setBook((now) => ({ ...now, selected: account.key }));
+      setBook((now) => ({ ...now, selected: account.key, kept: undefined }));
       if (draft) close();
     },
   });

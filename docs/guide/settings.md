@@ -625,7 +625,7 @@ Adding an account, giving its token to more machines, **Retry** and the status l
 - There is no project default among these accounts.
 - A machine whose Foundry is too old to hold these tokens reads `Update needed` and has a lock, even when it can take a GitHub token.
 
-To remove a token, click **Remove token** in the machine's row, then **Remove**. The row reads `Removing…`, then `No token`. If it reads `Remove failed`, the reason is under it and the token still counts as held: click **Remove token** to try again. An account that no machine holds any more leaves the list. A GitHub token cannot be removed from this page.
+To remove a token, click **Remove token** in the machine's row, then **Remove**. The row reads `Removing…`, then `No token`. If it reads `Remove failed`, the reason is under it and the token still counts as held: click **Remove token** to try again. An account that no machine holds any more leaves the list. Its machines stay on the page, reading `No token`, until you choose something else. A GitHub token cannot be removed from this page.
 
 ## Vims
 
