@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { Session, Workspace } from "../src/generated/wire";
@@ -14,11 +14,14 @@ const STATE = /<!-- review-gate-v2:state (\S+) -->/;
 const READS_ONLY = "Read,Grep,Glob";
 const QUESTION = "what did you judge?";
 const TWO_PASSES = 25_000;
+const HALF_DONE = "The change is half done.";
+
+const sentIn = (prompt: string) => readFileSync(prompt.slice(prompt.lastIndexOf(" ") + 1).trim(), "utf8");
 
 const seen = { builds: [] as string[], receipts: 0, reviews: 0, resumed: [] as Turn[] };
 
 async function build({ cwd, branch, prompt }: Turn, git: GitHere, github: FakeGithub) {
-  seen.builds.push(prompt);
+  seen.builds.push(sentIn(prompt));
   const text = `Change ${seen.builds.length} for #${ISSUE}.`;
   appendFileSync(path.join(cwd, "README.md"), `${text}\n`);
   await git("add", "--", "README.md");
@@ -30,7 +33,7 @@ async function build({ cwd, branch, prompt }: Turn, git: GitHere, github: FakeGi
 
 function judge(cwd: string) {
   seen.receipts += 1;
-  const result = seen.receipts === 1 ? "result: fail\nreason: The change is half done." : "result: pass";
+  const result = seen.receipts === 1 ? `result: fail\nreason: ${HALF_DONE}` : "result: pass";
   mkdirSync(path.join(cwd, ".factory"), { recursive: true });
   writeFileSync(path.join(cwd, ".factory/ac-receipt.txt"), `criterion: ${CRITERION}\ntest: README.md\nimplementation: README.md\n${result}\n`);
   return "The receipt is written.";
@@ -148,6 +151,7 @@ test("the sessions of a run's two gates answer after the gates ended, and the ru
   await expect.poll(() => github.labels(REPO, ISSUE), { timeout: 150_000 }).toContain("factory:pr-open");
   expect(seen.builds).toHaveLength(2);
   expect(seen.builds[1]).toContain("The acceptance receipt failed");
+  expect(seen.builds[1]).toContain(HALF_DONE);
 
   const criteria = await archived(1, "criteria");
   const reviewed = await archived(2, "review");
