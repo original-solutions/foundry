@@ -54,6 +54,7 @@ type PaneProps = {
   machine?: string;
   onEnded?: () => void;
   statusLine?: boolean;
+  resumeOnRow?: boolean;
 };
 
 export const TerminalPane = memo(function TerminalPane(props: PaneProps) {
@@ -73,7 +74,7 @@ export const TerminalPane = memo(function TerminalPane(props: PaneProps) {
   );
   const settled = settledSessions(state.records, now).find((s) => s.terminal === props.id);
   if (settled?.run) return <RunEndedPane session={settled} flow={props.look === "flow"} />;
-  if (settled) return <SettledPane session={settled} flow={props.look === "flow"} active={props.active ?? true} />;
+  if (settled) return <SettledPane session={settled} flow={props.look === "flow"} active={props.active ?? true} resumeOnRow={props.resumeOnRow} />;
   return <LivePane {...props} {...callbacks} renaming={renaming} />;
 });
 
@@ -136,7 +137,7 @@ function RunEndedPane({ session, flow }: { session: SettledRecord; flow: boolean
   );
 }
 
-function SettledPane({ session, flow, active }: { session: SettledRecord; flow: boolean; active: boolean }) {
+function SettledPane({ session, flow, active, resumeOnRow = false }: { session: SettledRecord; flow: boolean; active: boolean; resumeOnRow?: boolean }) {
   const { machines, link } = useFleetView();
   const { resume, failed, leave } = useResume(session.id, true);
   const forget = useForget(session.id, leave);
@@ -161,7 +162,7 @@ function SettledPane({ session, flow, active }: { session: SettledRecord; flow: 
         <h2 className={`text-base font-medium ${flow ? "text-(--flow-term-text)" : "text-neutral-100"}`}>{session.name}</h2>
         <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-400"}`}>{session.workspace}</p>
         {ended && <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-300"}`}>{until === undefined ? "Ended." : `Ended. You can resume it until ${untilText(until)}.`}</p>}
-        {!flow && (
+        {!resumeOnRow && (
           <button
             ref={resumeButton}
             type="button"
@@ -220,10 +221,10 @@ function ResumeBeside({ session }: { session: string }) {
   );
 }
 
-function EndedFooter({ id, text, flow }: { id: string; text: string; flow: boolean }) {
+function EndedFooter({ id, text, flow, resumeOnRow }: { id: string; text: string; flow: boolean; resumeOnRow: boolean }) {
   const actions = useTerminalActions();
   const { state, machines, now } = useFleetView();
-  const resumable = flow ? undefined : resumableOn(state.records, id, now);
+  const resumable = resumeOnRow ? undefined : resumableOn(state.records, id, now);
   const stuck = flow ? undefined : stuckBuild(state.records, state.factory, id);
   const place = locate(machines, id);
   const told = place && endOf(place.glyph) === "clear" ? place : undefined;
@@ -269,6 +270,7 @@ const LivePane = memo(function LivePane({
   machine,
   onEnded,
   statusLine = true,
+  resumeOnRow = false,
   renaming,
 }: PaneProps & { onFindClose: () => void; renaming: boolean }) {
   const host = useRef<HTMLDivElement>(null);
@@ -568,7 +570,7 @@ const LivePane = memo(function LivePane({
           <span className="min-w-0 truncate">{status.text}</span>
         </div>
       )}
-      {status?.ended && statusLine && <EndedFooter id={id} text={status.text} flow={flow} />}
+      {status?.ended && statusLine && <EndedFooter id={id} text={status.text} flow={flow} resumeOnRow={resumeOnRow} />}
     </div>
   );
 });

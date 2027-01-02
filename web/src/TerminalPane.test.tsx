@@ -1819,13 +1819,13 @@ describe("Resume as a button in plain sight (#3018)", () => {
     deleted: false,
     body: { id: "s1", workspace: "w1", terminal: "t1", model: "opus", state: "finished", name: null, since: Date.now(), conversation: "c1" },
   };
-  const show = async (look?: "flow", closed = false) => {
+  const show = async (at: { look?: "flow"; resumeOnRow?: boolean } = {}, closed = false) => {
     const records = [workspace(ME, "w1", "auth-fix"), closed ? terminal(ME, "t1", "w1", "running", { deleted: true, version: 2 }) : terminal(ME, "t1", "w1", "exited"), ended];
     const state = { ...emptyState, synced: true, records };
     await renderApp(
       withFleet(
         <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
-          <TerminalPane id="t1" running={false} name="opus" here look={look} />
+          <TerminalPane id="t1" running={false} name="opus" here {...at} />
         </TerminalActions>,
         { state, sent: state, machines: fleet(records, settings(), {}, [ME]) },
       ),
@@ -1847,18 +1847,23 @@ describe("Resume as a button in plain sight (#3018)", () => {
   });
 
   it("is left out of the peek's status line, whose row has it", async () => {
-    await show("flow");
+    await show({ look: "flow", resumeOnRow: true });
     expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
   });
 
   it("is left out of the peek's settled pane, and stays on the page's", async () => {
-    await show("flow", true);
+    await show({ look: "flow", resumeOnRow: true }, true);
     expect(screen.getByText(/^Ended\. You can resume it until /)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
     cleanup();
-    await show(undefined, true);
+    await show({}, true);
     expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+  });
+
+  it.each([false, true])("stays in the flow look where no row has it, with its terminal closed: %s", async (closed) => {
+    await show({ look: "flow" }, closed);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Resume" }).disabled).toBe(false);
   });
 });
 

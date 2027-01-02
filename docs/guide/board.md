@@ -192,8 +192,6 @@ With a card selected and the keyboard not in a field, the palette or a dialog:
 
 With or without a card selected, `A` goes through [what needs you](#when-something-needs-you), one card at a time, `S` shows or hides [what each slot is doing](#see-what-each-slot-is-doing), and `W` shows [what holds work back](#what-holds-work-back).
 
-With the keyboard on the steps in a peek (`Tab` reaches them), `←` and `→` go a step back and forward, `Home` goes to the first and `End` to the latest.
-
 While the [changes bar](#what-changed-since-you-looked) shows, with or without a card selected:
 
 - `N` goes to the next card that changed.

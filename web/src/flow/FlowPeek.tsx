@@ -15,7 +15,7 @@ import { addLearning, directorCountsKey, directorLearningsKey } from "../directo
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
 import { newId } from "../projectApi";
-import { reasonOf, resumableOn, useResume } from "../resume";
+import { reasonOf, resumableOn, useResume, useResumeAsked } from "../resume";
 import { actingCoordinator } from "../settingAccess";
 import { useNow } from "../StepsPanel";
 import { type Act, actsFor, shellKey, useTerminalActions } from "../TerminalMenu";
@@ -163,30 +163,39 @@ function RowIcon({ terminal }: { terminal: FlowTerminal }) {
   );
 }
 
-function RowHead({ resumable, children }: { resumable: string | undefined; children: ReactNode }) {
-  return resumable === undefined ? <div className="flex items-center">{children}</div> : <ResumableHead session={resumable}>{children}</ResumableHead>;
+function RowHead({ terminal, now, children }: { terminal: FlowTerminal; now: number; children: ReactNode }) {
+  if (terminal.kind === "shell") return <div className="flex items-center">{children}</div>;
+  return (
+    <SessionHead session={terminal.session} terminal={terminal.terminal} now={now}>
+      {children}
+    </SessionHead>
+  );
 }
 
-function ResumableHead({ session, children }: { session: string; children: ReactNode }) {
+function SessionHead({ session, terminal, now, children }: { session: string; terminal: string; now: number; children: ReactNode }) {
   const { state, machines, link } = useFleetView();
   const resuming = useTerminalActions()?.resuming ?? NONE_RESUMING;
-  const { resume, failed } = useResume(session, false);
+  const { resume } = useResume(session, false);
+  const { pending, failed } = useResumeAsked(session);
+  const resumable = resumableOn(state.records, terminal, now) === session;
   const owner = state.records.find((r) => r.kind === "session" && r.body.id === session)?.owner;
   const unreachable = machines.find((m) => m.id === owner)?.status === "offline";
-  const waits = resume.isPending || resuming.has(session);
+  const waits = pending || resuming.has(session);
   return (
     <>
-      <div className="flex items-center pr-3">
+      <div className={`flex items-center ${resumable ? "pr-3" : ""}`}>
         {children}
-        <button
-          type="button"
-          onClick={() => resume.mutate()}
-          disabled={waits || link.lostAt !== undefined || !resumesHere({ id: session }, unreachable, resuming)}
-          title={unreachable ? "Its machine is unreachable" : undefined}
-          className={`${OUTLINED} text-(--flow-text)`}
-        >
-          {waits ? "Resuming…" : "Resume"}
-        </button>
+        {resumable && (
+          <button
+            type="button"
+            onClick={() => resume.mutate()}
+            disabled={waits || link.lostAt !== undefined || !resumesHere({ id: session }, unreachable, resuming)}
+            title={unreachable ? "Its machine is unreachable" : undefined}
+            className={`${OUTLINED} text-(--flow-text)`}
+          >
+            {waits ? "Resuming…" : "Resume"}
+          </button>
+        )}
       </div>
       {failed !== undefined && (
         <p role="alert" className={`px-3 pb-2.5 text-xs ${TONE.err}`}>
@@ -199,7 +208,6 @@ function ResumableHead({ session, children }: { session: string; children: React
 
 function TerminalRows({ card, terminals, label, here, gating, open, onOpen }: { card: Placed; terminals: FlowTerminal[]; label: string; here: string | undefined; gating: boolean; open: string | undefined; onOpen: (terminal: string) => void }) {
   const now = useNow(30_000);
-  const { state } = useFleetView();
   return (
     <ul aria-label={label} className="flex w-full flex-col gap-2.5">
       {terminals.map((terminal) => {
@@ -207,7 +215,7 @@ function TerminalRows({ card, terminals, label, here, gating, open, onOpen }: { 
         const expanded = terminal.terminal === open;
         return (
           <li key={terminal.terminal} className="flex flex-col overflow-hidden rounded-lg bg-(--flow-card) outline-1 outline-offset-[-0.5px] outline-(--flow-accent-line) outline-solid">
-            <RowHead resumable={resumableOn(state.records, terminal.terminal, now)}>
+            <RowHead terminal={terminal} now={now}>
               <button type="button" aria-expanded={expanded} onClick={() => onOpen(terminal.terminal)} className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2.5 text-left leading-[normal]">
                 <RowIcon terminal={terminal} />
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -222,7 +230,7 @@ function TerminalRows({ card, terminals, label, here, gating, open, onOpen }: { 
             </RowHead>
             {expanded && (
               <>
-                <PeekTerminal terminal={terminal} name={look.name} here={here} readOnly={gating} />
+                <PeekTerminal terminal={terminal} name={look.name} here={here} readOnly={gating} resumeOnRow />
                 <TerminalControls id={terminal.terminal} gating={gating} />
               </>
             )}

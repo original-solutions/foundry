@@ -6,7 +6,7 @@ import { type AnyRecord, type Changes, type HeldUp, type LiveRun, type Mark, typ
 import type { AttentionItem } from "../attention/attention";
 import { emptyState, type MachineView, type ShellView, type WorkspaceView } from "../fleet";
 import { Shell, type ShellValue } from "../pages";
-import { TerminalActions } from "../TerminalMenu";
+import { TerminalActions, useTerminalActions } from "../TerminalMenu";
 import { heldUp, liveRun, ME } from "../test-fixtures";
 import { fakeDaemon as daemonWith, json, renderApp, type Routes, withFleet } from "../test-utils";
 import type { RunQueue, RunRuling } from "../generated/wire";
@@ -328,6 +328,111 @@ describe("flow peek Resume on a terminal's row (#3018)", () => {
     await show(record(), { lost: true });
     expect(resume().disabled).toBe(true);
     expect(resume().title).toBe("");
+  });
+
+  const unsettles = (daemon: ReturnType<typeof fakeDaemon>) => daemon.reads.filter((r) => r.url.endsWith("/unsettle"));
+  const hosted: { deliver?: (session: AnyRecord) => void; setOpen?: (open: boolean) => void } = {};
+  function Board({ first }: { first: AnyRecord }) {
+    const [session, deliver] = useState(first);
+    const [open, setOpen] = useState(true);
+    useEffect(() => {
+      Object.assign(hosted, { deliver, setOpen });
+    }, []);
+    const lead = sessionRow("finished", { since: Date.now() - 5 * MIN });
+    const card = placed({ lead, terminals: [lead] });
+    return withFleet(
+      <Shell.Provider value={noShell}>{open && <FlowPeek card={card} projects={projects} here={ME} onClose={() => setOpen(false)} />}</Shell.Provider>,
+      { state: { ...emptyState, synced: true, records: [session] }, machines: [studio] },
+    );
+  }
+  const shut = () => {
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.queryByRole("complementary")).toBeNull();
+  };
+  const reopen = () => act(() => hosted.setOpen!(true));
+
+  it("still reads Resuming… when the peek is closed and opened while the call runs, and then shows its refusal", async () => {
+    let answer: (response: Response) => void = () => {};
+    const daemon = fakeDaemon({ "POST /api/sessions/:id/unsettle": () => new Promise<Response>((resolve) => (answer = resolve)) });
+    await renderApp(<Board first={record()} />);
+    fireEvent.click(resume());
+    await within(rows()[0]).findByRole("button", { name: "Resuming…" });
+    shut();
+    reopen();
+    expect(within(rows()[0]).getByRole<HTMLButtonElement>("button", { name: "Resuming…" }).disabled).toBe(true);
+    await act(async () => answer(json(409, { error: "Another worktree has it" })));
+    expect((await within(rows()[0]).findByRole("alert")).textContent).toBe("Another worktree has it");
+    expect(resume().disabled).toBe(false);
+    expect(unsettles(daemon)).toHaveLength(1);
+  });
+
+  it("shows a refusal that came while the peek was closed, until Resume is pressed again", async () => {
+    const answers: ((response: Response) => void)[] = [];
+    fakeDaemon({ "POST /api/sessions/:id/unsettle": () => new Promise<Response>((resolve) => answers.push(resolve)) });
+    await renderApp(<Board first={record()} />);
+    fireEvent.click(resume());
+    await waitFor(() => expect(answers).toHaveLength(1));
+    shut();
+    await act(async () => answers[0](json(409, { error: "Another worktree has it" })));
+    reopen();
+    expect(within(rows()[0]).getByRole("alert").textContent).toBe("Another worktree has it");
+    fireEvent.click(resume());
+    await waitFor(() => expect(answers).toHaveLength(2));
+    expect(within(rows()[0]).queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps the reason of a 410 when the session then loses its conversation, and the row keeps the keyboard", async () => {
+    fakeDaemon({ "POST /api/sessions/:id/unsettle": () => json(410, { error: "The conversation is gone" }) });
+    await renderApp(<Board first={record()} />);
+    fireEvent.click(resume());
+    await within(rows()[0]).findByRole("alert");
+    const held = opener(rows()[0]);
+    held.focus();
+    act(() => hosted.deliver!({ ...record({ conversation: undefined }), version: 4 } as AnyRecord));
+    expect(within(rows()[0]).queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(within(rows()[0]).getByRole("alert").textContent).toBe("The conversation is gone");
+    expect(document.activeElement).toBe(held);
+  });
+
+  it("keeps the keyboard on the row when its session ends and Resume appears", async () => {
+    fakeDaemon({});
+    await renderApp(<Board first={record({ state: "working" })} />);
+    const held = opener(rows()[0]);
+    held.focus();
+    act(() => hosted.deliver!({ ...record(), version: 4 } as AnyRecord));
+    expect(resume()).toBeTruthy();
+    expect(document.activeElement).toBe(held);
+  });
+
+  it("waits for a resume of the same session started elsewhere on the page, and sends no second one", async () => {
+    const daemon = fakeDaemon({ "POST /api/sessions/:id/unsettle": () => new Promise<Response>(() => {}) });
+    const Elsewhere = () => {
+      const at = useTerminalActions();
+      return <button onClick={() => void at?.resume("s1", "login-fix")}>Elsewhere</button>;
+    };
+    const lead = sessionRow("finished", { since: Date.now() - 5 * MIN });
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+            <Elsewhere />
+            <FlowPeek card={placed({ lead, terminals: [lead] })} projects={projects} here={ME} onClose={vi.fn()} />
+          </TerminalActions>
+        </Shell.Provider>,
+        { state: { ...emptyState, synced: true, records: [record()] }, machines: [studio] },
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
+    const waiting = await within(rows()[0]).findByRole<HTMLButtonElement>("button", { name: "Resuming…" });
+    expect(waiting.disabled).toBe(true);
+    fireEvent.click(waiting);
+    await waitFor(() => expect(unsettles(daemon)).toHaveLength(1));
+  });
+
+  it("tells the open terminal that its row has Resume, so it draws none", async () => {
+    fakeDaemon({});
+    await show(record());
+    expect(panes.seen.at(-1)).toMatchObject({ id: "t1", resumeOnRow: true });
   });
 });
 
