@@ -3141,6 +3141,19 @@ mod tests {
     }
 
     #[test]
+    fn a_store_opened_when_it_is_first_needed_hides_its_values_and_keeps_the_rest() {
+        let (_dir, secrets) = file();
+        secrets.set(GATEWAY, "plain words nobody guesses").unwrap();
+        let store: Arc<dyn Secrets> = Arc::new(secrets);
+        let hide = hiding_once_open(move || Some(Arc::clone(&store)));
+        assert_eq!(
+            hide("it says plain words nobody guesses, and more"),
+            "it says ***, and more"
+        );
+        assert_eq!(hide("nothing of the store"), "nothing of the store");
+    }
+
+    #[test]
     fn hide_known_fails_closed_when_the_store_cannot_be_read_whole() {
         assert_eq!(
             hide_known("carrying ghp_x", &CannotReadWhole),
