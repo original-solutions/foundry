@@ -73,7 +73,7 @@ Each field on **Director** ends its help with its default, such as `Default: Fac
 
 While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Council**, **Council Review Gate**, **Projects**, **Schedules**, the lessons under **Skills**, **AI accounts**, **Vims**, the limits for **All machines** and a machine's **Take new work** switch under **Machines**, and **When nobody is watching**.
 
-This browser's settings save the moment you change them. So does a move in the coordinator order under **Machines**, the Director's **Run the Director** switch, a machine's **Take new work** switch, the council's voting members (on a phone, when you press **Add member**, **Save member** or **Remove member** in the member's dialog), the switch and the lenses on **Council Review Gate**, and everything on **AI accounts**. A machine's name and limits, the factory's settings, the Director's kinds and its three limits, each project's factory settings, Vims's settings and what **When nobody is watching** sends all go through the bar. The review seats on **Council Review Gate** wait in a panel of their own on that page, with its own **Save** and **Discard**.
+This browser's settings save the moment you change them. So does a move in the coordinator order under **Machines**, the Director's **Run the Director** switch, a machine's **Take new work** switch, the council's voting members (on a phone, when you press **Add member**, **Save member** or **Remove member** in the member's dialog), **Off** and **Advises** and the lenses on **Council Review Gate**, and everything on **AI accounts**. A machine's name and limits, the factory's settings, the Director's kinds and its three limits, each project's factory settings, Vims's settings and what **When nobody is watching** sends all go through the bar. The review seats on **Council Review Gate** wait in a panel of their own on that page, with its own **Save** and **Discard**.
 
 ## Factory
 
@@ -99,7 +99,7 @@ A ChatGPT plan needs one thing more. It pays for a build only on a machine whose
 
 ## Director
 
-The Director drafts the answer to a run that stopped for you, and rules on review findings a build session disputes. You send, edit or leave each draft, unless **Stuck on a fault that is not the run's** is set to **Send**, when the Director sends its retries itself, or you ask the Director to act and it answers the run itself. [The Director](../specs/director.md) says what it does.
+The Director drafts the answer to a run that stopped for you, and rules on review findings a build session disputes. A disputed council finding goes to you: the Director rules on review-gate findings only. You send, edit or leave each draft, unless **Stuck on a fault that is not the run's** is set to **Send**, when the Director sends its retries itself, or you ask the Director to act and it answers the run itself. [The Director](../specs/director.md) says what it does.
 
 **Run the Director** is a switch at the top. It is on while the Director works, and reads **Running**. Turn it off to pause the Director: it then reads an amber **Paused**. It saves the moment you press it, not through the bar. While it is off, drafts stay, nothing is sent, no label is moved and no ruling is asked. A retry held under **Send** when the switch is turned off, or when **Stuck** leaves **Send**, becomes a drafted retry that a person sends or leaves. If the save fails, the switch goes back and the reason shows beside it.
 
@@ -139,13 +139,27 @@ Under the example vote, a line says whether **Council Review Gate** is off, advi
 
 ## Council Review Gate
 
-The council can review each pull request beside Review Gate. This page turns that on or off for every project, and sets the seats and lenses it reviews with. Review Gate still decides whether a pull request passes: the council's findings are advisory.
+The council can review each pull request beside Review Gate. This page sets what the council does for every project, and the seats and lenses it reviews with. While it advises, Review Gate still decides whether a pull request passes. While it decides, it is the only gate.
 
 ### Turn the gate on
 
-The gate starts off. Its switch moves it between off and advising, and saves at once.
+The gate starts **Off**. **Advises** lets the council review beside Review Gate, and its findings never send a pull request back. Both save at once, as the default of every project.
 
-It can be turned on only while the council can answer and one of your machines can run every seat. Until then the page says what is missing. With no voting members it reads **Set up Council first**, and **Set up Council** opens [Council](#council). You can always turn the gate off.
+It can be turned on only while the council can answer and one of your machines can run every seat. Until then the page says what is missing. With no voting members it reads **Set up Council first**, and **Set up Council** opens [Council](#council). You can always choose **Off**.
+
+### Make the council the only gate
+
+Choose **Advises** first and compare the two for a while. Then choose **Decides**. Foundry asks you to confirm, and saves nothing until you do. It names each project that changes and lists the pull requests that stay with Review Gate there:
+
+- those it passed, which can still merge on that pass;
+- those with an open finding, which go back to it;
+- those it is checking or reviewing now, which finish with it.
+
+Every other pull request gets its next review from the council alone. A council finding sends the pull request back.
+
+**Decides** is never a default. On this page it changes each project the council advises on, as that project's own value. A project the council cannot decide for stays as it is: one whose `.dw/config.yml` sets `review` or cannot be read, and one with no review. To change one project, use **Council review** in [Projects](#projects).
+
+While the council decides for a project, the page says **Council is the only gate** and names it. To go back, set **Council review** to **Off** or **Advises** in Projects. A change on this page does not reach a project with a value of its own.
 
 A gate that is on stays on when something it needs goes missing. The page then says so, with the account or agent that is missing:
 
@@ -198,7 +212,7 @@ The page says when every seat is on one provider, such as `All seats use Claude`
 - **Factory**. **Enabled** or **Disabled**. Enabled, the factory builds the project's labelled issues. Disabling it stops the project from claiming new issues, and runs already going carry on. There is no separate pause.
 - **Priority**. **High**, **Normal** or **Low**: the project's share of the fleet beside the others'. A free machine goes to the project furthest below its share, so High takes about twice Normal's share, and Low about half. A machine on an older Foundry that saves the project's setting can put its priority back to Normal, so check it once every machine is updated.
 - **Model** and **Effort**. What a new run of the project starts with. The defaults are the ones on [Factory](#factory). Council seats and builds on Codex keep the models set for them, and the Director always uses `fable`.
-- **Council review**. **Off** or **Advises**: whether the council reviews the project's pull requests beside Review Gate. Its default is the switch on [Council Review Gate](#council-review-gate), not a field on this page.
+- **Council review**. **Off**, **Advises** or **Decides**: whether the council reviews the project's pull requests, beside Review Gate or in its place. **Decides** asks you to [confirm](#make-the-council-the-only-gate) before it saves. Its default is set on [Council Review Gate](#council-review-gate), not on this page.
 
 ### Set the defaults
 

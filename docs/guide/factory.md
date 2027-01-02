@@ -68,7 +68,7 @@ The `review` key in the `factory` block of the default branch's `.dw/config.yml`
 - `council`: the council reviews in review-gate's place.
 - `shadow`: review-gate reviews, and the council runs beside it and decides nothing.
 
-`review` wins over `review_gate`, and `review_gate: true` alone follows the council's gate: `review-gate` while it is off, `shadow` when the council advises, and `council` when it decides. The gate is off until someone turns it on, in **Settings → Council Review Gate** (see [Council Review Gate](settings.md#council-review-gate)), which offers off and advising. After a change of the gate, a pull request stays with the reviewer it had while that reviewer is at work on it, has passed its latest commit, or has a finding open. Until every machine runs a build with the council review, keep `review_gate: true` beside `review`, so an older coordinator still reviews.
+`review` wins over `review_gate`, and `review_gate: true` alone follows the council's gate: `review-gate` while it is off, `shadow` when the council advises, and `council` when it decides. The gate is off until someone turns it on, in **Settings → Council Review Gate** (see [Council Review Gate](settings.md#council-review-gate)), or for one project in **Settings → Projects**. After a change of the gate, a pull request stays with the reviewer it had while that reviewer is at work on it, has passed its latest commit, or has a finding open. Until every machine runs a build with the council review, keep `review_gate: true` beside `review`, so an older coordinator still reviews.
 
 ### How the council reviews
 
