@@ -2118,8 +2118,16 @@ async fn apply(
     let factory = lock(&inner.factory).marks.contains_key(&live.id);
     let ran_command = said.ran_command && live.body.lock().await.state != SessionState::Starting;
     let seat = matches!(live.provider, Provider::Codex | Provider::Grok);
+    let records_it = {
+        let body = live.body.lock().await;
+        let kept_review = body
+            .review
+            .as_ref()
+            .is_some_and(|review| review.pull_request.is_some());
+        seat || body.run.is_some() || (kept_review && body.conversation.is_none())
+    };
     let captured = match &said.prompted {
-        Some(prompted) if factory && (seat || live.body.lock().await.run.is_some()) => Some((
+        Some(prompted) if factory && records_it => Some((
             prompted.conversation.as_str(),
             prompted.transcript.as_deref(),
         )),

@@ -131,6 +131,10 @@ impl Folder {
         self.plain(name, OFlag::O_RDWR)
     }
 
+    pub(crate) fn existing_to_read(&self, name: &str) -> io::Result<File> {
+        self.plain(name, OFlag::O_RDONLY)
+    }
+
     pub(crate) fn existing_or_new(&self, name: &str) -> io::Result<File> {
         match self.new_file(name) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => self.existing(name),
@@ -167,6 +171,14 @@ impl Folder {
         self.new_file(&beside)?.write_all(text)?;
         renameat(&self.0, beside.as_str(), &self.0, name)?;
         Ok(())
+    }
+
+    pub(crate) fn remove_same(&self, name: &str, read: (u64, u64)) -> io::Result<bool> {
+        if identity(&self.existing_to_read(name)?.metadata()?) != read {
+            return Ok(false);
+        }
+        self.remove(name)?;
+        Ok(true)
     }
 
     pub(crate) fn remove(&self, name: &str) -> io::Result<()> {
@@ -247,6 +259,36 @@ mod tests {
     use super::*;
 
     const RESULT: &str = ".factory/review-result.txt";
+
+    mod only_the_file_that_was_read_is_removed {
+        use super::*;
+
+        #[test]
+        fn a_file_or_link_put_in_its_place_stays() {
+            let home = tempfile::tempdir().unwrap();
+            let at = |name: &str| home.path().join(name);
+            let folder = Folder::open(home.path(), &[]).unwrap();
+            let look = || identity(&folder.existing_to_read("own").unwrap().metadata().unwrap());
+            std::fs::write(at("own"), "read").unwrap();
+            let read = look();
+
+            std::fs::write(at("other"), "another").unwrap();
+            std::fs::rename(at("other"), at("own")).unwrap();
+            assert!(!folder.remove_same("own", read).unwrap());
+            assert_eq!(std::fs::read_to_string(at("own")).unwrap(), "another");
+
+            let read = look();
+            std::fs::rename(at("own"), at("moved")).unwrap();
+            symlink(at("moved"), at("own")).unwrap();
+            let error = folder.remove_same("own", read).unwrap_err();
+            assert!(is_missing_or_a_link(&error), "{error}");
+            assert!(at("own").symlink_metadata().unwrap().is_symlink());
+
+            std::fs::rename(at("moved"), at("own")).unwrap();
+            assert!(folder.remove_same("own", read).unwrap());
+            assert!(!at("own").exists());
+        }
+    }
 
     #[test]
     fn a_link_at_the_file_or_its_folder_is_refused_as_a_link() {

@@ -260,6 +260,7 @@ impl Codex {
             transcript: None,
             account: body.account.clone(),
             provider: body.provider,
+            review: None,
         };
         (body, resume)
     }
@@ -456,6 +457,7 @@ mod builds {
             transcript: None,
             account: ended.account.clone(),
             provider: Provider::Codex,
+            review: None,
         };
         let (second, _) =
             c.f.sessions

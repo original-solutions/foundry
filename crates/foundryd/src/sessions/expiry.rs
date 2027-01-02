@@ -13,7 +13,11 @@ pub(crate) const SETTLED_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const EXPIRED_A_PASS: usize = 50;
 
 pub(crate) fn past_window(since: Option<u64>, now: u64) -> bool {
-    let window = u64::try_from(SETTLED_FOR.as_millis()).unwrap_or(u64::MAX);
+    ended_for(SETTLED_FOR, since, now)
+}
+
+pub(super) fn ended_for(window: Duration, since: Option<u64>, now: u64) -> bool {
+    let window = u64::try_from(window.as_millis()).unwrap_or(u64::MAX);
     since.is_some_and(|since| now.saturating_sub(since) >= window)
 }
 
@@ -74,7 +78,7 @@ fn expire(
             break;
         }
         let body = record.body;
-        if !body.state.is_ended() || live.contains(&body.id) {
+        if body.review.is_some() || !body.state.is_ended() || live.contains(&body.id) {
             continue;
         }
         if settled(&body) && !past_window(body.since, now) {
@@ -146,6 +150,7 @@ impl Inner {
 impl Sessions {
     pub async fn expire_settled(&self) {
         self.inner.expire_settled().await;
+        self.expire_reviews().await;
     }
 }
 

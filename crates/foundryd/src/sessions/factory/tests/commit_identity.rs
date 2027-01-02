@@ -406,6 +406,7 @@ async fn a_resumed_build_session_is_started_with_the_identity() {
         transcript: None,
         account: None,
         provider: foundry_proto::factory::Provider::Claude,
+        review: None,
     };
 
     let (id, _) = sessions
