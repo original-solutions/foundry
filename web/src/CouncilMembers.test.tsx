@@ -100,7 +100,8 @@ describe("the council's members", () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width } as DOMRect);
     const notice = "3 of 4 members can run now. Grok: no machine is signed in.";
     await show({ members: [claude, codex] }, { "GET /api/council/members": () => json(200, { notice }) });
-    expect(await screen.findByText(notice)).toBeDefined();
+    expect(await screen.findByText("3 of 4 members can run now.")).toBeDefined();
+    expect(screen.getByText("Grok: no machine is signed in.")).toBeDefined();
     expect(screen.getByRole("heading", { name: READY })).toBeDefined();
   });
 

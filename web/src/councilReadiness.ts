@@ -33,7 +33,7 @@ function readAnswer(said: string): Pick<Check, "title" | "detail"> {
   return { title: `${said.slice(0, at)}.`, detail: `${detail.charAt(0).toUpperCase()}${detail.slice(1)}` };
 }
 
-function readNotice(said: string): Check["notice"] {
+export function readNotice(said: string): NonNullable<Check["notice"]> {
   const at = said.indexOf(". ");
   return at < 0 ? { title: said } : { title: said.slice(0, at + 1), detail: said.slice(at + 2) };
 }

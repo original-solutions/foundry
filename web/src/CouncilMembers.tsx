@@ -3,9 +3,9 @@ import { Dialog } from "radix-ui";
 import { useId, useRef, useState } from "react";
 import { CheckCircleIcon, CheckIcon, InfoIcon, PlusIcon } from "./accountIcons";
 import { BackTo, compactCancelButton, compactPrimaryButton, focusRing, Foot, outlined, Shell } from "./AccountDialog";
-import { narrowButton, outlineButton } from "./gateParts";
+import { GateNotice, narrowButton, outlineButton } from "./gateParts";
 import { ShieldIcon, TrashIcon, VoteIcon } from "./councilIcons";
-import { useCouncilCheck } from "./councilReadiness";
+import { readNotice, useCouncilCheck } from "./councilReadiness";
 import { saveCouncil } from "./councilSave";
 import { CouncilPastVotes } from "./CouncilPastVotes";
 import { choiceOf, ranLine, voterOf } from "./councilVote";
@@ -308,7 +308,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved }: { fleet: Fleet
   const past = (narrow: boolean) => <CouncilPastVotes signal={JSON.stringify([newest, checked.data?.voted])} narrow={narrow} />;
   const list = JSON.stringify(members);
   const ready = checked.isSuccess && !checked.data.missing;
-  const some = checked.isSuccess && !checked.data.missing ? checked.data.notice : undefined;
+  const some = checked.isSuccess && !checked.data.missing && checked.data.notice ? readNotice(checked.data.notice) : undefined;
   const readiness = checked.isError ? "Foundry could not check the members." : checked.isSuccess ? (checked.data.missing ?? QUESTIONS) : "Checking the members…";
   const providers = [...new Set(members.map((m) => memberTexts(m).provider))];
   const held = members.map((member, at) => {
@@ -396,7 +396,11 @@ export function CouncilMembers({ fleet, saved, access, onSaved }: { fleet: Fleet
           <p className={`mt-2 leading-4 ${small}`}>
             {plural(members.length, "voting member")} · {plural(providers.length, "provider")}
           </p>
-          {some && <p className={`mt-2 break-words ${small}`}>{some}</p>}
+          {some && (
+            <GateNotice tone="warn" title={some.title} className="mt-3">
+              {some.detail}
+            </GateNotice>
+          )}
         </div>
         <Link {...accountsLink} className={`mt-[17px] flex shrink-0 items-center gap-3.5 leading-4 ${accentLink}`}>
           <span className="min-w-[138px]">Connected accounts</span>
@@ -458,7 +462,11 @@ export function CouncilMembers({ fleet, saved, access, onSaved }: { fleet: Fleet
           {plural(members.length, "member")} · {plural(providers.length, "provider")}
         </p>
         <p className="mt-[7px] text-[13px] leading-[17px] text-(--set-muted)">Each member votes on the same question.</p>
-        {some && <p className="mt-[7px] text-[13px] leading-[17px] break-words text-(--set-muted)">{some}</p>}
+        {some && (
+          <GateNotice tone="warn" title={some.title} className="mt-3">
+            {some.detail}
+          </GateNotice>
+        )}
         {members.length > 0 && (
           <div aria-hidden="true" className="mt-[13px] flex gap-[3px]">
             {held.map((texts, at) => (
