@@ -12,7 +12,7 @@ import { TerminalHeader } from "./TerminalHeader";
 import { refocusTerminal } from "./panes";
 import { TerminalPane } from "./TerminalPane";
 import type { Glyph } from "./labels";
-import { TerminalActions } from "./TerminalMenu";
+import { TerminalActions, useTerminalActions } from "./TerminalMenu";
 import { factoryStatus, heldUp, ME, OTHER, settings, terminal, workspace } from "./test-fixtures";
 import { expectFieldLook, fakeDaemon, FakeSocket, json, renderApp, withFleet, type Reply } from "./test-utils";
 
@@ -1754,13 +1754,18 @@ describe("Resume beside Clear", () => {
     deleted: false,
     body: { id: "s1", workspace: "w1", terminal: "t1", model: "opus", state, name: null, since: extra.since ?? Date.now(), conversation: extra.conversation ?? "c1" },
   });
-  const ended = async (session: AnyRecord) => {
+  const Elsewhere = () => {
+    const at = useTerminalActions();
+    return <button onClick={() => void at?.resume("s1", "opus")}>Elsewhere</button>;
+  };
+  const ended = async (session: AnyRecord, beside?: ReactNode) => {
     const records = [workspace(ME, "w1", "auth-fix"), terminal(ME, "t1", "w1", "exited"), session];
     const state = { ...emptyState, synced: true, records };
     const view = await renderApp(
       withFleet(
         <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
           <TerminalPane id="t1" running={false} name="opus" here />
+          {beside}
         </TerminalActions>,
         { state, sent: state, machines: fleet(records, settings(), {}, [ME]) },
       ),
@@ -1795,6 +1800,19 @@ describe("Resume beside Clear", () => {
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     await vi.waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t9"));
     expect(reads.filter((r) => r.url.endsWith("/unsettle"))).toEqual([{ url: "/api/sessions/s1/unsettle", method: "POST", body: undefined }]);
+  });
+
+  it.each(["Resume", "Elsewhere"])("reads Resuming… and sends no second call while a resume started by %s runs", async (started) => {
+    vi.useRealTimers();
+    const { reads } = fakeDaemon({ "POST /api/sessions/:id/unsettle": () => new Promise<Response>(() => {}) });
+    await ended(talked("finished"), <Elsewhere />);
+    fireEvent.click(screen.getByRole("button", { name: started }));
+    const waiting = await screen.findByRole<HTMLButtonElement>("button", { name: "Resuming…" });
+    expect(waiting.disabled).toBe(true);
+    fireEvent.click(waiting);
+    fireEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
+    await act(async () => {});
+    expect(reads.filter((r) => r.url.endsWith("/unsettle"))).toHaveLength(1);
   });
 
   it.each([

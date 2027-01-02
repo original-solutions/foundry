@@ -5,7 +5,7 @@ import { useFleetView } from "./FleetView";
 import { forgetNow, keepRefused } from "./flow/forgetRefused";
 import { rows, settledUntil, workspaceIn } from "./fleet";
 import { couldNot } from "./labels";
-import { useTerminalActions } from "./TerminalMenu";
+import { resumeKey, useTerminalActions } from "./TerminalMenu";
 
 function workspaceOf(records: AnyRecord[], session: string): string | undefined {
   for (const r of records) if (r.kind === "session" && r.body.id === session) return r.body.workspace;
@@ -13,8 +13,6 @@ function workspaceOf(records: AnyRecord[], session: string): string | undefined 
 }
 
 export const gone = (error: unknown) => error instanceof ApiError && error.status === 404;
-
-const resumeKey = (session: string) => ["session-resume", session];
 
 export function useResume(session: string, leaveWhenGone: boolean) {
   const navigate = useNavigate();
