@@ -186,4 +186,86 @@ describe("a schedule that changes elsewhere while its form is open", () => {
     change("Repeat", "week");
     expect(field("Day").value).toBe("tue");
   });
+
+  const weekly = { when: { every: "week", day: "mon", hour: 9, minute: 0 } } as const;
+  const shown = (field: (label: string) => HTMLInputElement) => [field("Task").value, field("Repeat").value, field("Day").value, field("Time").value];
+
+  it.each([
+    ["Task", "My task", "Bump the deps"],
+    ["Repeat", "weekday", "week"],
+    ["Day", "tue", "mon"],
+    ["Time", "10:15", "09:00"],
+  ])("takes the change in a %s that is put back after it", (label, value, original) => {
+    const { onSave, field, change, save, again } = edit(weekly);
+    change(label, value);
+    again({ ...theirs, when: label === "Repeat" ? { every: "day", hour: 11, minute: 30 } : later });
+    change(label, original);
+    if (label === "Repeat") expect(field("Repeat").value).toBe("day");
+    else expect(shown(field)).toEqual(["Bump every dep", "week", "fri", "11:30"]);
+    expect(save().disabled).toBe(true);
+    fireEvent.click(save());
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("takes the change in a model that is put back after it", () => {
+    const { save, again } = edit();
+    pick("haiku");
+    again(theirs);
+    pick("opus");
+    expect(screen.getByRole("button", { name: "Model sonnet" })).toBeTruthy();
+    expect(save().disabled).toBe(true);
+  });
+
+  it("puts a field back to the value it had when first changed, through more typing and a second change", () => {
+    const { onSave, change, save, again } = edit();
+    change("Task", "Bump the depsx");
+    again({ prompt: "Bump every dep" });
+    change("Task", "Bump the depsxy");
+    again({ prompt: "Bump every dep weekly" });
+    change("Task", "Bump the deps");
+    change("Time", "10:15");
+    fireEvent.click(save());
+    expect(onSave.mock.calls).toEqual([[{ model: "opus", prompt: "Bump every dep weekly", when: { every: "day", hour: 10, minute: 15 } }]]);
+  });
+
+  it("saves the first task when it is typed over a change the person had typed too", () => {
+    const { onSave, change, save, again } = edit();
+    change("Task", "Bump every dep");
+    again({ prompt: "Bump every dep" });
+    change("Task", "Bump the deps");
+    fireEvent.click(save());
+    expect(onSave.mock.calls).toEqual([[same]]);
+  });
+
+  it("forgets a day picked for Every week when the repeat is put back after the change", () => {
+    const { field, change, save, again } = edit();
+    change("Repeat", "week");
+    change("Day", "tue");
+    change("Repeat", "weekday");
+    again(theirs);
+    change("Repeat", "day");
+    expect(shown(field)).toEqual(["Bump every dep", "week", "fri", "11:30"]);
+    expect(save().disabled).toBe(true);
+  });
+
+  it("saves a Monday picked for a schedule that had no day", () => {
+    const { onSave, field, change, save, again } = edit();
+    change("Repeat", "week");
+    change("Day", "tue");
+    change("Day", "mon");
+    again(theirs);
+    expect(field("Day").value).toBe("mon");
+    fireEvent.click(save());
+    expect(onSave.mock.calls).toEqual([[{ ...theirs, when: { ...later, day: "mon" } }]]);
+  });
+
+  it("keeps the day picked when another field is typed in after both made the schedule weekly", () => {
+    const { onSave, change, save, again } = edit();
+    change("Repeat", "week");
+    change("Day", "tue");
+    again(theirs);
+    change("Time", "10:15");
+    fireEvent.click(save());
+    expect(onSave.mock.calls).toEqual([[{ ...theirs, when: { every: "week", day: "tue", hour: 10, minute: 15 } }]]);
+  });
 });
