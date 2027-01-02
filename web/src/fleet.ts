@@ -1,6 +1,6 @@
 import { limitsInEffect } from "./machineLimits";
 import type { AnyRecord, Capabilities, CliUpdate, FactoryStatus, HeldUp, HostSession, IssueKey, MachineStatus, ManualWorkspace, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
-import type { AccountRecord, Provider } from "./generated/wire";
+import type { AccountRecord, Provider, ReviewSession } from "./generated/wire";
 import { followCliRuns } from "./cliRuns";
 import { STUCK_AFTER_SECONDS } from "./generated/limits";
 import { atBuildingStep, gateWorkspace, inReview, issueUrl, parseRun, runParts, runWorkspace, shadowWorkspace, workspaceName } from "./factory";
@@ -171,6 +171,7 @@ export interface SessionView {
   said?: string;
   since?: number;
 }
+export type ReviewerView = SessionView & { review: ReviewSession };
 export interface ShellView {
   id: string;
   name: string;
@@ -184,7 +185,7 @@ export interface EndedSession {
   since?: number;
 }
 
-const providerOf = (s: { provider?: Provider }): { provider?: Provider } => (s.provider ? { provider: s.provider } : {});
+export const providerOf = (s: { provider?: Provider }): { provider?: Provider } => (s.provider ? { provider: s.provider } : {});
 
 const ranOf = (s: { ran_model?: string }): { ranModel?: string } => (s.ran_model ? { ranModel: s.ran_model } : {});
 
@@ -315,6 +316,7 @@ export interface WorkspaceView {
   projectId: string;
   sessions: SessionView[];
   shells: ShellView[];
+  reviewers?: ReviewerView[];
   setup?: string | null;
   ended?: EndedSession;
   factory?: FactoryRun;
@@ -404,6 +406,10 @@ function actingMachine(priority: string[], online: string[]): string | undefined
   return priority.find((id) => online.includes(id)) ?? [...online].sort()[0] ?? priority[0];
 }
 
+export const CHECKER = "checker";
+
+export const reviewerName = ({ persona, panel }: Pick<ReviewSession, "persona" | "panel">): string => (persona === CHECKER ? "Checker" : (panel?.find((p) => p.id === persona)?.name ?? persona));
+
 export function fleet(
   records: AnyRecord[],
   settings: SharedSettings,
@@ -427,7 +433,7 @@ export function fleet(
   const samplesByOwner = new Map<string, HeldSample>();
   const closed = new Set<string>();
   const opened = new Map<string, number>();
-  const liveSessions: { id: string; workspace: string; provider?: Provider; model: string; ran_model?: string; state: SessionState; terminal: string; name?: string | null; since?: number | null; conversation?: string; run?: string; version: number }[] = [];
+  const liveSessions: { id: string; workspace: string; provider?: Provider; model: string; ran_model?: string; state: SessionState; terminal: string; name?: string | null; since?: number | null; conversation?: string; run?: string; review?: ReviewSession; version: number }[] = [];
   const liveTerminals: { workspace: string; view: Omit<ShellView, "name"> }[] = [];
   const workspacesByOwner = new Map<string, { id: string; name: string; branch: string | null; base: string; project: string; projectId: string; setup: string | null }[]>();
 
@@ -479,15 +485,21 @@ export function fleet(
 
   const referenced = new Set<string>();
   const sessionsByWorkspace = new Map<string, typeof liveSessions>();
+  const reviewersIn = new Map<string, ((typeof liveSessions)[number] & { review: ReviewSession })[]>();
   const endedIn = new Map<string, (typeof liveSessions)[number]>();
   for (const s of liveSessions) {
     if (closed.has(s.terminal)) {
-      if (s.conversation && s.run === undefined) continue;
+      if (s.review || (s.conversation && s.run === undefined)) continue;
       const newest = endedIn.get(s.workspace);
       if (!newest || s.version > newest.version) endedIn.set(s.workspace, s);
       continue;
     }
     referenced.add(s.terminal);
+    if (s.review) {
+      const { review } = s;
+      reviewersIn.set(s.workspace, [...(reviewersIn.get(s.workspace) ?? []), { ...s, review }]);
+      continue;
+    }
     let list = sessionsByWorkspace.get(s.workspace);
     if (!list) {
       list = [];
@@ -522,7 +534,7 @@ export function fleet(
   const now = daemon.now ?? Date.now();
   const settledBy = new Map<string, SettledRecord[]>();
   for (const s of settledSessions(records, now)) {
-    if (!sessionEnded(s.state)) continue;
+    if (s.review || !sessionEnded(s.state)) continue;
     const list = settledBy.get(s.owner) ?? [];
     list.push(s);
     settledBy.set(s.owner, list);
@@ -545,23 +557,26 @@ export function fleet(
       const sessionNames = numbered(mine.map(modelName));
       const shells = byOpening(shellsOf.get(w.id) ?? [], (t) => t.id);
       const shellNames = numbered(shells.map((t) => shellWord(w, t.id)));
+      const viewed = (s: (typeof liveSessions)[number], name: string): SessionView => ({
+        id: s.id,
+        model: modelName(s),
+        ...providerOf(s),
+        ...ranOf(s),
+        name,
+        state: s.state,
+        terminal: s.terminal,
+        title: s.name || (briefs[s.id]?.title ?? undefined),
+        ...(s.name && { named: s.name }),
+        now: briefs[s.id]?.now ?? undefined,
+        said: briefs[s.id]?.said,
+        since: s.since ?? undefined,
+      });
+      const reviewers = byOpening(reviewersIn.get(w.id) ?? [], (s) => s.terminal).map((s) => ({ ...viewed(s, reviewerName(s.review)), review: s.review }));
       return {
         ...w,
-        sessions: mine.map((s, i) => ({
-          id: s.id,
-          model: modelName(s),
-          ...providerOf(s),
-          ...ranOf(s),
-          name: sessionNames[i],
-          state: s.state,
-          terminal: s.terminal,
-          title: s.name || (briefs[s.id]?.title ?? undefined),
-          ...(s.name && { named: s.name }),
-          now: briefs[s.id]?.now ?? undefined,
-          said: briefs[s.id]?.said,
-          since: s.since ?? undefined,
-        })),
+        sessions: mine.map((s, i) => viewed(s, sessionNames[i])),
         shells: shells.map((t, i) => ({ ...t, name: shellNames[i] })),
+        ...(reviewers.length > 0 && { reviewers }),
         ...endedOf(endedIn.get(w.id)),
       };
     }),
@@ -711,6 +726,10 @@ function locatedMap(machines: MachineView[]): Map<string, Located> {
             glyph: row.glyph,
           });
         }
+      }
+      for (const s of workspace.reviewers ?? []) {
+        const label = sessionLabel[s.state];
+        map.set(s.terminal, { machine, workspace, session: s.id, name: s.name, title: s.title, label, fullLabel: label, glyph: sessionGlyph[s.state] });
       }
     }
   }

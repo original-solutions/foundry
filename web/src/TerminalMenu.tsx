@@ -62,7 +62,7 @@ const RESUME = "session-resume";
 export const resumeKey = (session: string) => [RESUME, session];
 
 function resumedName(machines: MachineView[], session: string): string {
-  const live = machines.flatMap((m) => m.workspaces.flatMap((w) => w.sessions)).find((s) => s.id === session);
+  const live = machines.flatMap((m) => m.workspaces.flatMap((w) => [...w.sessions, ...(w.reviewers ?? [])])).find((s) => s.id === session);
   return settledIn(machines, session)?.session.name ?? live?.title ?? live?.name ?? "a session";
 }
 

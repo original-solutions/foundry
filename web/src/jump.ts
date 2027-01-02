@@ -205,7 +205,7 @@ export function destinations(machines: MachineView[], commands: Command[] = [], 
       }
       const title = `New shell in ${w.name}`;
       shells.push({ kind: "shell", key: `new-shell:${w.id}`, workspace: w.id, title, machine: machine.name, words: `${title} ${where}`, facets: place });
-      if (rows(w).length === 0) archives.push({ kind: "archive", key: `archive:${w.id}`, workspace: w, title: `Archive ${w.name}…`, machine: machine.name, words: where, facets: place });
+      if (rows(w).length === 0 && !w.reviewers) archives.push({ kind: "archive", key: `archive:${w.id}`, workspace: w, title: `Archive ${w.name}…`, machine: machine.name, words: where, facets: place });
     }
   }
   const done: Destination[] = commands.map((c) => ({ kind: "command", key: `command:${c.key}`, command: c, title: c.title, machine: "", words: `${c.title} ${c.also ?? ""}` }));

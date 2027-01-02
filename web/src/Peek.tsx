@@ -33,21 +33,22 @@ function TerminalPreview({ terminal, machines, read }: { terminal: string; machi
   const found = locate(machines, terminal);
   if (!found) return null;
   const away = found.machine.status === "offline";
-  const row = rows(found.workspace).find((r) => r.terminal === terminal)!;
-  const session = found.workspace.sessions.find((s) => s.terminal === terminal);
+  const reviewer = found.workspace.reviewers?.find((s) => s.terminal === terminal);
+  const row = rows(found.workspace).find((r) => r.terminal === terminal) ?? reviewer;
+  const session = reviewer ?? found.workspace.sessions.find((s) => s.terminal === terminal);
   return (
     <>
-      <Head state={found} since={away ? undefined : row.since} name={found.name} named={session?.named} workspace={found.workspace} machine={found.machine.name} many={machines.length > 1} />
+      <Head state={found} since={away ? undefined : row?.since} name={found.name} named={session?.named} workspace={found.workspace} machine={found.machine.name} many={machines.length > 1} />
       {session ? (
         <>
           {session.title && !session.named && <Said heading="Asked">“{session.title}”</Said>}
-          {row.now && (
+          {row?.now && (
             <Part heading="Now">
               <Now step={row.now} className="whitespace-normal" />
             </Part>
           )}
           {away ? null : <LastTurn key={session.id} session={session.id} glyph={found.glyph} asked={session.named ? undefined : session.title} read={read} />}
-          {row.said && (
+          {row?.said && (
             <Part heading={`${providerLabel(session.provider ?? "claude")} said`}>
               <p className="line-clamp-8 border-l-2 border-sky-400/40 pl-2 text-xs leading-[1.125rem] whitespace-pre-line text-neutral-300">{row.said.replace(/\n{2,}/g, "\n")}</p>
             </Part>
