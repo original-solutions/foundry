@@ -61,8 +61,8 @@ DATA=$DATA
 STATE
 }
 
-(cd "$ROOT" && cargo build --locked -q -p foundryd -p foundry-holder -p foundry-fake-agent)
 (cd "$ROOT/web" && node_modules/.bin/vite build --logLevel error)
+(cd "$ROOT" && cargo build --locked -q -p foundryd -p foundry-holder -p foundry-fake-agent)
 
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'; }
 

@@ -76,7 +76,8 @@ export function leaveOut(page: Page, { remove = [], blank = [], unlabel = [], un
     ({ remove, blank, unlabel, unfill }) => {
       const wrong: string[] = [];
       const find = (path: string) => {
-        const names = path.split(/(?<! )\/(?! )/);
+        const [, layers = path, nth = "1", count = "1"] = /^(.*)#(\d+) of (\d+)$/.exec(path) ?? [];
+        const names = layers.split(/(?<! )\/(?! )/);
         const up = names.at(-1) === "..";
         const matches = [
           ...document.querySelectorAll<HTMLElement>(
@@ -85,8 +86,8 @@ export function leaveOut(page: Page, { remove = [], blank = [], unlabel = [], un
         ];
         const outermost = matches.filter((layer) => !matches.some((other) => other !== layer && other.contains(layer)));
         const found = up ? outermost.flatMap((layer) => layer.parentElement ?? []) : outermost;
-        if (found.length !== 1) wrong.push(`${path}: ${found.length}`);
-        return found.length === 1 ? found[0]! : undefined;
+        if (found.length !== Number(count)) wrong.push(`${path}: ${found.length}`);
+        return found.length === Number(count) ? found[Number(nth) - 1] : undefined;
       };
       const removed = remove.map(find);
       const blanked = blank.map(find);
