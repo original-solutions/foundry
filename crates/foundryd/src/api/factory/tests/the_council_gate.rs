@@ -121,6 +121,8 @@ async fn a_projects_gate_takes_advises_once_the_council_can_answer_and_its_seats
 
 mod the_council_decides {
     use super::*;
+    use crate::factory::github::FakePull;
+    use crate::factory::github::fake::Op;
 
     const TIP: &str = "c0ffee";
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -396,17 +398,17 @@ mod the_council_decides {
         assert_eq!(answer["left"][0]["name"], json!("softfac0"));
     }
 
-    fn did(served: &Served, issue: u64, event: &str, data: Value) {
+    fn did_in(served: &Served, (repo, issue, attempt): (&str, u64, u32), event: &str, data: Value) {
         let mut store = served.store.lock().unwrap();
         let version = store.own_next_factory_version().unwrap();
         let run = foundry_proto::factory::RunEvent {
-            run: RunId::new(REPO, issue, 1).unwrap(),
+            run: RunId::new(repo, issue, attempt).unwrap(),
             generation: 1,
             ts: "2026-12-07T01:00:00.000Z".into(),
             ms: 0,
             event: event.into(),
             data,
-            cause: None,
+            cause: Some(json!({ "step": "gate", "reason": "test", "attempt": attempt })),
         };
         let record = FactoryRecord {
             owner: served.me,
@@ -416,25 +418,245 @@ mod the_council_decides {
         store.apply_factory(&record, served.me).unwrap();
     }
 
+    fn stepped(served: &Served, run: (&str, u64, u32), step: String) {
+        did_in(served, run, "step_changed", json!({ "step": step }));
+    }
+
+    fn opened(served: &Served, run: (&str, u64, u32), pr: u64) {
+        let url = format!("https://github.com/{}/pull/{pr}", run.0);
+        did_in(served, run, "pr_opened", json!({ "pr": pr, "url": url }));
+    }
+
+    fn left_a_finding(served: &Served, run: (&str, u64, u32), pr: u64) {
+        opened(served, run, pr);
+        let comment = format!("https://github.com/{}/pull/{pr}#issuecomment-77", run.0);
+        let step = format!("review-saved 2 open 1 3 {HEAD} 1 0 0 {comment} F1");
+        stepped(served, run, step);
+    }
+
+    fn passed(served: &Served, run: (&str, u64, u32), pr: u64) {
+        opened(served, run, pr);
+        let comment = format!("https://github.com/{}/pull/{pr}#issuecomment-77", run.0);
+        for step in [
+            format!("review-requested {} 1 {HEAD} {}", run.2, served.me),
+            format!("review-saved 1 done 1 5 {HEAD} 0 0 0 {comment}"),
+            "review-passed 1".to_owned(),
+            format!("gate-passed {HEAD} {}", run.2),
+        ] {
+            stepped(served, run, step);
+        }
+        let to = json!({ "from": "building", "to": "pr-open" });
+        did_in(served, run, "state_changed", to);
+    }
+
+    fn in_review(served: &Served, run: (&str, u64, u32), pr: u64) {
+        opened(served, run, pr);
+        stepped(
+            served,
+            run,
+            format!("review-requested {} 1 {HEAD} {}", run.2, served.me),
+        );
+    }
+
+    fn stopped(served: &Served, run: (&str, u64, u32), pr_end: Value) {
+        let data = json!({
+            "outcome": "stuck",
+            "total_ms": 1,
+            "gate_attempts": 1,
+            "review_cycles": null,
+            "pr_url": null,
+            "pr_end": pr_end,
+        });
+        did_in(served, run, "finished", data);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_question_lists_the_pull_requests_that_stay_with_review_gate() {
-        let served = ready(Some(CouncilGate::Advises)).await;
-        for (issue, pr) in [(5, 50), (6, 60), (4, 40)] {
-            let url = format!("https://github.com/{REPO}/pull/{pr}");
-            did(&served, issue, "pr_opened", json!({ "pr": pr, "url": url }));
+        let served = two(Some(CouncilGate::Advises), Some(CouncilGate::Advises)).await;
+        for (issue, pr) in [(5, 50), (4, 40)] {
+            left_a_finding(&served, (REPO, issue, 1), pr);
         }
-        for issue in [5, 4] {
-            let saved = format!(
-                "review-saved 2 open 1 3 {HEAD} 1 0 0 https://github.com/{REPO}/pull/50#issuecomment-77 F1"
-            );
-            did(&served, issue, "step_changed", json!({ "step": saved }));
-        }
+        opened(&served, (REPO, 6, 1), 60);
+        passed(&served, (REPO, 7, 1), 70);
+        in_review(&served, (REPO, 8, 1), 80);
+        left_a_finding(&served, (OTHER_REPO, 5, 1), 51);
+        passed(&served, (OTHER_REPO, 7, 1), 71);
+        in_review(&served, (OTHER_REPO, 8, 1), 81);
         let (status, answer) = served.get(PATH).await;
         assert_eq!(status, 200, "{answer}");
         assert_eq!(
             answer["projects"],
-            json!([{ "id": project_id(), "name": "softfac0", "open_finding": [40, 50] }])
+            json!([
+                {
+                    "id": project_id(),
+                    "name": "softfac0",
+                    "passed": [70],
+                    "open_finding": [40, 50],
+                    "in_review": [80],
+                },
+                {
+                    "id": other_project(),
+                    "name": "softfac1",
+                    "passed": [71],
+                    "open_finding": [51],
+                    "in_review": [81],
+                },
+            ])
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stopped_runs_pull_request_is_listed_for_its_finding_while_it_is_open() {
+        let served = ready(Some(CouncilGate::Advises)).await;
+        let mut merged = FakePull::new(41, "factory/41", HEAD);
+        merged.pull.open = false;
+        merged.pull.merged = true;
+        let mut closed = FakePull::new(42, "factory/42", HEAD);
+        closed.pull.open = false;
+        for pull in [FakePull::new(40, "factory/40", HEAD), merged, closed] {
+            served.hub.put_pull(REPO, pull);
+        }
+        for (issue, pr) in [(4, 40), (5, 41), (6, 42)] {
+            left_a_finding(&served, (REPO, issue, 1), pr);
+            stopped(&served, (REPO, issue, 1), Value::Null);
+        }
+        left_a_finding(&served, (REPO, 7, 1), 43);
+        stopped(&served, (REPO, 7, 1), json!("merged"));
+        let (status, answer) = served.get(PATH).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(
+            answer["projects"],
+            json!([{ "id": project_id(), "name": "softfac0", "open_finding": [40] }])
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stopped_runs_pull_request_github_does_not_answer_for_fails_the_question() {
+        let served = ready(Some(CouncilGate::Advises)).await;
+        let pull = FakePull::new(40, "factory/40", HEAD);
+        served.hub.put_pull(REPO, pull);
+        left_a_finding(&served, (REPO, 4, 1), 40);
+        stopped(&served, (REPO, 4, 1), Value::Null);
+        served.hub.fail(Op::PullRequest, usize::MAX);
+        let (status, answer) = served.get(PATH).await;
+        assert_eq!(status, 500, "{answer}");
+        let said = answer["error"].as_str().unwrap();
+        assert!(
+            said.starts_with("the pull requests of \"softfac0\" could not be read: "),
+            "{said}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_run_that_cannot_be_read_fails_the_question() {
+        let served = ready(Some(CouncilGate::Advises)).await;
+        let owner = MachineId::random();
+        let run = RunId::new(REPO, 4, 1).unwrap();
+        rusqlite::Connection::open(served._dir.path().join("foundry.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO factory_records (kind, id, owner, version, record)
+                 VALUES ('run_event', ?1, ?2, 1, '{\"kind\":\"run_event\",\"later\":true}')",
+                rusqlite::params![format!("{run}/{owner}/1"), owner.to_string()],
+            )
+            .unwrap();
+        let (status, answer) = served.get(PATH).await;
+        assert_eq!(status, 500, "{answer}");
+        let said = answer["error"].as_str().unwrap();
+        assert!(
+            said.starts_with("the pull requests of \"softfac0\" could not be read: "),
+            "{said}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_save_sent_again_answers_saved_and_saves_only_what_is_left() {
+        let served = two(Some(CouncilGate::Advises), Some(CouncilGate::Advises)).await;
+        let one = json!({ "projects": [project_id()] });
+        for _ in 0..2 {
+            let (status, answer) = served.post(PATH, Some(one.clone())).await;
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["saved"], json!(true), "{answer}");
+        }
+        a_file(&served, REPO, "  review_gate: false\n");
+        let both = json!({ "projects": [project_id(), other_project()] });
+        let (status, answer) = served.post(PATH, Some(both)).await;
+        assert_eq!(status, 200, "{answer}");
+        for id in [project_id(), other_project()] {
+            let held = all_of(&served).project_factory[&id].council_gate;
+            assert_eq!(held, Some(CouncilGate::Decides), "{id}");
+        }
+    }
+
+    fn while_it_reads_github(
+        served: &Served,
+        change: impl FnOnce(&mut ProjectFactory) + Send + 'static,
+    ) {
+        let store = served.store.clone();
+        served.hub.before(Op::BranchTip, move |_| {
+            let mut store = store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            change(settings.project_factory.get_mut(&project_id()).unwrap());
+            store.apply_settings(settings).unwrap();
+        });
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_value_saved_while_it_reads_github_is_not_written_back() {
+        let served = ready(Some(CouncilGate::Advises)).await;
+        while_it_reads_github(&served, |held| {
+            held.on = true;
+            held.paused = true;
+        });
+        let body = json!({ "projects": [project_id()] });
+        let (status, answer) = served.post(PATH, Some(body)).await;
+        assert_eq!(status, 200, "{answer}");
+        let held = all_of(&served).project_factory[&project_id()].clone();
+        assert_eq!(
+            (held.on, held.paused, held.council_gate),
+            (true, true, Some(CouncilGate::Decides))
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_gate_turned_off_while_it_reads_github_refuses_the_save() {
+        let words = "The council can decide only for a project it advises on. \
+                     Choose Advises for softfac0 first.";
+        for (path, body) in [
+            (path(), decides()),
+            (PATH.to_owned(), Some(json!({ "projects": [project_id()] }))),
+        ] {
+            let served = ready(Some(CouncilGate::Advises)).await;
+            while_it_reads_github(&served, |held| held.council_gate = Some(CouncilGate::Off));
+            let (status, answer) = served.post(&path, body).await;
+            assert_eq!(status, 422, "{path} answered {answer}");
+            assert_eq!(answer["error"], json!(words), "{path}");
+            assert_eq!(answer["field"], json!("council_gate"), "{path}");
+            assert_eq!(gate_of(&served), Some(CouncilGate::Off), "{path}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_projects_page_on_another_machine_has_the_coordinator_read_the_file() {
+        let url = format!("https://github.com/{REPO}");
+        let fleet = fleet(2, &url, holding(Some(CouncilGate::Advises))).await;
+        for served in &fleet {
+            members_answer(served);
+            seats_ready(served);
+        }
+        a_file(&fleet[0], REPO, "  review_gate: true\n  review: council\n");
+        let (status, answer) = fleet[1].post(&path(), decides()).await;
+        assert_eq!(status, 422, "{answer}");
+        assert_eq!(
+            answer["error"],
+            json!("The council cannot decide for softfac0: its .dw/config.yml sets review.")
+        );
+        assert_eq!(gate_of(&fleet[0]), Some(CouncilGate::Advises));
+        a_file(&fleet[0], REPO, "  review_gate: true\n");
+        let (status, answer) = fleet[1].post(&path(), decides()).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(gate_of(&fleet[0]), Some(CouncilGate::Decides));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

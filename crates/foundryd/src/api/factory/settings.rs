@@ -19,7 +19,7 @@ use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
-use super::decides::{council_ready, not_advising, out_of_reach};
+use super::decides::{council_ready, not_advising, out_of_reach, still_advises};
 use super::{
     ProjectFactorySaved, View, Written, one_word, one_word_rule, read, read_fields, to_json,
 };
@@ -681,6 +681,11 @@ pub(super) async fn project_factory(
             return Err(unprocessable_field(why, rules::field::DIRECTOR_RESPONSES));
         }
     }
+    let reading_logins = match factory.logins.is_empty() {
+        true => &held.logins,
+        false => &factory.logins,
+    }
+    .clone();
     if !factory.merge_queue.is_off() && factory.merge_queue != held.merge_queue {
         let refused = |why: String| unprocessable_field(why, rules::field::MERGE_QUEUE);
         if let Some(why) = entry::waits_for(&waits_for(&view, MERGE_QUEUE_SINCE).await?) {
@@ -690,11 +695,7 @@ pub(super) async fn project_factory(
         if let Some(answer) = view.at_coordinator(&headers, &path, &body).await? {
             return Ok(answer);
         }
-        let logins = match factory.logins.is_empty() {
-            true => held.logins.clone(),
-            false => factory.logins.clone(),
-        };
-        match queue_cannot_run(&view, &held_project.repo, logins).await? {
+        match queue_cannot_run(&view, &held_project.repo, reading_logins.clone()).await? {
             QueueRuns::Yes => {}
             QueueRuns::No(why) => return Err(refused(entry::refused(&why))),
             QueueRuns::Unread => return Err(refused(entry::refused(entry::PROJECT_UNREAD))),
@@ -705,11 +706,7 @@ pub(super) async fn project_factory(
         if let Some(answer) = view.at_coordinator(&headers, &path, &body).await? {
             return Ok(answer);
         }
-        let logins = match factory.logins.is_empty() {
-            true => held.logins.clone(),
-            false => factory.logins.clone(),
-        };
-        if let Some(why) = out_of_reach(&view, held_project, logins).await? {
+        if let Some(why) = out_of_reach(&view, held_project, reading_logins).await? {
             return Err(unprocessable_field(why, rules::field::COUNCIL_GATE));
         }
     }
@@ -781,6 +778,9 @@ pub(super) async fn project_factory(
         ));
     }
     view.readable().await?;
+    if now_decides {
+        still_advises(&view, project).await?;
+    }
     let stamp = view
         .edit(Edit::SetProjectFactory {
             project,

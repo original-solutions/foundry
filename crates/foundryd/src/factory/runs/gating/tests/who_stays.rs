@@ -415,7 +415,11 @@ mod the_council_decides {
     }
 
     fn for_reason(because: KeptBecause) -> Option<KeptPull> {
-        Some(KeptPull { pr: 12, because })
+        Some(KeptPull {
+            pr: 12,
+            because,
+            left: false,
+        })
     }
 
     #[test]
@@ -461,6 +465,60 @@ mod the_council_decides {
     fn a_later_attempt_is_kept_for_the_finding_the_attempt_before_left() {
         let flow = left_with_a_review_gate_finding().second_run(HEAD);
         assert_eq!(kept(&flow), for_reason(KeptBecause::OpenFinding));
+    }
+
+    fn left_to_the_next() -> Option<KeptPull> {
+        for_reason(KeptBecause::OpenFinding).map(|kept| KeptPull { left: true, ..kept })
+    }
+
+    fn stopped(flow: &Flow) {
+        flow.rig.write(
+            &flow.run,
+            Event::Finished {
+                outcome: crate::factory::ledger::events::Outcome::Stuck,
+                total_ms: 1,
+                gate_attempts: 1,
+                review_cycles: None,
+                pr_url: None,
+                pr_end: None,
+            },
+        );
+    }
+
+    #[test]
+    fn a_stopped_run_leaves_its_finding_to_the_next_attempt() {
+        let flow = left_with_a_review_gate_finding();
+        stopped(&flow);
+        assert_eq!(kept(&flow), left_to_the_next());
+        let flow = left_with_a_review_gate_finding();
+        let ids = open_ids(&flow);
+        ruled_wrong(&flow, &ids);
+        stopped(&flow);
+        assert_eq!(kept(&flow), None);
+    }
+
+    #[test]
+    fn a_stopped_run_review_gate_passed_or_was_reviewing_is_not_kept() {
+        let mut flow = starts_at(CouncilGate::Advises);
+        flow.gate_passes();
+        flow.until("review-session-started ", 0);
+        stopped(&flow);
+        assert_eq!(kept(&flow), None);
+        let mut flow = starts_at(CouncilGate::Advises);
+        flow.gate_passes();
+        assert_eq!(ends_review_gate(&mut flow, 0), GateStep::Passed { pr: 12 });
+        stopped(&flow);
+        assert_eq!(kept(&flow), None);
+    }
+
+    #[test]
+    fn an_attempt_with_no_pull_request_yet_is_kept_for_the_one_before() {
+        let flow = left_with_a_review_gate_finding();
+        stopped(&flow);
+        let ctx = flow.rig.ctx();
+        let next = RunId::new(flow.run.repo(), flow.run.issue(), flow.run.attempt() + 1).unwrap();
+        let kept = kept_by_review_gate(&History::of(&ctx), &next, &[]).unwrap();
+        assert_eq!(kept, left_to_the_next());
     }
 
     #[test]

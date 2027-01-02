@@ -2727,6 +2727,17 @@ describe("SettingsProjects setting access", () => {
         expect(screen.queryByRole("dialog")).toBeNull();
       });
 
+      it("says why the daemon refused and keeps the change", async () => {
+        const why = "foundry's .dw/config.yml sets review.";
+        const { shown } = await ask({ projects: [asked] }, json(422, { error: why, field: "council_gate" }));
+        const agree = within(shown).getByRole<HTMLButtonElement>("button", { name: "Let Council decide" });
+        await waitFor(() => expect(agree.disabled).toBe(false));
+        await act(async () => fireEvent.click(agree));
+        expect((await screen.findAllByText(why)).length).toBeGreaterThan(0);
+        expect(control("foundry", "Council review")!.value).toBe("decides");
+        expect(within(bar()!).getByRole("button", { name: "Save 1 change" })).toBeDefined();
+      });
+
       it("cannot be confirmed for a project it cannot be chosen for", async () => {
         const { shown } = await ask({ projects: [], left: [{ id: "p2", name: "foundry", why: "foundry has no review." }] });
         expect(await within(shown).findByText("foundry has no review.")).toBeDefined();

@@ -182,14 +182,14 @@ Every other pull request gets its next review from the council alone. A council 
 
 **Decides** is never a default. On this page it changes each project the council advises on, as that project's own value. A project the council cannot decide for stays as it is: one whose `.dw/config.yml` sets `review` or cannot be read, and one with no review. To change one project, use **Council review** in [Projects](#projects).
 
-While the council decides for a project, the page says **Council is the only gate** and names it. To go back, set **Council review** to **Off** or **Advises** in Projects. A change on this page does not reach a project with a value of its own.
+While the council decides for a project, the page says **Council is the only gate** and names it. A project whose `.dw/config.yml` has since set `review` to something else, or turned its review off, follows its file, so the page does not name it. To go back, set **Council review** to **Off** or **Advises** in Projects. A change on this page does not reach a project with a value of its own.
 
 A gate that is on stays on when something it needs goes missing. The page then says so, with the account or agent that is missing:
 
 - `Council cannot answer questions. This gate stays on until you turn it off.`
 - `No machine can run these seats, so no review can start.`
 
-The switch sets the default. It reaches each project that reviews its pull requests with `review_gate: true`. Where a project's own value differs from the default, the page names the project, such as `On shop it is off.`, and **Projects** beside it opens **Settings → Projects**, where you open that project. To give one project its own value, use **Council review** in [Projects](#override-a-default-for-one-project).
+**Off** and **Advises** set the default. It reaches each project that reviews its pull requests with `review_gate: true`. Where a project's own value differs from the default, the page names the project, such as `On shop it is off.`, and **Projects** beside it opens **Settings → Projects**, where you open that project. To give one project its own value, use **Council review** in [Projects](#override-a-default-for-one-project).
 
 ### Lenses
 

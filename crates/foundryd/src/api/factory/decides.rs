@@ -6,7 +6,7 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use foundry_proto::factory::{Follows, ProjectFactory};
-use foundry_proto::ids::ProjectId;
+use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::{CouncilGate, Edit, KeptFactory, Project, SharedSettings};
 use futures::future::{join_all, try_join_all};
 use serde::{Deserialize, Serialize};
@@ -15,12 +15,14 @@ use super::{View, ledger_here, read, to_json};
 use crate::api::council_settings::refuse_until_ready;
 use crate::api::{ApiError, blocking, carry, on_store, parse_id, unprocessable_field};
 use crate::factory::config;
+use crate::factory::github::CodeHost;
 use crate::factory::github_repo;
-use crate::factory::ledger::list::unfinished_events;
-use crate::factory::runs::RunError;
+use crate::factory::ledger::list::standing_events;
 use crate::factory::runs::gating::{KeptBecause, KeptPull, kept_by_review_gate};
 use crate::factory::runs::question::History;
 use crate::factory::vims::rules;
+use crate::sessions::account_choice::listed_name;
+use crate::sync::call::{Answer, CallError};
 
 const PATH: &str = "/api/council/decides";
 
@@ -28,6 +30,9 @@ const READ: &str = "/api/council/decides/read";
 
 const NOT_HERE: &str = "this machine no longer acts as coordinator, so nothing was read; send it \
                         again";
+
+const NOT_SAVED: &str = "this machine no longer acts as coordinator, so nothing was saved; send \
+                         it again";
 
 #[derive(Deserialize)]
 pub(super) struct Of {
@@ -122,11 +127,7 @@ pub(super) async fn out_of_reach(
     let read = blocking(move || {
         let repo = repo?;
         let hosts = github.as_ref().and_then(|github| github(&repo, &logins))?;
-        let branch = hosts.code.default_branch(&repo).ok()?;
-        let tip = hosts.code.branch_tip(&repo, &branch).ok()?;
-        config::read_at(&*hosts.code, &repo, &branch, &tip)
-            .ok()?
-            .ok()
+        config::read_default(&*hosts.code, &repo).ok()?.ok()
     })
     .await?;
     let name = &project.name;
@@ -149,6 +150,12 @@ fn logins_of(settings: &SharedSettings, project: ProjectId) -> Vec<String> {
     held.map(|held| held.logins.clone()).unwrap_or_default()
 }
 
+fn still_open<G: CodeHost + ?Sized>(code: &G, repo: &str, pr: u64) -> Result<bool, String> {
+    let read = code.pull_request(repo, pr);
+    let read = read.map_err(|fault| fault.to_string())?;
+    Ok(read.is_some_and(|pull| pull.open))
+}
+
 async fn kept(
     view: &View,
     settings: &SharedSettings,
@@ -156,6 +163,8 @@ async fn kept(
 ) -> Result<DecidesFor, ApiError> {
     let ledger = ledger_here(view, 0);
     let store = view.store.clone();
+    let github = view.github.clone();
+    let logins = logins_of(settings, project.id);
     let repo = github_repo(&project.repo).unwrap_or_default();
     let director = settings
         .project_factory
@@ -168,12 +177,24 @@ async fn kept(
             repo: &repo,
             director: &director,
         };
-        unfinished_events(&store, &repo)
-            .map_err(|fault| fault.to_string())?
-            .iter()
-            .filter_map(|(run, events)| kept_by_review_gate(&history, run, events).transpose())
-            .collect::<Result<Vec<KeptPull>, RunError>>()
-            .map_err(|fault| fault.to_string())
+        let mut pulls: Vec<KeptPull> = Vec::new();
+        for (run, events) in standing_events(&store, &repo).map_err(|fault| fault.to_string())? {
+            let kept = kept_by_review_gate(&history, &run, &events);
+            pulls.extend(kept.map_err(|fault| fault.to_string())?);
+        }
+        if !pulls.iter().any(|kept| kept.left) {
+            return Ok(pulls);
+        }
+        let Some(hosts) = github.as_ref().and_then(|github| github(&repo, &logins)) else {
+            return Err("GitHub cannot be read from here".to_owned());
+        };
+        let mut open = Vec::new();
+        for kept in pulls {
+            if !kept.left || still_open(&*hosts.code, &repo, kept.pr)? {
+                open.push(kept);
+            }
+        }
+        Ok(open)
     })
     .await?;
     let pulls = match read {
@@ -232,10 +253,7 @@ async fn answer_for(view: &View, headers: &HeaderMap, asked: Asked) -> Result<Re
         carry::acting_elsewhere(&view.coordinator, &view.peers, headers, NOT_HERE).await?;
     if let Some(acting) = elsewhere {
         let body = to_json(&asked)?.to_string();
-        let sent = view
-            .carry_to(acting, READ, Some("application/json"), body.as_bytes())
-            .await;
-        return Ok(sent);
+        return carried(view, acting, READ, body.as_bytes()).await;
     }
     let settings = on_store(&view.store, |store| store.settings()).await?;
     let (projects, left): (Vec<&Project>, Vec<DecidesNotFor>) = match asked.project {
@@ -298,8 +316,10 @@ pub(super) async fn decide_for(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let chosen: Chosen = read(&body)?;
-    if let Some(answer) = view.at_coordinator(&headers, PATH, &body).await? {
-        return Ok(answer);
+    let elsewhere =
+        carry::acting_elsewhere(&view.coordinator, &view.peers, &headers, NOT_SAVED).await?;
+    if let Some(acting) = elsewhere {
+        return carried(&view, acting, PATH, &body).await;
     }
     let settings = on_store(&view.store, |store| store.settings()).await?;
     let mut projects: Vec<&Project> = Vec::new();
@@ -316,6 +336,10 @@ pub(super) async fn decide_for(
         return Err(refused(
             "Name at least one project for the council to decide for.".to_owned(),
         ));
+    }
+    projects.retain(|project| !already_decides(&settings, project.id));
+    if projects.is_empty() {
+        return answer_saved(&view).await;
     }
     if let Some(why) = projects
         .iter()
@@ -336,23 +360,86 @@ pub(super) async fn decide_for(
     view.readable().await?;
     let mut saved: Vec<&str> = Vec::new();
     for project in projects {
-        let held = settings.project_factory.get(&project.id).cloned();
-        let edit = Edit::SetProjectFactory {
-            project: project.id,
-            factory: ProjectFactory {
-                council_gate: Some(CouncilGate::Decides),
-                ..held.unwrap_or_default()
-            },
-            fields: Vec::new(),
-            keeps: ALL_BUT_THE_GATE,
-        };
-        if let Err(fault) = view.edit(edit).await {
+        if let Err(fault) = save_for(&view, project.id).await {
             return Err(after(fault, &saved, &project.name));
         }
         saved.push(&project.name);
     }
-    view.answer(to_json(&CouncilDecidesSaved { saved: true })?)
+    answer_saved(&view).await
+}
+
+async fn answer_saved(view: &View) -> Result<Response, ApiError> {
+    view.answer_made(to_json(&CouncilDecidesSaved { saved: true })?)
         .await
+}
+
+pub(super) fn already_decides(settings: &SharedSettings, project: ProjectId) -> bool {
+    let held = settings.project_factory.get(&project);
+    held.is_some_and(|held| held.council_gate == Some(CouncilGate::Decides))
+}
+
+pub(super) async fn still_advises(
+    view: &View,
+    id: ProjectId,
+) -> Result<Option<SharedSettings>, ApiError> {
+    let now = on_store(&view.store, |store| store.settings()).await?;
+    if already_decides(&now, id) {
+        return Ok(None);
+    }
+    let Some(project) = now.project(id) else {
+        return Err(ApiError::NotFound(format!("no project {id} here")));
+    };
+    match not_advising(&now, project) {
+        Some(why) => Err(refused(why)),
+        None => Ok(Some(now)),
+    }
+}
+
+async fn save_for(view: &View, project: ProjectId) -> Result<(), ApiError> {
+    let Some(now) = still_advises(view, project).await? else {
+        return Ok(());
+    };
+    let held = now.project_factory.get(&project).cloned();
+    view.edit(Edit::SetProjectFactory {
+        project,
+        factory: ProjectFactory {
+            council_gate: Some(CouncilGate::Decides),
+            ..held.unwrap_or_default()
+        },
+        fields: Vec::new(),
+        keeps: ALL_BUT_THE_GATE,
+    })
+    .await
+    .map(drop)
+}
+
+async fn carried(
+    view: &View,
+    acting: MachineId,
+    path: &str,
+    body: &[u8],
+) -> Result<Response, ApiError> {
+    let settings = on_store(&view.store, |store| store.settings()).await?;
+    let name = listed_name(&settings, acting).unwrap_or_else(|| acting.to_string());
+    let sent = view
+        .peers
+        .call(acting, path, Some("application/json"), body)
+        .await;
+    answer_of(sent, &name)
+}
+
+fn answer_of(sent: Result<Answer, CallError>, name: &str) -> Result<Response, ApiError> {
+    match sent {
+        Ok(answer) if carry::untaken(&answer) => Err(ApiError::Rejected(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!(
+                "{name} runs an older Foundry, which cannot make the council the only gate: \
+                 update {name}"
+            ),
+        )),
+        Ok(answer) => Ok(carry::answered(answer)),
+        Err(refused) => Ok(carry::not_carried(&refused)),
+    }
 }
 
 const ALL_BUT_THE_GATE: KeptFactory = KeptFactory {
@@ -395,5 +482,36 @@ fn after(fault: ApiError, saved: &[&str], stopped_at: &str) -> ApiError {
             ApiError::Rejected(status, format!("{done}: {message}"))
         }
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::response::IntoResponse;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    async fn told(status: u16, body: &Value) -> (u16, Value) {
+        let sent = Answer {
+            status,
+            body: Bytes::from(body.to_string()),
+        };
+        let answer = answer_of(Ok(sent), "foundry-w1").unwrap_or_else(IntoResponse::into_response);
+        let status = answer.status().as_u16();
+        let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+        (status, serde_json::from_slice(&body.unwrap()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_coordinator_too_old_to_serve_the_question_is_named_with_what_to_do() {
+        let older = json!({ "error": "not taken", "reason": "not_carried" });
+        let (status, body) = told(400, &older).await;
+        assert_eq!(status, 503);
+        let why = "foundry-w1 runs an older Foundry, which cannot make the council the only \
+                   gate: update foundry-w1";
+        assert_eq!(body["error"], json!(why));
+        let refused = json!({ "error": "no", "field": "council_gate" });
+        assert_eq!(told(422, &refused).await, (422, refused));
     }
 }

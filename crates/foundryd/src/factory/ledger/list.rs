@@ -10,7 +10,7 @@
 //! The runner's progress read (`runner/progress.ts`, `Seen`) is not ported yet; the few facts
 //! of it a listing needs are read here, by the runner's rules.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use foundry_proto::factory::{IssueKey, RunEvent, RunId};
@@ -251,6 +251,39 @@ pub fn unfinished_events(
     repo: &str,
 ) -> Result<Vec<(RunId, Vec<RunEvent>)>, StoreError> {
     Ok(runs_with_events(store, repo)?.events)
+}
+
+pub fn standing_events(
+    store: &Mutex<Store>,
+    repo: &str,
+) -> Result<Vec<(RunId, Vec<RunEvent>)>, StoreError> {
+    let (ids, finished) = {
+        let st = lock(store);
+        (
+            st.runs_of(repo)?,
+            st.runs_with_event(repo, names::FINISHED)?,
+        )
+    };
+    let mut latest: BTreeMap<IssueKey, u32> = BTreeMap::new();
+    for id in &ids {
+        let held = latest.entry(id.issue()).or_default();
+        *held = (*held).max(id.attempt());
+    }
+    let mut standing = Vec::new();
+    for id in ids {
+        if finished.contains(&id) && latest.get(&id.issue()) != Some(&id.attempt()) {
+            continue;
+        }
+        let held = events(&lock(store), &id)?;
+        if !held.iter().any(ended_its_pull_request) {
+            standing.push((id, held));
+        }
+    }
+    Ok(standing)
+}
+
+fn ended_its_pull_request(event: &RunEvent) -> bool {
+    event.event == names::FINISHED && !event.data["pr_end"].is_null()
 }
 
 fn not_finished(store: &Store, ids: Vec<RunId>, repo: &str) -> Result<Vec<RunId>, StoreError> {
@@ -606,6 +639,46 @@ mod tests {
     /// A run event row of `id` by `owner` whose record is not JSON at all.
     fn damaged_run(dir: &Path, id: &RunId, owner: MachineId) {
         raw_run(dir, id, owner, "not json");
+    }
+
+    fn standing_ids(store: &Mutex<Store>) -> Vec<RunId> {
+        let standing = standing_events(store, "rawphp/softfac").unwrap();
+        standing.into_iter().map(|(id, _)| id).collect()
+    }
+
+    fn ended(store: &Arc<Mutex<Store>>, id: &RunId, pr_end: Option<PrEnd>) {
+        let finished = Event::Finished {
+            outcome: Outcome::Stuck,
+            total_ms: 1,
+            gate_attempts: 1,
+            review_cycles: None,
+            pr_url: None,
+            pr_end,
+        };
+        at(store, T0).write(id, &finished, &test_cause()).unwrap();
+    }
+
+    #[test]
+    fn a_stopped_run_stands_until_a_later_attempt_or_its_pull_requests_end() {
+        let (_dir, store) = open_store();
+        let second = rid(1, "rawphp/softfac", 2);
+        for id in [&softfac(1), &second, &softfac(2), &softfac(3), &softfac(4)] {
+            run_at(&store, id, T0, Some(State::Building), false, true);
+        }
+        ended(&store, &softfac(1), None);
+        ended(&store, &softfac(2), None);
+        ended(&store, &softfac(3), Some(PrEnd::Merged));
+        let mut standing = standing_ids(&store);
+        standing.sort_by_key(|id| (id.issue(), id.attempt()));
+        assert_eq!(standing, [second, softfac(2), softfac(4)]);
+    }
+
+    #[test]
+    fn a_run_that_cannot_be_read_fails_the_whole_read_of_the_standing_runs() {
+        let (dir, store) = open_store();
+        run_at(&store, &softfac(1), T0, Some(State::Building), false, true);
+        unreadable_run(dir.path(), &softfac(2));
+        assert!(standing_events(&store, "rawphp/softfac").is_err());
     }
 
     fn info(id: RunId, state: Option<State>, confirmed: bool) -> RunInfo {

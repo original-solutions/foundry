@@ -13,9 +13,11 @@ Amends [ADR 0195](0195-the-council-s-members-lenses-and-gate-are-stored-before-t
 - `GET /api/council/decides` says what would change before anything is saved: each project the council can decide for, with the pull requests review-gate passed, those with an open finding and those it is gating or reviewing. With `?project=` it answers for one, and says why when it cannot be chosen. Without it, a project the council does not advise on is left out with no reason. A machine that does not coordinate asks the coordinator through `POST /api/council/decides/read`, because a call carried between machines is always a `POST`.
 - `POST /api/council/decides` names the projects and sets `decides` on each as its own value. It makes every check again and saves nothing when one fails. The saves are one edit per project, so a fault between two leaves the first saved, and the error names the projects that changed.
 - The default never takes `decides`. A save of one project's settings takes it under the same checks, and a save that sends back a `decides` already stored is not checked.
-- What the person confirms is the list of projects, not the list of pull requests. A pull request that moves between the two requests still stays with the reviewer [ADR 0209](0209-the-factory-follows-the-council-s-gate.md) gives it, because one function, `with_its_reviewer`, answers both.
+- What the person confirms is the list of projects, not the list of pull requests. A pull request that moves between the two requests still stays with the reviewer [ADR 0209](0209-the-factory-follows-the-council-s-gate.md) gives it. `with_its_reviewer` decides who reviews it, and `kept_by_review_gate` builds the list from the same ledger. The two must agree, and the test `every_pull_request_listed_is_one_that_stays_and_no_other` checks that they do.
+- A run that stopped and left review-gate a finding still counts while its pull request is open on GitHub, until a later attempt opens its own. A run that cannot be read, or a pull request GitHub does not answer for, fails the whole question, so the list is never short without saying so.
+- Repeating a `POST` is safe: a project that already decides is left as it is.
 - A project whose file cannot be read is refused, because its `review` key could be there.
-- No new protocol constant. A machine at `COUNCIL_GATE_SINCE` already obeys all three values.
+- No new protocol constant. A machine at `COUNCIL_GATE_SINCE` already obeys all three values. An older coordinator does not serve these routes, so the machine that asks answers 503 and says to update it.
 
 ## Consequences
 

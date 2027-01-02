@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useRef, useState, type FC } from "react";
 import { PlusIcon } from "./accountIcons";
@@ -10,13 +10,14 @@ import { saveCouncil, saveDecides, type CouncilBody, type LensSent } from "./cou
 import { fillButton, FlowSide, GateNotice, GatePicker, GateSaved, HowReviewsWork, LensLibrary, narrowButton, outlineButton, seatColumns, SeatNarrowRow, SeatTableRow, type SeatView } from "./gateParts";
 import { DecidesDialog } from "./DecidesDialog";
 import { allSeats, backToClaude, diversityOf, draftsOf, inWords, isBuiltIn, seatChanges, seatMissing, seatsNow, seatsSent, type SeatDraft } from "./gateSeats";
+import type { FactoryConfig } from "./generated/rest";
 import type { CouncilGate, CouncilLens, CouncilSettings } from "./generated/wire";
 import { plural } from "./labels";
 import { useLanding } from "./landing";
 import { LensDialog } from "./LensDialog";
 import { useWidth } from "./media";
 import { accentLink, Alert, card, gateWords, heading, narrowHeading, providerBar, small, type Fleet } from "./memberParts";
-import { useFactoryConfig } from "./ProjectFactoryConfig";
+import { factoryConfigQuery, useFactoryConfig } from "./ProjectFactoryConfig";
 import { useLeaveGuard } from "./ReviewBar";
 import { newSeat, SeatDialog } from "./SeatDialog";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
@@ -56,9 +57,11 @@ interface Draft {
 
 const stored = (rows: SeatRow[]) => JSON.stringify(rows.map(({ lens, seat }) => [lens, seat]));
 
+const overridesDecides = (file: FactoryConfig | undefined) => !!file && file.review !== "council" && (!!file.review_set || file.review === "off");
+
 function Unseated({ project, name, decides, lenses }: { project: string; name: string; decides: boolean; lenses: string[] }) {
   const { data } = useFactoryConfig(project);
-  if (!data || (data.review !== "council" && (!decides || data.review_set || data.review === "off"))) return null;
+  if (!data || (data.review !== "council" && (!decides || overridesDecides(data)))) return null;
   return lenses.map((lens) => (
     <GateNotice key={lens} tone="warn" title={`No seat checks ${lens.toLowerCase()}. ${name} can merge without it.`} className="mt-3 items-center" />
   ));
@@ -84,7 +87,9 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
   const gate: CouncilGate = saved.gate ?? "off";
   const on = gate !== "off";
 
-  const deciding = state.settings.projects.filter((project) => state.settings.project_factory?.[project.id]?.council_gate === "decides");
+  const choseDecides = state.settings.projects.filter((project) => state.settings.project_factory?.[project.id]?.council_gate === "decides");
+  const files = useQueries({ queries: choseDecides.map((project) => factoryConfigQuery(project.id)) });
+  const deciding = choseDecides.filter((_, at) => !overridesDecides(files[at]?.data));
   const running = on || deciding.length > 0;
   const queries = useQueryClient();
 

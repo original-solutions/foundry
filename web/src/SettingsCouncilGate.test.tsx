@@ -330,6 +330,34 @@ describe("the Council Review Gate page", () => {
       expect(screen.getByText(/Council makes the final decision on foundry\. Review Gate makes it elsewhere\./)).toBeDefined();
     });
 
+    const inFile = (answer: object, id = "p-1"): Record<string, Reply> => ({ [`GET /api/projects/${id}/factory-config`]: () => json(200, { text: "", head: "h", branch: "main", errors: [], ...answer }) });
+
+    it.each([
+      ["sets Review Gate", { review: "review-gate", review_set: true }],
+      ["sets a shadow review", { review: "shadow", review_set: true }],
+      ["sets no review", { review: "off" }],
+    ])("does not say so of a project whose file %s", async (_, answer) => {
+      const own = { council_gate: "decides" } as const;
+      await show({ ...projects({ "p-1": own, "p-3": own }), routes: { ...inFile(answer), ...inFile({ review: "council" }, "p-3") } });
+      await waitFor(() => expect(screen.getByRole("region", { name: "Council is the only gate" }).textContent).toContain("On site."));
+      expect(screen.getByText(/Council makes the final decision on site\. Review Gate makes it elsewhere\./)).toBeDefined();
+    });
+
+    it("has no such panel where the file of the only project overrides its value", async () => {
+      await show({ ...projects({ "p-1": { council_gate: "decides" } }), routes: inFile({ review: "review-gate", review_set: true }) });
+      await waitFor(() => expect(screen.queryByText("Council is the only gate")).toBeNull());
+      expect(screen.getByText(/Review Gate makes the final decision\./)).toBeDefined();
+    });
+
+    it.each([
+      ["sets Council too", { review: "council", review_set: true }],
+      ["was read before the value changed", { review: "shadow" }],
+    ])("still says so where the file %s", async (_, answer) => {
+      await show({ ...projects({ "p-1": { council_gate: "decides" } }), routes: inFile(answer) });
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(screen.getByRole("region", { name: "Council is the only gate" }).textContent).toContain("On foundry.");
+    });
+
     it("says it while the default is off too", async () => {
       await show(projects({ "p-1": { council_gate: "decides" } }, { members }));
       expect(screen.getByRole("region", { name: "Council is the only gate" })).toBeDefined();

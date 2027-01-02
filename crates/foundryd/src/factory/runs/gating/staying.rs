@@ -3,6 +3,7 @@ use foundry_proto::factory::{RunEvent, RunId};
 use super::{Log, passed_by};
 use crate::factory::config::{ProjectConfig, Review};
 use crate::factory::council::Record;
+use crate::factory::ledger::events::names;
 use crate::factory::ledger::steps::{CouncilKind, Step};
 use crate::factory::runs::progress::{read_progress, step_text};
 use crate::factory::runs::question::{self, FindingIds, History};
@@ -73,6 +74,7 @@ pub(crate) enum KeptBecause {
 pub(crate) struct KeptPull {
     pub pr: u64,
     pub because: KeptBecause,
+    pub left: bool,
 }
 
 pub(crate) fn kept_by_review_gate(
@@ -80,10 +82,19 @@ pub(crate) fn kept_by_review_gate(
     run: &RunId,
     events: &[RunEvent],
 ) -> Result<Option<KeptPull>, RunError> {
-    let Some(pr) = read_progress(events).last_pr.map(|pull| pull.pr) else {
-        return Ok(None);
+    let own = read_progress(events).last_pr.map(|pull| pull.pr);
+    let finished = events.iter().any(|event| event.event == names::FINISHED);
+    let pr = match own {
+        Some(pr) if !finished => pr,
+        _ => return left_to_the_next_attempt(history, run, events, own),
     };
-    let kept = |because| Ok(Some(KeptPull { pr, because }));
+    let kept = |because| {
+        Ok(Some(KeptPull {
+            pr,
+            because,
+            left: false,
+        }))
+    };
     let log = Log::read(events);
     let passed = passed_by(events, Review::ReviewGate)
         .is_some_and(|pass| pass.reviewed && !log.moved.contains(&pass.attempt));
@@ -97,6 +108,41 @@ pub(crate) fn kept_by_review_gate(
     }
     if review_gate_has_a_finding(history, run, events, pr)? {
         return kept(KeptBecause::OpenFinding);
+    }
+    Ok(None)
+}
+
+fn left_to_the_next_attempt(
+    history: &History<'_>,
+    run: &RunId,
+    events: &[RunEvent],
+    own: Option<u64>,
+) -> Result<Option<KeptPull>, RunError> {
+    let pr = match own {
+        Some(pr) => pr,
+        None => match pull_request_before(history, run)? {
+            Some(pr) => pr,
+            None => return Ok(None),
+        },
+    };
+    let held = review_gate_has_a_finding(history, run, events, pr)?;
+    Ok(held.then_some(KeptPull {
+        pr,
+        because: KeptBecause::OpenFinding,
+        left: true,
+    }))
+}
+
+fn pull_request_before(history: &History<'_>, run: &RunId) -> Result<Option<u64>, RunError> {
+    for attempt in (1..run.attempt()).rev() {
+        let held = history.attempt(run, attempt)?;
+        let events = history.ledger.read(&held)?;
+        if let Some(pull) = read_progress(&events).last_pr {
+            return Ok(Some(pull.pr));
+        }
+        if question::completed(&events) {
+            return Ok(None);
+        }
     }
     Ok(None)
 }
