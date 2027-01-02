@@ -176,7 +176,7 @@ test.describe.configure({ mode: "serial" });
 test.beforeAll(async () => {
   test.setTimeout(300_000);
   factory = await startFactory(Object.values(REPOS), { "README.md": "The first text.\n", ...Object.fromEntries(driven.map(({ site }) => [site, "The first text.\n"])) }, played);
-  await expect.poll(() => driven.map(({ rulings }) => rulings), { timeout: 240_000 }).toEqual(driven.map(() => 1));
+  await factory.advancing(() => expect.poll(() => driven.map(({ rulings }) => rulings), { timeout: 240_000 }).toEqual(driven.map(() => 1)));
 });
 
 test.afterAll(async () => {
@@ -191,7 +191,7 @@ for (const [at, run] of driven.entries()) {
   const place = PLACES[at % PLACES.length];
   test(`a real daemon takes the answer: ${called(run)} from ${place}`, async ({ page }) => {
     await page.goto(`${factory.ui}/`);
-    const asks = await openAt(page, place, recorded);
+    const asks = await factory.advancing(() => openAt(page, place, recorded));
     await showsAll(asks, recorded);
     const before = run.builds.length;
     await asks.getByRole("button", { name: choice.text, exact: true }).click();
@@ -212,7 +212,7 @@ for (const run of driven) {
   const [{ id }] = questions;
   test(`a real daemon goes on to a reviewed pull request: ${called(run)}`, async ({ page }) => {
     expect(run.answered).toBeGreaterThan(0);
-    await expect.poll(() => factory.github.labels(repo, recorded.issue), { timeout: 150_000 }).toContain("factory:pr-open");
+    await factory.advancing(() => expect.poll(() => factory.github.labels(repo, recorded.issue), { timeout: 150_000 }).toContain("factory:pr-open"));
     expect(factory.github.pull(repo, pr)?.draft).toBe(false);
 
     const posted = factory.github.commentsOn(repo, pr).filter(({ body }) => body.includes(`<!-- foundry-decision ${recorded.issue}-1 -->`));

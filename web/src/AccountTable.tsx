@@ -2,11 +2,12 @@ import { Link } from "@tanstack/react-router";
 import { DropdownMenu } from "radix-ui";
 import { useId, useRef, type ReactNode } from "react";
 import { columnsOf, type AccountCell, type TableRow } from "./accountCells";
-import { asksSignIn, CellItems, CellMark, inactive, MenuContent, RowItems, signInTo } from "./accountMenu";
+import { asksSignIn, CellItems, CellMark, inactive, MenuContent, RowItems, ownLogin, signInTo } from "./accountMenu";
 import { outlined } from "./AddAccount";
 import type { Accounts, Ordered } from "./accountParts";
 import { EllipsisIcon, GripIcon, PersonIcon, ProviderPlusIcon, SmallNoteIcon } from "./accountTableIcons";
 import { providerLabel } from "./accounts";
+import { ANTIGRAVITY_ACCOUNTS_OPEN } from "./generated/limits";
 import { focusRing } from "./AccountDialog";
 import { ReorderGrip } from "./ReorderGrip";
 
@@ -34,7 +35,7 @@ function Cell({ accounts, row, cell }: { accounts: Accounts; row: TableRow; cell
     );
   if (asksSignIn(cell.state))
     return (
-      <button {...shared} onClick={() => (row.provider === "antigravity" ? accounts.signInToAntigravity(cell.machine) : accounts.setAdding(signInTo(row, cell)))}>
+      <button {...shared} onClick={() => (ownLogin(row) ? accounts.signInToAntigravity(cell.machine) : accounts.setAdding(signInTo(row, cell)))}>
         {mark}
       </button>
     );
@@ -122,7 +123,7 @@ function Row({ accounts, row, position, ordered }: { accounts: Accounts; row: Ta
           <Cell accounts={accounts} row={row} cell={cell} />
         </div>
       ))}
-      {identity && (
+      {(identity || ANTIGRAVITY_ACCOUNTS_OPEN) && (
         <div className="flex min-w-[57px] flex-1 items-start justify-end pt-[21px] pr-6">
           <RowMenu accounts={accounts} row={row} />
         </div>
@@ -156,7 +157,7 @@ function Section({ accounts, label, count, rows, ordered, onAdd, sessionDefault,
       </div>
       {rows.length > 0 ? (
         <ul aria-label={`${label} accounts`} className="relative min-w-0 flex-1">
-          <Connectors rows={rows} />
+          {ordered && <Connectors rows={rows} />}
           {rows.map((row, at) => (
             <Row key={row.key} accounts={accounts} row={row} position={at + 1} ordered={ordered} />
           ))}
@@ -168,7 +169,7 @@ function Section({ accounts, label, count, rows, ordered, onAdd, sessionDefault,
   );
 }
 
-export function AccountTable({ accounts, claude, codex, antigravity, sessionDefault }: { accounts: Accounts; claude: TableRow[]; codex: TableRow[]; antigravity: TableRow; sessionDefault: string }) {
+export function AccountTable({ accounts, claude, codex, antigravity, sessionDefault }: { accounts: Accounts; claude: TableRow[]; codex: TableRow[]; antigravity: TableRow[]; sessionDefault: string }) {
   const columns = columnsOf(accounts.machines);
   const many = (n: number) => `${n} account${n === 1 ? "" : "s"}`;
   return (
@@ -202,7 +203,7 @@ export function AccountTable({ accounts, claude, codex, antigravity, sessionDefa
               empty={`No ${providerLabel(provider)} accounts`}
             />
           ))}
-          <Section accounts={accounts} label={providerLabel("antigravity")} count={many(1)} rows={[antigravity]} />
+          <Section accounts={accounts} label={providerLabel("antigravity")} count={many(antigravity.length)} rows={antigravity} onAdd={ANTIGRAVITY_ACCOUNTS_OPEN ? () => accounts.setAdding({ provider: "antigravity" }) : undefined} />
         </div>
       </div>
     </div>

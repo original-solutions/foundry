@@ -77,13 +77,6 @@ export function heading(bar: Bar): string {
   return `“${bar.prompt}”`;
 }
 
-export function placed(span: { start: number; end: number }, from: number, to: number): { left: number; width: number } | undefined {
-  if (span.end < from || span.start > to) return undefined;
-  const share = (t: number) => ((Math.min(Math.max(t, from), to) - from) / (to - from)) * 100;
-  const left = share(span.start);
-  return { left, width: share(span.end) - left };
-}
-
 const short = (ms: number) => (ms >= 3_600_000 ? `${ms / 3_600_000}h` : `${ms / 60_000}m`);
 
 export function ticks(range: number): { left: number; label: string }[] {

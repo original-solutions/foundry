@@ -57,6 +57,7 @@ fn pass_over(rig: &mut Rig, tracker: &dyn Commenting) -> PassReport {
         zone: &rig.zone,
         credential: rig.credential.clone(),
         app_to_install: rig.app_to_install.clone(),
+        app_lacks_actions: rig.app_lacks_actions,
     };
     run(&world, &mut rig.memo)
 }

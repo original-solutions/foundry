@@ -23,7 +23,7 @@ The list on the left is grouped by what you come to do:
 
 - **Operations**: **Factory**, **Projects**, **Schedules** and **Machines**.
 - **Intelligence**: **AI accounts**, **Skills**, **Director** and **Council**.
-- **Review Gates**: **Council Review Gate**.
+- **Review Gates**: **Review Gate**, **Council Review Gate**.
 - **Integrations**: **Credentials** and **Vims**.
 - **Personal**: **This browser** and **Labs**.
 
@@ -41,6 +41,7 @@ Under each category, a line shows its current values, so you can check a setting
 - **Skills**: `12 skills`, or `None`.
 - **Director**: `running`, or `off` while it is paused.
 - **Council**: how many voting members it has, such as `2 voting members`, or `Setup required` with none.
+- **Review Gate**: how many personas are on, such as `10 of 11 personas`.
 - **Council Review Gate**: `Off · requires Council` while the council has no voting members, `Off · optional` once it has, and `Shadow · 3 seats · 3 lenses` while the gate advises.
 - **Credentials**: always `Services and tokens`.
 - **Vims**: its limit, such as `8 vCPU`, adding `· relay` while the relay is on.
@@ -65,19 +66,19 @@ On a narrow screen the list is not beside the page. Tap **‹ Settings** above t
 
 Foundry does not send a fleet setting as you type. Each edit goes into a bar at the foot of the page, as old → new, such as `3 changes · Max sessions none → 3 · Max load per core none → 1.5 · Min free disk (GB) none → 10`. The row you changed is marked at its left edge. Click **Save 3 changes** to send them all, or **Discard** to drop them. If Foundry refuses a change, the reason shows beside it, or beside Save, and the change stays in the bar.
 
-A field you have not touched follows the fleet's settings as they change. If someone else changes a field you are editing, its row says so and gives the new value, and Save reads **Look again**. Press it, check the row, then press Save.
+A field you have not touched follows the fleet's settings as they change. If someone else changes a field you are editing, its row says so and gives the new value, and Save reads **Look again**. Press it, check the row, then press Save. On **Review Gate** the row only says that it changed: your save replaces the other person's text, and **Discard** drops all your edits and shows it. Copy your text first if you want to merge the two.
 
 If you try to leave the page, or close the tab, with changes not saved, Foundry asks first: `You have unsaved changes. Leave and lose them?`
 
 Each field on **Director** ends its help with its default, such as `Default: Factory's model, sonnet`. Under a field whose value differs from its default, **Use default** puts the default back, through the bar.
 
-While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Council**, **Council Review Gate**, **Projects**, **Schedules**, the lessons under **Skills**, **AI accounts**, **Vims**, the limits for **All machines** and a machine's **Take new work** switch under **Machines**, and **When nobody is watching**.
+While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Review Gate**, **Council**, **Council Review Gate**, **Projects**, **Schedules**, the lessons under **Skills**, **AI accounts**, **Vims**, the limits for **All machines** and a machine's **Take new work** switch under **Machines**, and **When nobody is watching**.
 
-This browser's settings save the moment you change them. So does a move in the coordinator order under **Machines**, the Director's **Run the Director** switch, a machine's **Take new work** switch, the council's voting members (on a phone, when you press **Add member**, **Save member** or **Remove member** in the member's dialog), the switch and the lenses on **Council Review Gate**, and everything on **AI accounts**. A machine's name and limits, the factory's settings, the Director's kinds and its three limits, each project's factory settings, Vims's settings and what **When nobody is watching** sends all go through the bar. The review seats on **Council Review Gate** wait in a panel of their own on that page, with its own **Save** and **Discard**.
+This browser's settings save the moment you change them. So does a move in the coordinator order under **Machines**, the Director's **Run the Director** switch, a machine's **Take new work** switch, the council's voting members (on a phone, when you press **Add member**, **Save member** or **Remove member** in the member's dialog), the switch and the lenses on **Council Review Gate**, and everything on **AI accounts**. A machine's name and limits, the factory's settings, the Director's kinds and its three limits, the Review Gate's switches and prompts, each project's factory settings, Vims's settings and what **When nobody is watching** sends all go through the bar. The review seats on **Council Review Gate** wait in a panel of their own on that page, with its own **Save** and **Discard**.
 
 ## Factory
 
-The page opens with a **Claiming new issues** banner: green while the **Claim new issues** switch in it is on, plain while it is off. Under it are the settings every project's factory runs with: **Model**, **Effort**, **Runs at once** and **Gates at once** under **Runs**, **Hold back** under **When the model pool is spent**, and **Look for issues every** and **Check PRs for feedback every** under **Timing**, and **Build agent** in a part of its own. **Related settings** links to the projects' own values and to each machine's limits. [Settings for the whole fleet](factory.md#settings-for-the-whole-fleet) says what each one does. **Status**, below the settings, says what each project's factory is doing and what it needs from you: see [What each project shows](factory.md#what-each-project-shows).
+The page opens with a **Claiming new issues** banner: green while the **Claim new issues** switch in it is on, plain while it is off. Under it are the settings every project's factory runs with: **Model**, **Effort**, **Runs at once** and **Gates at once** under **Runs**, **Hold back** under **When the model pool is spent**, and **Look for issues every** and **Check PRs for feedback every** under **Timing**, and **Build agent** in a part of its own. **Related settings** links to the projects' own values, to each machine's limits and to [Review Gate](#review-gate). [Settings for the whole fleet](factory.md#settings-for-the-whole-fleet) says what each one does. **Status**, below the settings, says what each project's factory is doing and what it needs from you: see [What each project shows](factory.md#what-each-project-shows).
 
 **Model** and **Effort** are what a Claude build and every review and gate session start with, unless the project sets [its own](#projects). Builds set to Codex start with the Codex model and effort set under **Build agent**, whatever the project: see [Run builds on Codex](#run-builds-on-codex). Pick the model from the list, or type another under **Custom model…**, and the effort from `low`, `medium`, `high`, `xhigh` and `max`. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. The Director always uses `fable`, at this effort, except that its rulings and drafted answers for a project with its own effort use that one. A session you start from **New session** does not use these, and neither does a task you write in the Composer: they take the defaults in [AI accounts](#ai-accounts).
 
@@ -138,6 +139,28 @@ The council can answer once it has at least two members on different models, and
 **Past votes** lists every question the members voted on, the newest first: the date and time it was asked, in your time zone, the question, and what each member chose. A member that left the choice to you shows `The person`. Each member keeps the agent and model it had when it voted, also after you change or remove it. The section shows once there is a vote.
 
 At the end of the page, a line says whether **Council Review Gate** is off, advises or decides, and names each project whose own setting differs, such as `On shop it advises.` **Shadow review settings** beside it opens [Council Review Gate](#council-review-gate), where you change it.
+
+## Review Gate
+
+The page holds the personas of Foundry's built-in review, for every project. Each persona reads a pull request with its own question, and all of them run at the same time.
+
+**Built-in review** chooses who reviews: Foundry itself, or the review-gate checkout on each machine. It cannot be turned on yet, and the line under it says why. Until it is on, what you set here changes no review.
+
+When the council decides for a project, this gate does not review it. **Replaced by Council** names those projects and links to each. With none, the panel is not there.
+
+Under **Personas**, each row has the persona's name, its question and a switch. Ten of the eleven start on, and **Test integrity** starts off. Click a row to open its prompt and change it. The question in the row is the first bold line of the prompt, or its first line when none is bold.
+
+**Shared rules** and **Checker** are at the foot of the page. Every persona gets the shared rules after its own prompt. The checker joins duplicate findings and drops the ones it can show are wrong. Every review depends on these two texts, and an edit can let bad changes merge or stop reviews from finishing.
+
+A text that differs from its default is marked **Edited**. **Reset to default** puts the default back in the box. Switches, edits and resets save through the bar.
+
+A refused save keeps what you typed and says why:
+
+- `Keep at least one persona on.`
+- `This needs a prompt.`
+- `A prompt can be 16 KB at most.`
+
+Update every machine in the fleet before you change anything here. Foundry refuses a save while a machine is too old for it, and names the machine.
 
 ## Council Review Gate
 
@@ -741,6 +764,6 @@ Nothing is sent until these have been saved once. Until then the page says so, a
 
 New features you can try before they change Foundry for everyone. Every experiment starts off. Its switch saves at once, for this browser only, and you can turn it off at any time. The top of the page says how many are on, such as `1 of 2 enabled`. If the browser refuses to store the choice, it lasts until you reload the page.
 
-**What this unlocks** names the waiting issues under each blocker in **Up next**, where the board otherwise shows only how many there are. The page has a preview of it, and **Open Up next** takes you to that column. [Set what is up next](board.md#set-what-is-up-next) says how to read the names.
+**What this unlocks** names the waiting issues under each blocker on the board, whichever column it is in. A blocker that itself waits on another issue shows only how many wait on it. Without the experiment, **Up next** shows only how many there are. The page has a preview of it. While it is on, **Open the board** takes you to the column with the first names. While it is off, it takes you to **Up next**. [Set what is up next](board.md#set-what-is-up-next) says how to read the names.
 
 **Click away to close** closes a card's peek when you click empty space on the board, such as the gap between two columns. `Esc` and the close button still work. **Open the board** takes you there. The peek stays open while you select text in it, and while it holds text you typed and did not send or a council finding you ticked. [Peek at a card](board.md#peek-at-a-card) has more.

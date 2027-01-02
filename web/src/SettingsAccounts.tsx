@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useRef, type ReactNode } from "react";
-import { accountRows, antigravityRow, columnsOf } from "./accountCells";
+import { accountRows, antigravityRows, columnsOf } from "./accountCells";
 import { DefaultsBand, providerHelp } from "./AccountDefaults";
 import { focusRing, outlined, usePhone } from "./AccountDialog";
 import { Legend, ProblemLines } from "./accountMenu";
@@ -9,6 +9,7 @@ import { PhoneAccounts } from "./AccountPhone";
 import { AccountTable, DisabledLine } from "./AccountTable";
 import { NoteIcon } from "./accountTableIcons";
 import { PlusIcon } from "./accountIcons";
+import { ANTIGRAVITY_ACCOUNTS_OPEN } from "./generated/limits";
 import { useLanding } from "./landing";
 import { ArrowUpRightIcon as BigArrowUpRightIcon } from "./machineIcons";
 import { LockedReason } from "./SettingsFactory";
@@ -31,8 +32,8 @@ function Desktop({ accounts }: { accounts: Accounts }) {
   const { refusal, reason, holdAdd, setAdding, machines } = accounts;
   const claude = accountRows(accounts, "claude");
   const codex = accountRows(accounts, "codex");
-  const antigravity = antigravityRow(accounts);
-  const rows = [...claude.enabled, ...codex.enabled, antigravity];
+  const antigravity = antigravityRows(accounts);
+  const rows = [...claude.enabled, ...codex.enabled, ...antigravity];
   const refused = refusal && refusal.where !== "defaults" ? refusal.message : undefined;
   return (
     <div className="-mt-px flex min-w-0 flex-1 flex-col">
@@ -81,7 +82,7 @@ function Desktop({ accounts }: { accounts: Accounts }) {
         <DisabledLine count={claude.disabled.length + codex.disabled.length} />
         {reason && <LockedReason reason={reason} className="" />}
         <Note>Claude accounts have separate homes. CLAUDE.md, MCP servers and commands in ~/.claude don’t carry over.</Note>
-        <Note>Antigravity uses one Google login at a time per machine. To switch, run /logout in a session and sign in again.</Note>
+        {!ANTIGRAVITY_ACCOUNTS_OPEN && <Note>Antigravity uses one Google login at a time per machine. To switch, run /logout in a session and sign in again.</Note>}
       </div>
     </div>
   );

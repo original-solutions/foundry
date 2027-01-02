@@ -2,15 +2,16 @@ import { useMutation } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { antigravityMachines } from "./accountCells";
 import { another, type Accounts, type Ordered } from "./accountParts";
-import { grokAccounts, grokOn, isKey, olderForAntigravity, olderForGrok, payLabel, providerLabel, removeAccount, words, type Identity } from "./accounts";
+import { antigravityAccounts, grokAccounts, grokOn, isKey, MACHINE_LOGIN, olderForAntigravity, olderForGrok, payLabel, providerLabel, removeAccount, words, type Identity } from "./accounts";
 import type { AddProvider } from "./AddAccount";
+import { ANTIGRAVITY_ACCOUNTS_OPEN } from "./generated/limits";
 import type { AccountRecord } from "./generated/wire";
 import { lostFocus } from "./Modal";
 import { PowerSwitch } from "./Switch";
 
 export const machinesOf = (n: number) => `${n} machine${n === 1 ? "" : "s"}`;
 
-export interface GrokLine {
+export interface SignInLine {
   account: AccountRecord;
   machine: string;
   status: string;
@@ -21,38 +22,39 @@ export interface GrokLine {
   askRemove: (from: HTMLElement) => void;
 }
 
-export function useGrokLines({ state, machines, here, setAdding, ask, focusAdd }: Accounts): GrokLine[] {
+interface Held {
+  account: AccountRecord;
+  name: string;
+  older?: string;
+}
+
+function useSignInLines(provider: "grok" | "antigravity", held: Held[], { setAdding, ask, focusAdd }: Accounts): SignInLine[] {
   const leaving = useRef(new Set<string>());
   const [refused, setRefused] = useState<Record<string, string>>({});
   const remove = useMutation({
     mutationFn: (account: AccountRecord) => removeAccount(account.owner, account.id),
     onMutate: ({ id }) => {
       leaving.current.add(id);
-      setRefused((known) => Object.fromEntries(Object.entries(known).filter(([held]) => held !== id)));
+      setRefused((known) => Object.fromEntries(Object.entries(known).filter(([key]) => key !== id)));
     },
     onError: (error, { id }) => {
       leaving.current.delete(id);
       setRefused((known) => ({ ...known, [id]: error.message }));
     },
   });
-  const rows = machines.flatMap(({ id, name }) =>
-    grokAccounts(state.accounts, id)
-      .map((account) => ({ account, name }))
-      .sort((a, b) => a.account.email.localeCompare(b.account.email)),
-  );
   useEffect(() => {
-    const gone = [...leaving.current].filter((id) => !rows.some(({ account }) => account.id === id));
+    const gone = [...leaving.current].filter((id) => !held.some(({ account }) => account.id === id));
     for (const id of gone) leaving.current.delete(id);
     if (gone.length > 0 && lostFocus()) focusAdd();
   });
-  return rows.map(({ account, name }) => ({
+  return held.map(({ account, name, older }) => ({
     account,
     machine: name,
     status: account.status === "ready" ? "Signed in" : words[account.status],
-    older: grokOn(state, here, account.owner) === "older" ? olderForGrok(name) : undefined,
+    older,
     refused: refused[account.id],
     signInWords: account.status === "signed_out" ? "Sign in" : "Sign in again",
-    signIn: () => setAdding({ provider: "grok", selected: account.owner, email: account.email }),
+    signIn: () => setAdding({ provider, selected: account.owner, email: account.email }),
     askRemove: (from) =>
       ask({
         email: account.email,
@@ -64,9 +66,29 @@ export function useGrokLines({ state, machines, here, setAdding, ask, focusAdd }
   }));
 }
 
+export function useGrokLines(accounts: Accounts): SignInLine[] {
+  const { state, machines, here } = accounts;
+  const held = machines.flatMap(({ id, name }) => {
+    const older = grokOn(state, here, id) === "older" ? olderForGrok(name) : undefined;
+    return grokAccounts(state.accounts, id)
+      .map((account) => ({ account, name, older }))
+      .sort((a, b) => a.account.email.localeCompare(b.account.email));
+  });
+  return useSignInLines("grok", held, accounts);
+}
+
+export function useAntigravityAccountLines(accounts: Accounts): SignInLine[] {
+  const { state, machines, here } = accounts;
+  const held = antigravityMachines({ state, machines, here }).flatMap(({ machine, agent }) =>
+    antigravityAccounts(state.accounts, agent === "missing" ? undefined : agent, machine.id).map((account) => ({ account, name: machine.name })),
+  );
+  return useSignInLines("antigravity", held, accounts);
+}
+
 export interface AntigravityLine {
   id: string;
   name: string;
+  login?: string;
   status: string;
   older?: string;
   signIn?: () => void;
@@ -83,6 +105,7 @@ export function antigravityLines({ state, machines, here, signInToAntigravity }:
       {
         id,
         name,
+        login: ANTIGRAVITY_ACCOUNTS_OPEN ? MACHINE_LOGIN : undefined,
         status: missing ? "Not installed" : signedIn === undefined ? "Not known yet" : signedIn ? "Signed in" : "Signed out",
         older: older ? olderForAntigravity(name) : undefined,
         signIn: offered ? () => signInToAntigravity({ id, name }) : undefined,

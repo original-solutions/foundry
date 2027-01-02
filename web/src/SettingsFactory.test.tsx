@@ -693,13 +693,13 @@ describe("SettingsFactory", () => {
       return document.getElementById(group.getAttribute("aria-describedby")!)!;
     };
 
-    it.each([390, 1024])("keeps one Related settings with both links at %i wide when the factory cannot be read", async (px) => {
+    it.each([390, 1024])("keeps one Related settings with its three links at %i wide when the factory cannot be read", async (px) => {
       narrow(px);
       mockFetch(json(500, { error: "the factory could not be read" }));
       await renderApp(<SettingsFactory {...pageProps()} />);
       await screen.findByRole("alert");
       const related = screen.getByRole("region", { name: "Related settings" });
-      expect(within(related).getAllByRole("link").map((a) => a.textContent)).toEqual(["Project overrides", "Machine limits"]);
+      expect(within(related).getAllByRole("link").map((a) => a.textContent)).toEqual(["Project overrides", "Machine limits", "Review Gate"]);
     });
 
     it("puts the intro after Right now and each group's line after its rows on a phone", async () => {
@@ -726,19 +726,19 @@ describe("SettingsFactory", () => {
   describe("Related settings", () => {
     const related = () => screen.getByRole("region", { name: "Related settings" });
 
-    it("links to the projects and the machines, and to no Review Gate page while Settings has none", async () => {
+    it("links to the projects, the machines and the Review Gate", async () => {
       await show();
       const links = within(related()).getAllByRole("link");
       expect(links.map((a) => [a.textContent, a.getAttribute("href")])).toEqual([
         ["Project overrides", "/settings/projects"],
         ["Machine limits", "/settings/machines"],
+        ["Review Gate", "/settings/review-gate"],
       ]);
     });
 
-    it("links to the Review Gate page once Settings has one", () => {
-      expect(relatedSettings([{ category: "projects" }, { category: "machines" }, { category: "review-gate" }])).toEqual([
+    it("links only to the pages Settings has", () => {
+      expect(relatedSettings([{ category: "projects" }, { category: "review-gate" }])).toEqual([
         { category: "projects", label: "Project overrides" },
-        { category: "machines", label: "Machine limits" },
         { category: "review-gate", label: "Review Gate" },
       ]);
     });

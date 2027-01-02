@@ -51,9 +51,9 @@ test.use({ viewport: { width: 1440, height: 1420 } });
 test.beforeAll(async () => {
   test.setTimeout(300_000);
   factory = await startFactory([REPO], { "README.md": "The first text.\n" }, played);
-  await expect.poll(() => factory.github.labels(REPO, ISSUE), { timeout: 180_000 }).toContain("factory:stuck");
+  await factory.advancing(() => expect.poll(() => factory.github.labels(REPO, ISSUE), { timeout: 180_000 }).toContain("factory:stuck"));
   const board = async () => JSON.stringify(await factory.api("/api/factory"));
-  await expect.poll(board, { timeout: 60_000 }).toContain(REASON.slice(0, 200));
+  await factory.advancing(() => expect.poll(board, { timeout: 60_000 }).toContain(REASON.slice(0, 200)));
 });
 
 test.afterAll(async () => {
@@ -70,7 +70,7 @@ test("a person asks about a stuck run, and the Director is given its whole reaso
   await page.goto(`${factory.ui}/director`);
   await page.getByRole("textbox", { name: "Message to the Director" }).fill(ASKED);
   await page.getByRole("button", { name: "Send", exact: true }).click();
-  await expect(page.getByText(REPLY, { exact: true })).toBeVisible({ timeout: 120_000 });
+  await factory.advancing(() => expect(page.getByText(REPLY, { exact: true })).toBeVisible({ timeout: 120_000 }));
 
   expect(given).toHaveLength(1);
   const [files] = given;

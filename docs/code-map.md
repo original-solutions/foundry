@@ -143,6 +143,7 @@ One React app in `web/src/`, built with `npm --prefix web run build` and compile
 | Waiting placements | `web/src/placement/` |
 | Schedules | `web/src/SettingsSchedules.tsx`, `web/src/ScheduleEdit.tsx`, `web/src/ScheduleFields.tsx`, `web/src/ScheduleWeek.tsx`, `web/src/scheduleApi.ts` |
 | Skills and lessons | `web/src/SettingsSkills.tsx`, `web/src/lessonsApi.ts` |
+| The Review Gate page | `web/src/SettingsReviewGate.tsx`, `web/src/reviewGateApi.ts` |
 | The Director page and its proposed learnings | `web/src/DirectorPage.tsx`, `web/src/DirectorProposals.tsx`, `web/src/directorApi.ts` |
 | AI accounts | `web/src/SettingsAccounts.tsx`, `web/src/AccountTable.tsx`, `web/src/SettingsAccountAccess.tsx`, `web/src/AccountPhone.tsx`, `web/src/accountMatrix.ts`, `web/src/accountCells.ts`, `web/src/AddAccount.tsx`, `web/src/accounts.ts` |
 | Settings → Machines | `web/src/SettingsMachines.tsx`, `web/src/SettingsMachine.tsx`, `web/src/MachinesHead.tsx`, `web/src/MachinePhone.tsx`, `web/src/machineIcons.tsx`, `web/src/MachineRow.tsx`, `web/src/MachineProviders.tsx`, `web/src/MachineNow.tsx`, `web/src/MachineKept.tsx`, `web/src/machineFacts.ts`, `web/src/machineLimits.ts` |
