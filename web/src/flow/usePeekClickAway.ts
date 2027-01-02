@@ -24,7 +24,8 @@ function onScrollbar(target: Element, { clientX, clientY }: MouseEvent): boolean
 
 const plain = (event: MouseEvent) => event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
 
-function typedIn(panel: HTMLElement | null): boolean {
+function unsentIn(panel: HTMLElement | null): boolean {
+  if (panel?.querySelector("[data-findings] input:checked")) return true;
   return [...(panel?.querySelectorAll("textarea") ?? [])].some((field) => !field.closest("[data-edit], .xterm") && field.value.trim() !== "");
 }
 
@@ -44,7 +45,7 @@ export function usePeekClickAway(on: boolean, panel: RefObject<HTMLElement | nul
       forget();
       if (!from || !onEmptyBoard(event.target)) return;
       if (Math.hypot(event.clientX - from.x, event.clientY - from.y) > SHAKE) return;
-      if (edited || typedIn(panel.current)) return;
+      if (edited || unsentIn(panel.current)) return;
       onClose();
     };
     window.addEventListener("pointerdown", onPress, true);

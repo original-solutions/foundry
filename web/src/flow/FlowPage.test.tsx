@@ -1822,12 +1822,10 @@ describe("a click on empty board space while Click away to close is on", () => {
   ])("closes the peek from %s, and keeps the card selected", async (_, place) => {
     const { router } = await showPeek();
     const at = router.state.location.href;
-    const focused = document.activeElement;
     click(place());
     expect(peek()).toBeNull();
     expect(card("one").getAttribute("aria-current")).toBe("true");
     expect(router.state.location.href).toBe(at);
-    expect(document.activeElement).toBe(focused);
   });
 
   it("leaves the peek open while the experiment is off, and follows the switch with no reload", async () => {
@@ -1877,12 +1875,24 @@ describe("a click on empty board space while Click away to close is on", () => {
       "<div role='switch' data-hit>Do</div>",
       "<div tabindex='0'><span data-hit>Do</span></div>",
       "<div contenteditable='true' data-hit>Do</div>",
+      "<ul><li data-ended><span data-hit>Ended</span></li></ul>",
+      "<p role='status' data-hit>Saved</p>",
+      "<p role='alert' data-hit>Failed</p>",
     ]) {
       const target = put(html);
       press(target);
       release(target);
       expect(peek(), html).not.toBeNull();
     }
+  });
+
+  it("leaves the peek open on a card that ended in Recently viewed", async () => {
+    localStorage.setItem(RECENT_KEY, JSON.stringify([{ key: "o__r__9__1", id: "p1#9", title: "was 9", viewedColumn: "building", project: "p1", issue: 9 }]));
+    await showPeek();
+    const ended = within(await screen.findByRole("region", { name: "Recently viewed" })).getByText("was 9");
+    expect(ended.closest("[data-ended]")).not.toBeNull();
+    click(ended);
+    expect(peek()).not.toBeNull();
   });
 
   it("leaves the peek open on a click outside the board", async () => {
@@ -2005,6 +2015,17 @@ describe("a click on empty board space while Click away to close is on", () => {
     click(column());
     expect(peek("five")).not.toBeNull();
     fireEvent.change(field, { target: { value: "  " } });
+    click(column());
+    expect(peek("five")).toBeNull();
+  });
+
+  it("leaves the peek open while a council finding is ticked", async () => {
+    const panel = await showHeld(false);
+    const finding = await within(panel).findByRole("checkbox", { name: /the c1 text/ });
+    fireEvent.click(finding);
+    click(column());
+    expect(peek("five")).not.toBeNull();
+    fireEvent.click(finding);
     click(column());
     expect(peek("five")).toBeNull();
   });

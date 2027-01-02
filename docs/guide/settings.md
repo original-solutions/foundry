@@ -666,4 +666,4 @@ New features you can try before they change Foundry for everyone. Every experime
 
 **What this unlocks** names the waiting issues under each blocker in **Up next**, where the board otherwise shows only how many there are. The page has a preview of it, and **Open Up next** takes you to that column. [Set what is up next](board.md#set-what-is-up-next) says how to read the names.
 
-**Click away to close** closes a card's peek when you click empty space on the board, such as the gap between two columns. `Esc` and the close button still work. **Open the board** takes you there. The peek stays open while you select text in it, and while it holds text you typed and did not send. [Peek at a card](board.md#peek-at-a-card) has more.
+**Click away to close** closes a card's peek when you click empty space on the board, such as the gap between two columns. `Esc` and the close button still work. **Open the board** takes you there. The peek stays open while you select text in it, and while it holds text you typed and did not send or a council finding you ticked. [Peek at a card](board.md#peek-at-a-card) has more.

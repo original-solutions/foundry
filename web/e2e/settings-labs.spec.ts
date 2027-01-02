@@ -139,7 +139,10 @@ for (const { name, viewport, colorScheme } of LOOKS) {
         await page.mouse.click(space.x, space.y);
         await expect(peek).toHaveCount(0);
         await expect(card).toHaveAttribute("aria-current", "true");
+        await expect(card).not.toBeFocused();
         await picture(page, "4-closed");
+        await page.keyboard.press("Space");
+        await expect(peek).toBeVisible();
         expect(loads).toEqual([]);
       });
     }
