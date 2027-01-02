@@ -134,6 +134,7 @@ use crate::store::{Store, StoreError};
 use crate::sync::Peers;
 use crate::sync::call::{Answer, CARRIED, CallError};
 
+mod decides;
 mod queue;
 mod settings;
 mod worker;
@@ -145,6 +146,8 @@ use queue::{
 pub(super) use settings::{codex_sent, known_efforts};
 use settings::{fleet_settings, merge_queue, project_factory, project_host, vims_settings};
 
+#[cfg(test)]
+pub(crate) use decides::{CouncilDecides, CouncilDecidesSaved};
 #[cfg(test)]
 pub(crate) use queue::ReadyPull;
 #[cfg(test)]
@@ -332,6 +335,14 @@ pub fn view_router(view: View) -> Router {
         .route("/api/factory/runs/{id}/queue", post(queue_run))
         .route("/api/sessions/{id}/take-over", post(take_over_session))
         .route("/api/sessions/{id}/hand-back", post(hand_back_session))
+        .route(
+            "/api/council/decides",
+            get(decides::what_would_change).post(decides::decide_for),
+        )
+        .route(
+            "/api/council/decides/read",
+            post(decides::what_a_peer_would_change),
+        )
         .route("/api/factory/settings", post(fleet_settings))
         .route("/api/projects/{id}/factory", post(project_factory))
         .route("/api/projects/{id}/merge-queue", get(merge_queue))

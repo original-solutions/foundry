@@ -208,11 +208,12 @@ export function fieldsOf(projects: Project[], vimsIds: Set<string>, allowed: (va
 }
 
 export const COUNCIL_LABEL = "Council review";
-export const COUNCIL_HELP = "Whether Council reviews pull requests alongside Review Gate.";
+export const COUNCIL_HELP = "Advises: Council reviews alongside Review Gate. Decides: Council is the only gate.";
 export const COUNCIL_GATES = [
   { value: "off", label: "Off" },
   { value: "advises", label: "Advises" },
+  { value: "decides", label: "Decides" },
 ];
-export const councilGateLabel = (gate: string) => (gate === "decides" ? "Decides" : (COUNCIL_GATES.find((o) => o.value === gate)?.label ?? gate));
+export const councilGateLabel = (gate: string) => COUNCIL_GATES.find((o) => o.value === gate)?.label ?? gate;
 
 export const withoutMachine = (message: string) => message.replace(/: [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} /i, ": ");

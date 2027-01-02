@@ -13,9 +13,9 @@ use crate::api::director_settings::{
 };
 use crate::api::director_thread::{DirectorMessageSent, DirectorThreadList, DirectorWorkShown};
 use crate::api::factory::{
-    FactoryOverview, FleetSettingsSaved, HostSettingsSaved, MergeQueueGate, ProjectEdit,
-    ProjectFactorySaved, ProjectHostEdit, ProjectHostSaved, ReadyPull, RunEvents, RunFindings,
-    StopRecorded, Written,
+    CouncilDecides, CouncilDecidesSaved, FactoryOverview, FleetSettingsSaved, HostSettingsSaved,
+    MergeQueueGate, ProjectEdit, ProjectFactorySaved, ProjectHostEdit, ProjectHostSaved, ReadyPull,
+    RunEvents, RunFindings, StopRecorded, Written,
 };
 use crate::api::lessons::LessonList;
 use crate::api::machine_link::Link;
@@ -89,6 +89,8 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<ProjectFactorySaved>();
     collect.visit::<Written<ProjectFactorySaved>>();
     collect.visit::<MergeQueueGate>();
+    collect.visit::<CouncilDecides>();
+    collect.visit::<CouncilDecidesSaved>();
     collect.visit::<RunEvents>();
     collect.visit::<StopRecorded>();
     collect.visit::<FleetSettingsSaved>();

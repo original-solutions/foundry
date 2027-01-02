@@ -34,6 +34,10 @@ export type ConfigProblem = { field?: string, message: string, };
 
 export type ConfigProposed = { url: string, number: number, };
 
+export type CouncilDecides = { projects: Array<DecidesFor>, left?: Array<DecidesNotFor>, refused?: string, };
+
+export type CouncilDecidesSaved = { saved: boolean, };
+
 export type CouncilFindingState = "open" | "settled";
 
 export type CouncilMembers = { missing?: string, };
@@ -41,6 +45,10 @@ export type CouncilMembers = { missing?: string, };
 export type CouncilReviewSeats = { missing?: string, };
 
 export type CouncilSaved = { settings: CouncilSettings, };
+
+export type DecidesFor = { id: ProjectId, name: string, passed?: Array<number>, open_finding?: Array<number>, in_review?: Array<number>, };
+
+export type DecidesNotFor = { id: ProjectId, name: string, why: string, };
 
 export type Digest = { from: EpochMs, needs_you: Array<DigestNeed>, wedged_runs: Array<DigestRun>, wedged_slots: Array<DigestWedgedSlot>, ready: Array<DigestRun>, merged: Array<DigestRun>, merged_by_factory: Array<DigestRun>, held: Array<DigestHeld>, ended: Array<DigestRun>, scheduled: Array<DigestSlot>, };
 
