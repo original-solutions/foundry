@@ -4889,6 +4889,7 @@ mod sandbox {
                     effort: EFFORT.into(),
                     account: None,
                     added: None,
+                    run: None,
                 },
                 f.line(),
             )
@@ -5107,6 +5108,7 @@ mod credential_links {
                     effort: EFFORT.into(),
                     account: None,
                     added: None,
+                    run: None,
                 },
                 line(),
             )
@@ -6272,6 +6274,8 @@ mod factory_resume {
 
 mod council_seat;
 
+mod gate_kept;
+
 mod review_session;
 
 mod seat_saved_output {
@@ -6296,6 +6300,7 @@ mod seat_saved_output {
             effort: EFFORT.into(),
             account: None,
             added: None,
+            run: None,
         };
         let line = Fx::message("Review the change.");
         let id = f
