@@ -304,6 +304,14 @@ describe("the Labs page", () => {
         await lands(column);
       });
 
+      it("opens Up next once the experiment is off again, where the blocker's column shows no names", async () => {
+        await showWith(waiting, board);
+        fireEvent.click(toggle());
+        fireEvent.click(toggle());
+        expect(toggle().checked).toBe(false);
+        await lands("next");
+      });
+
       it("counts an issue that waits behind Flow's filter, and passes over a blocker the filter hides", async () => {
         setFlowFilter({ project: "p1", machine: "m1" });
         const on = (card: FlowCard, machine: string): FlowCard => ({ ...card, run: { item: { run: card.key, machine } as never } });

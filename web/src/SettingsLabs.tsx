@@ -147,7 +147,7 @@ interface Face {
   Drawing: FC<{ tone: string }>;
   off: string;
   On: FC<{ projects: Project[] }>;
-  Open: FC<{ filled: boolean; projects: Project[] }>;
+  Open: FC<{ on: boolean; projects: Project[] }>;
 }
 
 function useFirstNamed(projects: Project[]): Pick<FlowCard, "column" | "issue"> | undefined {
@@ -179,10 +179,11 @@ function BoardLink({ filled, onClick, children }: { filled: boolean; onClick?: (
   );
 }
 
-function OpenBoard({ filled, projects }: { filled: boolean; projects: Project[] }) {
-  const column = useFirstNamed(projects)?.column ?? "next";
+function OpenBoard({ on, projects }: { on: boolean; projects: Project[] }) {
+  const named = useFirstNamed(projects)?.column;
+  const column = on && named ? named : "next";
   return (
-    <BoardLink filled={filled} onClick={() => lookAtColumn(column)}>
+    <BoardLink filled={on} onClick={() => lookAtColumn(column)}>
       Open the board
     </BoardLink>
   );
@@ -203,7 +204,7 @@ const faces: Record<ExperimentKey, Face> = {
     Drawing: ClickAwayDrawing,
     off: "Turn on to close a card's peek by clicking empty space on the board.",
     On: () => "Click empty space on the board to close a card's peek.",
-    Open: ({ filled }) => <BoardLink filled={filled}>Open the board</BoardLink>,
+    Open: ({ on }) => <BoardLink filled={on}>Open the board</BoardLink>,
   },
 };
 
@@ -244,7 +245,7 @@ function ExperimentCard({ experiment: { key, title, help }, on, projects }: { ex
           <p className="mt-[11px] text-[14px] text-(--set-muted) max-[719px]:mt-1.5 max-[719px]:text-[13px]">{on ? <face.On projects={projects} /> : face.off}</p>
         </div>
         <div className="mt-2 flex max-[719px]:mt-0">
-          <face.Open filled={on} projects={projects} />
+          <face.Open on={on} projects={projects} />
         </div>
       </div>
     </section>
