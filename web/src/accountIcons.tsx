@@ -38,14 +38,6 @@ export function PlusIcon({ className }: { className?: string }) {
   );
 }
 
-export function ArrowUpRightIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true" className={`shrink-0 ${className ?? ""}`} style={{ width: 16, height: 16, overflow: "visible" }}>
-      <path d="M4.512 4.016q-.16 .046-.297 .175-.137 .129-.184 .289-.062 .223 .032 .45 .097 .222 .289 .336 .097 .031 .222 .046 .196 .016 .754 .032h4.383l-2.801 2.801q-1.887 1.886-2.351 2.367-.461 .48-.496 .543-.125 .273-.016 .531 .113 .254 .367 .367 .258 .11 .531-.015 .063-.036 .543-.497 .481-.464 2.368-2.351l2.8-2.801v2.527q0 2.543 .032 2.641 .031 .207 .175 .336 .227 .223 .528 .199 .304-.023 .48-.281l.031-.031q.051-.063 .067-.207 .015-.176 .031-.785v-6.145l-.047-.109q-.031-.129-.144-.243-.114-.113-.243-.144l-.109-.047h-3.441q-3.422 0-3.504 .016z" fill="currentColor" />
-    </svg>
-  );
-}
-
 export function XIcon({ size = 16, className }: { size?: number; className?: string }) {
   return (
     <svg viewBox="0 0 16 16" aria-hidden="true" className={`shrink-0 ${className ?? ""}`} style={{ width: size, height: size, overflow: "visible" }}>
