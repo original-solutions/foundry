@@ -673,6 +673,72 @@ mod tests {
             );
         }
 
+        fn told(council: DirectorCouncil) -> DirectorStart {
+            let mut start = start();
+            start.request.council = Some(council);
+            start
+        }
+
+        fn asking() -> String {
+            "question: Left or right?\nchoice: Left\nchoice: Right\nleaning: 2\nwhy: It is shorter.\nFACTORY-DIRECTOR: council\n".into()
+        }
+
+        #[tokio::test]
+        async fn a_session_told_to_ask_first_gives_its_question_and_never_an_answer() {
+            let asks = rig(Script::EndsWith(asking()));
+            assert_eq!(
+                asks.result(told(DirectorCouncil::First)).await,
+                DirectorResult::Council {
+                    question: "Left or right?".into(),
+                    choices: vec!["Left".into(), "Right".into()],
+                    leaning: 2,
+                    why: "It is shorter.".into(),
+                }
+            );
+            assert_eq!(
+                asks.host.started.lock().unwrap()[0].2.line,
+                crate::factory::director::first_message(Some(Council::First))
+            );
+
+            let answers = rig(Script::EndsWith(passing()));
+            assert_eq!(
+                answers.result(told(DirectorCouncil::First)).await,
+                person("the director answered before the council was asked")
+            );
+        }
+
+        #[tokio::test]
+        async fn a_session_told_the_councils_choice_reads_it_with_no_secret() {
+            let rig = rig(Script::EndsWith(passing()));
+            let result = rig
+                .result(told(DirectorCouncil::Decided {
+                    question: format!("Which way? {SECRET}"),
+                    choice: format!("Go left {SECRET}"),
+                }))
+                .await;
+
+            assert!(
+                matches!(result, DirectorResult::Answer { .. }),
+                "{result:?}"
+            );
+            let started = rig.host.started.lock().unwrap();
+            assert_eq!(
+                started[0].2.line,
+                crate::factory::director::first_message(Some(Council::Decided {
+                    question: "",
+                    choice: "",
+                }))
+            );
+            let body = rig.file(BODY_PATH);
+            let decision = body
+                .split_once("## The council's decision")
+                .unwrap_or_else(|| panic!("no decision in {body}"))
+                .1;
+            assert!(decision.contains("Which way?"), "{decision}");
+            assert!(decision.contains("Go left"), "{decision}");
+            assert!(!body.contains("pw0123secret"), "{body}");
+        }
+
         #[tokio::test]
         async fn an_older_coordinators_other_comments_never_reach_the_body_file() {
             let rig = rig(Script::EndsWith(passing()));

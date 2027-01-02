@@ -407,6 +407,11 @@ const RUNS_WITH_EVENT: &str = "SELECT id FROM factory_records \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
      AND id >= ?1 AND id < ?2";
 
+pub(super) const DIRECTOR_QUESTIONS: &str = "SELECT id, record FROM factory_records \
+     INDEXED BY factory_records_director_by_owner \
+     WHERE kind = 'director' AND owner = ?1 AND instr(record, '\"council\":') > 0 \
+     ORDER BY version";
+
 pub(super) const DIRECTOR_ACTIONS_ON: &str = "SELECT id, version, record FROM factory_records \
      INDEXED BY factory_records_director_act_issue WHERE kind = 'director_action' \
      AND CASE WHEN json_valid(record) THEN \
@@ -1552,11 +1557,7 @@ impl Store {
     }
 
     pub fn director_questions(&self, me: MachineId) -> Result<Vec<StoredDirector>, StoreError> {
-        let mut query = self.db.read(
-            "SELECT id, record FROM factory_records
-             WHERE kind = 'director' AND owner = ?1 AND instr(record, '\"council\":') > 0
-             ORDER BY version",
-        )?;
+        let mut query = self.db.read(DIRECTOR_QUESTIONS)?;
         let rows = query.query_map(params![me.to_string()], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;

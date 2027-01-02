@@ -2655,6 +2655,19 @@ describe("SettingsProjects setting access", () => {
     const power = () => within(panel()).getByRole<HTMLInputElement>("switch", { name: "Ask Council before answering for foundry" });
     const save = () => fireEvent.click(within(bar()!).getByRole("button", { name: "Save 1 change" }));
 
+    const HELP = "Council checks the issue and this project’s files. If it can’t answer, the run waits for you.";
+    const described = () =>
+      power()
+        .getAttribute("aria-describedby")
+        ?.split(" ")
+        .map((id) => document.getElementById(id)?.textContent)
+        .join(" ");
+
+    it("has its help read out with the switch", async () => {
+      await show({ factory: both }, "foundry");
+      expect(described()).toBe(HELP);
+    });
+
     it("is off until a project turns it on, and says what it does", async () => {
       await show({ factory: both }, "foundry");
       expect(power().checked).toBe(false);
@@ -2718,6 +2731,7 @@ describe("SettingsProjects setting access", () => {
       await behind(COUNCIL_FIRST_SINCE - 1, "foundry", undefined, first(true));
       await waitFor(() => expect(within(panel()).getByText(`Ask Council before answering can be edited once the acting coordinator speaks protocol ${COUNCIL_FIRST_SINCE}`)).toBeDefined());
       expect([power().checked, power().disabled]).toEqual([true, true]);
+      expect(described()).toBe(`${HELP} Ask Council before answering can be edited once the acting coordinator speaks protocol ${COUNCIL_FIRST_SINCE}`);
     });
   });
 

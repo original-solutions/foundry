@@ -3261,18 +3261,36 @@ mod tests {
                     "citations": [{"read": format!("src/{SECRET}")}, {"learning": 3}, "issue"],
                 }),
                 serde_json::json!({"kind": "person", "reason": format!("see {SECRET}")}),
+                serde_json::json!({
+                    "kind": "council",
+                    "question": format!("which of {SECRET}"),
+                    "choices": ["left", format!("right {SECRET}")],
+                    "leaning": 2,
+                    "why": format!("see {SECRET}"),
+                }),
             ] {
                 let body = serde_json::json!({"state": "done", "result": result}).to_string();
                 let read = director_state_read(&answer(200, &body)).unwrap();
                 let shown = serde_json::to_string(&read).unwrap();
                 assert!(!shown.contains("ghs_secret0123"), "{shown}");
-                if let DirectorState::Done {
-                    result: DirectorResult::Answer { citations, .. },
-                } = read.state
-                {
-                    assert_eq!(citations.len(), 3);
-                    assert_eq!(citations[1], DirectorCitation::Learning(3));
-                    assert_eq!(citations[2], DirectorCitation::Issue);
+                match read.state {
+                    DirectorState::Done {
+                        result: DirectorResult::Answer { citations, .. },
+                    } => {
+                        assert_eq!(citations.len(), 3);
+                        assert_eq!(citations[1], DirectorCitation::Learning(3));
+                        assert_eq!(citations[2], DirectorCitation::Issue);
+                    }
+                    DirectorState::Done {
+                        result:
+                            DirectorResult::Council {
+                                choices, leaning, ..
+                            },
+                    } => {
+                        assert_eq!((choices.len(), leaning), (2, 2));
+                        assert_eq!(choices[0], "left");
+                    }
+                    _ => {}
                 }
             }
         }

@@ -16,6 +16,7 @@ The council is asked about a run's missing information, either because the proje
 - The session that asks does not write the draft. Once the council decides, a second session is started, told the question and the choice, and its answer becomes the draft. It goes through the same checks as any draft, and a person sends it. A second session that asks the council again sends the run to the person.
 - With the project's switch on, an `answer` from the first session is not used: the run goes to the person. So no draft can exist that the council was not asked about.
 - With the switch on and a council that cannot answer, no session starts. The run goes to the person with the reason the council cannot answer. With the switch off, the first session is not told about the council, and an unsure Director goes to the person as before.
+- A session that must be told to ask the council, or told its choice, never starts on a machine whose Foundry is older than `COUNCIL_FIRST_SINCE` or has not said what it is. The run stays as it is, with a reason that names the machine, and the session starts once the machine is updated.
 - The switch is read when a session starts. Changing it while a question is open changes nothing for that question.
 - The question is shown on the run's peek. Settings → Council goes on showing only questions from the Director's conversation.
 - A question whose run no longer waits for it is stopped, and frees its gate slot.
@@ -32,8 +33,9 @@ The council is asked about a run's missing information, either because the proje
 - `crates/foundryd/src/factory/director.rs`: `COUNCIL_LINE`, `Council`, `first_message`, `allowed`
 - `crates/foundryd/src/factory/director_records.rs`: `keep_question`
 - `crates/foundryd/src/factory/director_thread/asking.rs`: `Asking`, `Home`, `draft_key`
-- `crates/foundryd/src/factory/runs/directing.rs`: `Council`, `WAITS_FOR_THE_COUNCIL`
+- `crates/foundryd/src/factory/runs/directing.rs`: `Council`, `WAITS_FOR_THE_COUNCIL`, `CANNOT_BE_TOLD`, `waits_for_room`
 - `crates/foundryd/src/factory/runs/directing/drafter.rs`: `ASKED_TWICE`
 - `crates/foundryd/src/factory/council/ready.rs`: `cannot_settle_drafts`
 - `crates/foundryd/src/factory/worker.rs`: `DirectorCouncil`, `DirectorResult`
+- `web/src/CouncilQuestion.tsx`: `CouncilQuestion`
 - `web/src/flow/FlowPeek.tsx`: `DraftCouncil`

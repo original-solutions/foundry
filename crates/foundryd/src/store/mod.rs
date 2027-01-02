@@ -191,6 +191,9 @@ const MIGRATIONS: &[&str] = &[
                  CAST(json_extract(record, '$.body.act.issue') AS TEXT) END
          )
          WHERE kind = 'director_action';",
+    "CREATE INDEX factory_records_director_by_owner
+         ON factory_records (owner, version)
+         WHERE kind = 'director';",
 ];
 
 /// The session row with an id, by the records table's key.

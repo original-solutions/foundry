@@ -6,7 +6,7 @@ import { retryable } from "../attention/attention";
 import { issueShown } from "../factory";
 import type { DirectorQuestion, HeldDraft } from "../generated/wire";
 import { totals } from "../changes";
-import { choiceOf, voterOf } from "../councilVote";
+import { CouncilQuestion } from "../CouncilQuestion";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
 import { ended } from "../ends";
 import { useExperiment } from "../experiments";
@@ -581,33 +581,11 @@ function LearningBlock({ project, draft, onSkip }: { project: string; draft: str
   );
 }
 
-function DraftCouncil({ question: { question, choices, leaning, why, asked } }: { question: DirectorQuestion }) {
-  const votes = asked.votes ?? [];
+function DraftCouncil({ question }: { question: DirectorQuestion }) {
   return (
     <section data-draft-council className="flex flex-col gap-1 text-xs leading-[17px] break-words text-(--flow-muted)">
       <h3 className={PEEK_HEAD}>ASKED THE COUNCIL</h3>
-      <p className="whitespace-pre-wrap text-(--flow-text)">{question}</p>
-      <ul aria-label="Choices">
-        {choices.map((_, at) => (
-          <li key={at}>{choiceOf(choices, at + 1)}</li>
-        ))}
-      </ul>
-      <p className="whitespace-pre-wrap">{`The Director leans to: ${choices[leaning - 1] ?? choiceOf(choices, leaning)}. ${why}`}</p>
-      {votes.length > 0 && (
-        <ul aria-label="Votes" className="flex flex-col gap-1 border-l-2 border-(--flow-border) pl-2.5">
-          {votes.map((vote) => (
-            <li key={vote.member}>
-              <p className="flex flex-wrap gap-x-2">
-                <span>{vote.member}</span>
-                <span className="min-w-0 break-words">{voterOf(vote)}</span>
-                <span className="min-w-0 break-words text-(--flow-text)">{choiceOf(choices, vote.choice)}</span>
-              </p>
-              <p className="whitespace-pre-wrap">{vote.why}</p>
-            </li>
-          ))}
-        </ul>
-      )}
-      {asked.decided !== undefined && <p className="text-(--flow-text)">{`The council decided: ${choiceOf(choices, asked.decided)}`}</p>}
+      <CouncilQuestion {...question} strong="text-(--flow-text)" rule="border-(--flow-border) pl-2.5" />
     </section>
   );
 }

@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { MembersIcon } from "./councilIcons";
 import { COUNCIL_FIRST_HELP, COUNCIL_FIRST_LABEL, keyCouncilFirst } from "./projectFields";
 import { ProjectNote } from "./ProjectNote";
@@ -10,6 +11,8 @@ export function ProjectCouncilFirst({ project: p, draft }: { project: Project; d
   const { values, set, councilFirstLock, markOf } = draft;
   const key = keyCouncilFirst(p.id);
   const mark = markOf(key);
+  const help = useId();
+  const lock = useId();
   return (
     <div {...mark.attributes} className={`border-t border-t-(--set-border) px-6 py-4 max-sm:px-0 ${mark.className}`}>
       <div data-testid="council-first" className="text-(--set-text)">
@@ -18,13 +21,15 @@ export function ProjectCouncilFirst({ project: p, draft }: { project: Project; d
           <div className="min-w-0 flex-1 pt-0.5 leading-[normal] max-sm:pt-0">
             <p className="text-sm leading-[normal] font-semibold max-sm:hidden">{COUNCIL_FIRST_LABEL}</p>
             <p className="text-[15px] leading-[normal] sm:hidden">Ask Council first</p>
-            <p className="mt-2.5 text-xs leading-[normal] font-medium text-(--set-muted) max-sm:hidden">{COUNCIL_FIRST_HELP}</p>
+            <p id={help} className="mt-2.5 text-xs leading-[normal] font-medium text-(--set-muted) max-sm:hidden">{COUNCIL_FIRST_HELP}</p>
             <p className="mt-[7px] text-[12.5px] leading-[normal] text-(--set-muted) sm:hidden">Check the issue and project files.</p>
-            <LockedReason reason={councilFirstLock} />
+            <div id={lock}>
+              <LockedReason reason={councilFirstLock} />
+            </div>
             <ProjectNote projectId={p.id} keys={[key]} draft={draft} />
           </div>
           <span className="max-sm:mt-[9px]">
-            <PowerSwitch size="large" label={`${COUNCIL_FIRST_LABEL} for ${p.name}`} checked={values[key] === true} disabled={!!councilFirstLock} onChange={(next) => set(p.id, key, next)} />
+            <PowerSwitch size="large" label={`${COUNCIL_FIRST_LABEL} for ${p.name}`} checked={values[key] === true} disabled={!!councilFirstLock} describedBy={councilFirstLock ? `${help} ${lock}` : help} onChange={(next) => set(p.id, key, next)} />
           </span>
         </div>
         <p className="mt-3 px-0.5 text-sm leading-[19px] text-(--set-muted) sm:hidden">If Council cannot answer, the run waits for you. A second question always comes back to you.</p>

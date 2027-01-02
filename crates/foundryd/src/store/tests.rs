@@ -5205,6 +5205,16 @@ mod perf_indexes {
     }
 
     #[test]
+    fn a_machines_open_director_questions_are_found_in_order_by_their_index() {
+        let (_dir, store) = open();
+        let plan = plan(&store, factory::DIRECTOR_QUESTIONS);
+        assert_eq!(
+            plan,
+            "SEARCH factory_records USING INDEX factory_records_director_by_owner (owner=?)"
+        );
+    }
+
+    #[test]
     fn the_changed_runs_are_found_by_seeking_their_index() {
         let (_dir, store) = open();
         let plan = plan(&store, factory::RUNS_CHANGED);

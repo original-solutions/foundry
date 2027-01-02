@@ -15,8 +15,8 @@ use super::super::RunProject;
 use super::super::gating::UNSEEN_PASSES;
 use super::super::progress::Seen;
 use super::{
-    BUSY, Council, LEFT_DRAFTING, MACHINES_PAUSED, NEWER, NO_ANSWER, NO_MACHINE, NO_SLOT,
-    TIMED_OUT, WAITS_FOR_THE_COUNCIL, WROTE,
+    BUSY, CANNOT_BE_TOLD, Council, LEFT_DRAFTING, MACHINES_PAUSED, NEWER, NO_ANSWER, NO_MACHINE,
+    NO_SLOT, TIMED_OUT, WAITS_FOR_THE_COUNCIL, WROTE,
 };
 use crate::factory::director_records::{DirectorRecordError, DirectorRecords, Move};
 use crate::factory::director_thread::Happened;
@@ -52,6 +52,7 @@ pub trait Room {
 
 enum Launched {
     Started(WorkspaceId, (String, String)),
+    CannotBeTold(String),
     Later,
     Failed,
 }
@@ -348,6 +349,10 @@ impl Drafter<'_> {
                     self.room.give();
                 }
             }
+            Launched::CannotBeTold(reason) => {
+                self.room.give();
+                self.write(run, &waiting, waiting.clone(), Some(reason), None)?;
+            }
             Launched::Later => self.room.give(),
             Launched::Failed => {
                 self.room.give();
@@ -371,8 +376,9 @@ impl Drafter<'_> {
         name: &str,
     ) -> Result<Launched, LeaseLost> {
         let run = &record.run;
-        let Ok(council) = self.council(record, machine) else {
-            return Ok(Launched::Later);
+        let council = match self.council(record, machine) {
+            Ok(council) => council,
+            Err(reason) => return Ok(Launched::CannotBeTold(reason)),
         };
         let Some(commit) = self.commit(run, seen) else {
             return Ok(Launched::Later);
@@ -484,11 +490,9 @@ impl Drafter<'_> {
         &self,
         record: &DirectorRecord,
         machine: MachineId,
-    ) -> Result<Option<DirectorCouncil>, TooOld> {
-        let knows = self
-            .view
-            .protocol(Target::Machine(machine))
-            .is_some_and(|speaks| speaks >= COUNCIL_FIRST_SINCE);
+    ) -> Result<Option<DirectorCouncil>, String> {
+        let speaks = self.view.protocol(Target::Machine(machine));
+        let knows = speaks.is_some_and(|speaks| speaks >= COUNCIL_FIRST_SINCE);
         let wanted = match record.council.as_ref() {
             Some(asked) => asked.chosen().map(|choice| DirectorCouncil::Decided {
                 question: asked.question.clone(),
@@ -499,7 +503,13 @@ impl Drafter<'_> {
             None => None,
         };
         if wanted.is_some() && !knows {
-            return Err(TooOld);
+            let name = self.shared.machine_name(machine);
+            let why = if speaks.is_some() {
+                "runs a Foundry too old to ask the council; update it"
+            } else {
+                "has not said which Foundry it runs"
+            };
+            return Err(format!("{CANNOT_BE_TOLD}{name} {why}"));
         }
         Ok(wanted)
     }
@@ -657,8 +667,12 @@ impl Drafter<'_> {
                     )?;
                     return Ok(());
                 }
-                let Ok(council) = self.council(record, machine) else {
-                    return Ok(());
+                let council = match self.council(record, machine) {
+                    Ok(council) => council,
+                    Err(reason) => {
+                        self.write(run, from, from.clone(), Some(reason), None)?;
+                        return Ok(());
+                    }
                 };
                 let Some(request) = self.request(run, seen, council) else {
                     return Ok(());
@@ -830,8 +844,6 @@ impl Drafter<'_> {
         Ok(false)
     }
 }
-
-struct TooOld;
 
 const ASKED_TWICE: &str = "The director asked the council again after it decided.";
 

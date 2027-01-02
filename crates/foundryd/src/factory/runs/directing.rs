@@ -46,6 +46,7 @@ pub const NEWER: &str = "A newer run of the issue started before a draft was mad
 pub const NO_SLOT: &str = "Waits for a free gate slot.";
 pub const BUSY: &str = "No machine is free to run the director session: ";
 pub const MACHINES_PAUSED: &str = "Every machine that can take it is paused: ";
+pub const CANNOT_BE_TOLD: &str = "The director session cannot start: ";
 pub const NO_MACHINE: &str = "No machine can run the director session.";
 pub const NO_ANSWER: &str = "The director session ended with no answer.";
 pub const TIMED_OUT: &str = "The director session was stopped after 30 minutes.";
@@ -841,7 +842,10 @@ pub fn shown(
 }
 
 pub fn waits_for_room(reason: &str) -> bool {
-    reason == NO_SLOT || reason.starts_with(BUSY) || reason.starts_with(MACHINES_PAUSED)
+    reason == NO_SLOT
+        || [BUSY, MACHINES_PAUSED, CANNOT_BE_TOLD]
+            .iter()
+            .any(|head| reason.starts_with(head))
 }
 
 fn or_none(read: Result<Vec<StoredDirector>, StoreError>, repo: &str) -> Vec<StoredDirector> {
