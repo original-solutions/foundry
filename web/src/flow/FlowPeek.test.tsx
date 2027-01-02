@@ -642,6 +642,87 @@ describe("factory build session", () => {
     expect(daemon.reads.filter((r) => /resume|settle/.test(r.url))).toEqual([{ url: "/api/factory/runs/o__r__42__1/resume", method: "POST", body: { message: "go on" } }]);
   });
 
+  describe("a resume message that was not sent", () => {
+    const MESSAGE = "Message for the resumed session";
+    const RESUME = "POST /api/factory/runs/:id/resume";
+    const resumable = (run = "o__r__42__1") =>
+      stuck({ key: run, terminals: [ended], lead: ended, run: { item: heldUp({ run, kind: "stuck", sessions: ["s9"], approved_at: "2026-12-01T00:00:00Z" }), held: "stuck" }, resumable: true });
+    const box = (within_: HTMLElement) => within(within_).queryByRole<HTMLTextAreaElement>("textbox", { name: MESSAGE });
+    const type = (drawer: HTMLElement) => {
+      fireEvent.click(within(drawer).getByTestId("resume-run"));
+      fireEvent.change(box(drawer)!, { target: { value: "go on" } });
+    };
+
+    it("is there in its open box when the peek opens again, and takes no focus", async () => {
+      fakeDaemon({});
+      const shown = await besideItsCard(resumable());
+      type(shown.drawer());
+      expect(document.activeElement).toBe(box(shown.drawer()));
+      shown.close();
+      shown.open();
+      expect(box(shown.drawer())?.value).toBe("go on");
+      expect(document.activeElement).not.toBe(box(shown.drawer()));
+    });
+
+    it("opens no box on the run's card", async () => {
+      fakeDaemon({});
+      const shown = await besideItsCard(resumable());
+      type(shown.drawer());
+      expect(box(shown.board)).toBeNull();
+      shown.close();
+      expect(box(shown.board)).toBeNull();
+    });
+
+    it("stays with its run when the next run takes the card over", async () => {
+      fakeDaemon({});
+      const live = await peekLive(resumable());
+      type(live.drawer());
+      live.swap(resumable("o__r__42__2"));
+      expect(box(live.drawer())).toBeNull();
+      live.swap(resumable());
+      expect(box(live.drawer())?.value).toBe("go on");
+    });
+
+    it("leaves the box closed after Cancel", async () => {
+      fakeDaemon({});
+      const shown = await besideItsCard(resumable());
+      type(shown.drawer());
+      fireEvent.click(within(shown.drawer()).getByRole("button", { name: "Cancel" }));
+      shown.close();
+      shown.open();
+      expect(box(shown.drawer())).toBeNull();
+      fireEvent.click(within(shown.drawer()).getByTestId("resume-run"));
+      expect(box(shown.drawer())?.value).toBe("");
+    });
+
+    it("is gone once the resume was asked, even when the peek closed while it was on its way", async () => {
+      const resuming = unanswered();
+      const daemon = fakeDaemon({ [RESUME]: resuming.route });
+      const shown = await besideItsCard(resumable());
+      type(shown.drawer());
+      fireEvent.click(within(shown.drawer()).getByRole("button", { name: "Resume now" }));
+      await waitFor(() => expect(daemon.reads.filter((r) => r.method === "POST")).toHaveLength(1));
+      shown.close();
+      await resuming.answer(json(200, { asked: true }));
+      cleanup();
+      const { drawer } = await peek(resumable());
+      expect(box(drawer)).toBeNull();
+      fireEvent.click(within(drawer).getByTestId("resume-run"));
+      expect(box(drawer)?.value).toBe("");
+    });
+
+    it("closes the box for good while the resume starts", async () => {
+      fakeDaemon({});
+      const live = await peekLive(resumable());
+      type(live.drawer());
+      const starting = resumable();
+      live.swap({ ...starting, run: { ...starting.run!, item: { ...starting.run!.item, resume: { state: "starting", version: 5 } } } } as Placed);
+      expect(box(live.drawer())).toBeNull();
+      live.swap(resumable());
+      expect(box(live.drawer())).toBeNull();
+    });
+  });
+
   it("counts no rows it does not show", async () => {
     const { drawer } = await peek(stuck({ workspaces: [], terminals: [sessionRow("idle")], lead: undefined }));
     expect(screen.queryByRole("list", { name: "Terminals" })).toBeNull();
@@ -649,6 +730,39 @@ describe("factory build session", () => {
     expect(within(drawer).queryByText(/^\d+ sessions?/)).toBeNull();
   });
 });
+
+async function besideItsCard(card: Placed) {
+  function Board() {
+    const [peeking, setPeeking] = useState(true);
+    return (
+      <FactoryContext.Provider value={{ p0: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal", director: "foundry-director" } }}>
+        <Shell.Provider value={noShell}>
+          <button type="button" onClick={() => setPeeking((was) => !was)}>
+            Toggle peek
+          </button>
+          <FlowCard card={card} now={CLAIMED} projects={projects} machines={[studio]} typical={undefined} />
+          {peeking && <FlowPeek card={card} projects={projects} here={ME} onClose={() => {}} />}
+        </Shell.Provider>
+      </FactoryContext.Provider>
+    );
+  }
+  await renderApp(withFleet(<Board />, { connected: true }), "/");
+  const toggle = () => fireEvent.click(screen.getByRole("button", { name: "Toggle peek" }));
+  return {
+    board: screen.getByRole("article"),
+    drawer: () => screen.getByRole("complementary"),
+    close: () => {
+      toggle();
+      expect(screen.queryByRole("complementary")).toBeNull();
+    },
+    open: toggle,
+  };
+}
+
+const unanswered = () => {
+  let answer: (reply: Response) => void = () => {};
+  return { route: () => new Promise<Response>((done) => (answer = done)), answer: (reply: Response) => act(async () => answer(reply)) };
+};
 
 async function peekLive(start: Placed) {
   function Live() {
@@ -751,6 +865,27 @@ describe("settle_from_foundry", () => {
     await peek(stuck());
     await block();
     expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reason" }).value).toBe("");
+  });
+
+  it("takes no change to the findings or the reason while a settle sent before the peek closed is on its way", async () => {
+    const settle = unanswered();
+    const daemon = fakeDaemon({ [FINDINGS]: says(finding("c1"), finding("c2")), [`POST ${SETTLE}`]: settle.route });
+    const shown = await besideItsCard(stuck());
+    await block();
+    pick(/c1/);
+    because("known");
+    press();
+    await waitFor(() => expect(daemon.reads.filter((r) => r.method === "POST")).toHaveLength(1));
+    shown.close();
+    shown.open();
+    await block();
+    const reason = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reason" });
+    expect(reason().disabled).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /c2/ }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Settle" }).disabled).toBe(true);
+    await settle.answer(json(200, { findings: [settled("c1"), finding("c2")] } satisfies RunFindings));
+    await waitFor(() => expect(reason().disabled).toBe(false));
+    expect(reason().value).toBe("");
   });
 
   it("says every finding is settled once none is open, with no list, reason or button", async () => {
@@ -2386,8 +2521,14 @@ describe("flow peek director", () => {
       fireEvent.change(field(live.drawer()), { target: { value: EDITED } });
       fireEvent.click(sendEdited(live.drawer()));
       await waitFor(() => expect(learningOf(live.drawer())).not.toBeNull());
-      live.swap(runCard({ run: "o__r__42__2", step: "building" }, "building"));
+      const learning = (drawer: HTMLElement) => within(learningOf(drawer)!).getByRole<HTMLTextAreaElement>("textbox", { name: "Learning" });
+      fireEvent.change(learning(live.drawer()), { target: { value: LEARNING } });
+      const next = runCard({ run: "o__r__42__2", step: "building" }, "building");
+      live.swap(next);
       expect(learningOf(live.drawer())).not.toBeNull();
+      expect(learning(live.drawer()).value).toBe(LEARNING);
+      cleanup();
+      expect(learning(await peekAs(next)).value).toBe(LEARNING);
     });
 
     it("puts Edit in the foot between Send answer and Leave", async () => {
@@ -2530,7 +2671,10 @@ describe("flow peek director", () => {
     it("keeps an edited answer that was not sent when the peek closes", async () => {
       const { drawer } = await editing();
       fireEvent.change(field(drawer), { target: { value: EDITED } });
-      expect(field(await reopened()).value).toBe(EDITED);
+      expect(document.activeElement).toBe(field(drawer));
+      const again = await reopened();
+      expect(field(again).value).toBe(EDITED);
+      expect(document.activeElement).not.toBe(field(again));
     });
 
     it("keeps the edited answer when the address asks to edit the card again", async () => {
@@ -2568,6 +2712,27 @@ describe("flow peek director", () => {
       fireEvent.click(within(learningOf(again)!).getByRole("button", { name: "Add learning" }));
       expect(await within(again).findByText("Learning 12 added")).toBeDefined();
       expect(learningOf(await reopened())).toBeNull();
+    });
+
+    it("takes no change to a learning sent before the peek closed while it is on its way", async () => {
+      const adding = unanswered();
+      const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok, "POST /api/director/learnings": adding.route });
+      const shown = await besideItsCard(card(drafted()));
+      fireEvent.click(within(footOf(shown.drawer())).getByRole("button", { name: "Edit" }));
+      fireEvent.change(field(shown.drawer()), { target: { value: EDITED } });
+      fireEvent.click(sendEdited(shown.drawer()));
+      await waitFor(() => expect(learningOf(shown.drawer())).not.toBeNull());
+      const learning = () => within(learningOf(shown.drawer())!).getByRole<HTMLTextAreaElement>("textbox", { name: "Learning" });
+      fireEvent.change(learning(), { target: { value: LEARNING } });
+      fireEvent.click(within(learningOf(shown.drawer())!).getByRole("button", { name: "Add learning" }));
+      await waitFor(() => expect(learned(daemon)).toHaveLength(1));
+      shown.close();
+      shown.open();
+      expect(learning().value).toBe(LEARNING);
+      expect(learning().disabled).toBe(true);
+      for (const name of ["Add learning", "Skip"]) expect(within(learningOf(shown.drawer())!).getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(true);
+      await adding.answer(json(200, { number: 12 }));
+      expect(await within(shown.drawer()).findByText("Learning 12 added")).toBeDefined();
     });
 
     it("keeps no learning after Skip", async () => {
