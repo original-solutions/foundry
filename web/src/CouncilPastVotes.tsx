@@ -9,7 +9,7 @@ const QUERY = ["council-votes"];
 const ASKED = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 export function CouncilPastVotes({ signal, narrow }: { signal: string; narrow: boolean }) {
-  const { data } = useQuery({ queryKey: QUERY, queryFn: () => get<CouncilVotes>("/api/council/votes") });
+  const { data } = useQuery({ queryKey: QUERY, queryFn: async () => (await get("/api/council/votes")) as CouncilVotes });
   useRereadOnChange(QUERY, signal);
   if (!data?.votes.length) return null;
   return (
