@@ -6611,7 +6611,7 @@ mod council_seat {
                 CouncilStart {
                     provider: foundry_proto::factory::Provider::Claude,
                     project: ProjectId::random(),
-                    lens: CouncilLens::Correctness,
+                    lens: Some(CouncilLens::Correctness),
                     label: "correctness".into(),
                     model: model(),
                     effort: EFFORT.into(),
@@ -7210,7 +7210,7 @@ mod council_review_seats {
                     CouncilStart {
                         provider: foundry_proto::factory::Provider::Claude,
                         project,
-                        lens,
+                        lens: Some(lens),
                         label: lens.as_str().into(),
                         model: model(),
                         effort: EFFORT.into(),
