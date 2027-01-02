@@ -1445,9 +1445,9 @@ pub(super) fn passed_on_refusal_of(
                  {COUNCIL_GATE_SINCE}"
             ),
             _ => format!(
-                "cannot pass the council's gate, a seat on an added lens or an account on to \
-                 {acting}, the acting coordinator, which speaks protocol {speaks}: they need \
-                 protocol {COUNCIL_GATE_SINCE}"
+                "cannot pass the council's gate or a seat on an added lens on to {acting}, \
+                 the acting coordinator, which speaks protocol {speaks}: they need protocol \
+                 {COUNCIL_GATE_SINCE}"
             ),
         };
     }

@@ -201,8 +201,8 @@ async fn a_change_to_the_members_lenses_or_gate_is_not_passed_to_an_older_acting
         .held_back(&edit, id(B), BELOW_GATE, false, held)
         .to_string();
     let expected = format!(
-        "cannot pass the council's gate, a seat on an added lens or an account on to {}, the \
-         acting coordinator, which speaks protocol {BELOW_GATE}: they need protocol \
+        "cannot pass the council's gate or a seat on an added lens on to {}, the acting \
+         coordinator, which speaks protocol {BELOW_GATE}: they need protocol \
          {COUNCIL_GATE_SINCE}",
         id(B)
     );
