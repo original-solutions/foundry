@@ -94,6 +94,33 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub cut_off: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub review: Option<ReviewSession>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct ReviewSession {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub pull_request: Option<u64>,
+    pub round: u32,
+    pub persona: String,
+    pub head: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub outcome: Option<ReviewOutcome>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewOutcome {
+    Finished,
+    Incomplete,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,6 +225,7 @@ impl Session {
             provider: Provider::Claude,
             director_thread: false,
             cut_off: false,
+            review: None,
         }
     }
 }
@@ -792,6 +820,60 @@ pub(crate) mod tests {
             json["origin"] = serde_json::json!({ "kind": "webhook", "from": "ci" });
             let read: Session = serde_json::from_value(json).unwrap();
             assert_eq!(read.origin, Some(Origin::Unknown));
+        }
+    }
+
+    mod review_session {
+        use super::*;
+
+        fn of(persona: &str) -> Record<Session> {
+            let mut record = session();
+            record.body.review = Some(ReviewSession {
+                pull_request: Some(12),
+                round: 3,
+                persona: persona.into(),
+                head: "a".repeat(40),
+                outcome: None,
+            });
+            record
+        }
+
+        #[test]
+        fn the_record_says_the_pull_request_the_round_and_the_persona_the_checker_included() {
+            for who in ["security", "checker"] {
+                let record = of(who);
+                let wire = serde_json::to_value(&record).unwrap();
+                let review = &wire["body"]["review"];
+                assert_eq!(review["pull_request"], 12);
+                assert_eq!(review["round"], 3);
+                assert_eq!(review["persona"], who);
+                assert!(review.get("outcome").is_none());
+                assert_round_trip(&record);
+            }
+        }
+
+        #[test]
+        fn a_record_from_before_still_parses_and_says_nothing_new() {
+            let wire = serde_json::to_value(session()).unwrap();
+            assert!(wire["body"].get("review").is_none());
+            let read: Record<Session> = serde_json::from_value(wire).unwrap();
+            assert_eq!(read.body.review, None);
+        }
+
+        #[test]
+        fn how_a_review_ended_round_trips_and_a_later_builds_word_for_it_still_parses() {
+            let mut record = of("security");
+            for outcome in [ReviewOutcome::Finished, ReviewOutcome::Incomplete] {
+                record.body.review.as_mut().unwrap().outcome = Some(outcome);
+                assert_round_trip(&record);
+            }
+            let mut wire = serde_json::to_value(&record).unwrap();
+            wire["body"]["review"]["outcome"] = "set aside".into();
+            let read: Record<Session> = serde_json::from_value(wire).unwrap();
+            assert_eq!(
+                read.body.review.unwrap().outcome,
+                Some(ReviewOutcome::Unknown)
+            );
         }
     }
 

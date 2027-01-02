@@ -34,6 +34,7 @@ pub enum Refusal {
     FolderTaken,
     ProjectRemoved,
     FolderElsewhere,
+    HeadGone(String),
 }
 
 impl fmt::Display for Refusal {
@@ -55,6 +56,9 @@ impl fmt::Display for Refusal {
                 "The session's folder is neither the workspace's folder nor its old \
                  branch-named folder",
             ),
+            Refusal::HeadGone(head) => {
+                write!(f, "The commit its review read, {head}, is gone")
+            }
         }
     }
 }
@@ -64,6 +68,7 @@ impl Inner {
         &self,
         id: WorkspaceId,
         folder: Option<String>,
+        at: Option<&str>,
     ) -> Result<Restored, WorkspaceError> {
         let me = self.me;
         let record = self.with_store(move |store| store.workspace(id)).await?;
@@ -76,7 +81,7 @@ impl Inner {
         let body = record.body;
         let project = body.project;
         let branch = body.branch.clone();
-        if branch.is_empty() {
+        if branch.is_empty() && at.is_none() {
             return Ok(Restored::Refused(Refusal::NoBranch));
         }
         let Some(folder) = folder.map(PathBuf::from) else {
@@ -86,6 +91,18 @@ impl Inner {
         let by_branch = legacy_able(&branch).then(|| self.legacy_folder(project, &branch));
         if folder != by_id && by_branch.as_ref() != Some(&folder) {
             return Ok(Restored::Refused(Refusal::FolderElsewhere));
+        }
+        if let Some(head) = at {
+            match self.fetch_unless_held(project, head).await {
+                Ok(()) => {}
+                Err(WorkspaceError::UnknownProject(_)) => {
+                    return Ok(Restored::Refused(Refusal::ProjectRemoved));
+                }
+                Err(WorkspaceError::UnknownCommitId(head)) => {
+                    return Ok(Restored::Refused(Refusal::HeadGone(head)));
+                }
+                Err(error) => return Err(error),
+            }
         }
         let project_lock = self.lock(project);
         let _held = project_lock.lock().await;
@@ -97,7 +114,13 @@ impl Inner {
         }
         let clone = self.clone_path(project);
         let reference = format!("refs/heads/{branch}");
-        if !tokio::fs::try_exists(&clone).await? || !self.has_ref(&clone, &reference).await? {
+        let tip = if !branch.is_empty() && tokio::fs::try_exists(&clone).await? {
+            self.rev(&clone, &reference).await?
+        } else {
+            None
+        };
+        let detached = at.filter(|head| tip.as_deref() != Some(*head));
+        if tip.is_none() && detached.is_none() {
             return Ok(Restored::Refused(Refusal::BranchGone(branch)));
         }
         let listed = self.worktrees(&clone).await?;
@@ -113,9 +136,11 @@ impl Inner {
         let mut added = false;
         let mut half_done = false;
         for entry in &listed {
-            if entry.branch.as_deref() == Some(branch.as_str())
-                && same_folder(&entry.path, &folder).await
-            {
+            let as_wanted = match detached {
+                Some(_) => entry.branch.is_none(),
+                None => entry.branch.as_deref() == Some(branch.as_str()),
+            };
+            if as_wanted && same_folder(&entry.path, &folder).await {
                 half_done = true;
             }
         }
@@ -124,7 +149,7 @@ impl Inner {
                 .iter()
                 .filter_map(|entry| entry.branch.as_deref())
                 .any(|b| fold(b) == fold(&branch));
-            if checked_out {
+            if checked_out && detached.is_none() {
                 return Ok(Restored::Refused(Refusal::BranchCheckedOut(branch)));
             }
             if tokio::fs::symlink_metadata(&folder).await.is_ok()
@@ -140,15 +165,15 @@ impl Inner {
             self.git(
                 &clone,
                 "-c",
-                [
-                    OsStr::new(ONE_WORKER_PER_CORE),
-                    OsStr::new("worktree"),
-                    OsStr::new("add"),
-                    OsStr::new("--quiet"),
-                    OsStr::new("--"),
-                    folder.as_os_str(),
-                    OsStr::new(&branch),
-                ],
+                [ONE_WORKER_PER_CORE, "worktree", "add", "--quiet"]
+                    .into_iter()
+                    .chain(detached.map(|_| "--detach"))
+                    .chain(["--"])
+                    .map(OsStr::new)
+                    .chain([
+                        folder.as_os_str(),
+                        OsStr::new(detached.unwrap_or(branch.as_str())),
+                    ]),
             )
             .await
             .map_err(as_worktree)?;

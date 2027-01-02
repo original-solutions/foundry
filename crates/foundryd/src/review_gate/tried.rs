@@ -13,6 +13,8 @@ pub(crate) struct TryAsked {
     pub(crate) head: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) since: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pull_request: Option<u64>,
     pub(crate) checkout: PathBuf,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) text: String,

@@ -42,6 +42,13 @@ const QUIET_TONE: Record<Tone, string> = { plain: "text-(--set-muted)", override
 
 const memberLook = (member: keyof typeof MEMBER, tone: Tone = "plain") => `${MEMBER[member]} ${member === "quiet" ? QUIET_TONE[tone] : MEMBER_TONE[tone]} ${MEMBER_CHEVRON[member]?.[tone] ?? ""}`;
 
+const largeBox = "h-[45px] w-full rounded-[7px] border border-(--set-border) bg-(--set-bg) pb-0.5 font-flow-mono text-[14px] leading-5 font-medium text-(--set-text)";
+
+const LARGE = {
+  plain: largeBox,
+  icon: `${largeBox} pr-10`,
+};
+
 const settingBox = (tone: Tone = "plain", size = "h-10 text-sm") => `${size} w-full rounded-lg border ${LOOK[tone].box}`;
 
 export function SettingPick({ tone = "plain", member, className = "", children, ...pick }: ComponentProps<"button"> & { tone?: Tone; member?: MemberLook }) {
@@ -61,8 +68,8 @@ export function SettingPick({ tone = "plain", member, className = "", children, 
   );
 }
 
-export function SettingInput({ compact = false, member, ...input }: Omit<ComponentProps<"input">, "className"> & { compact?: boolean; member?: MemberLook }) {
-  const look = member ? `w-full min-w-0 placeholder:text-(--set-dim) ${memberLook(member === "drawn" ? "typed" : member)}` : `${settingBox("plain", compact ? "h-[34px] text-[13px]" : undefined)} font-mono`;
+export function SettingInput({ compact = false, member, large, ...input }: Omit<ComponentProps<"input">, "className"> & { compact?: boolean; member?: MemberLook; large?: keyof typeof LARGE }) {
+  const look = member ? `w-full min-w-0 placeholder:text-(--set-dim) ${memberLook(member === "drawn" ? "typed" : member)}` : large ? LARGE[large] : `${settingBox("plain", compact ? "h-[34px] text-[13px]" : undefined)} font-mono`;
   return <input autoComplete="off" spellCheck={false} {...input} className={`${look} px-3 disabled:opacity-50`} />;
 }
 
