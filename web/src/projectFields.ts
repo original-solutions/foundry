@@ -30,11 +30,11 @@ export const settingKey: Record<Setting, (id: string) => string> = { login: keyL
 export const fleetKeyOf: Record<Setting, string> = { login: FLEET_LOGIN, on: FLEET_ON, priority: FLEET_PRIORITY, model: FLEET_MODEL, effort: FLEET_EFFORT };
 export const SETTING_LABEL: Record<Setting, string> = { login: "GitHub login", on: "Factory", priority: "Priority", model: "Model", effort: "Effort" };
 export const SETTING_HELP: Record<Setting, string> = {
-  login: "The account the factory works on this repo as.",
-  on: "Let the factory claim new issues here.",
+  login: "Account for this repository.",
+  on: "Allow the factory to claim new issues.",
   priority: "High gets about twice the share of Normal.",
-  model: "The model a new run starts with.",
-  effort: "The effort a new run starts with.",
+  model: "Model used when a new run starts.",
+  effort: "Reasoning effort for new runs.",
 };
 export const FACTORY_BUILD = "factory-build";
 export const BUILDER_LABEL = "Build workflow";
@@ -217,3 +217,9 @@ export const COUNCIL_GATES = [
 export const councilGateLabel = (gate: string) => COUNCIL_GATES.find((o) => o.value === gate)?.label ?? gate;
 
 export const withoutMachine = (message: string) => message.replace(/: [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} /i, ": ");
+
+export function heldLogins(held: Record<string, MachineHeld>, machines: MachineView[]): string[] {
+  const listed = new Set(machines.map((m) => m.id));
+  return [...new Set(Object.entries(held).flatMap(([id, h]) => (listed.has(id) ? h.logins : [])))].sort();
+}
+

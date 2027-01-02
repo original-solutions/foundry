@@ -11,7 +11,6 @@ import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState, fleet, type MachineView } from "./fleet";
 import { BUILDER_SINCE, COUNCIL_GATE_SINCE, FACTORY_DEFAULTS, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE } from "./generated/limits";
-import { SETTING_HELP } from "./projectFields";
 import { SettingsProjects } from "./SettingsProjects";
 import { browserZone, slotText } from "./scheduleApi";
 import { factoryStatus, heldUp, liveRun, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -98,7 +97,8 @@ const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
 const block = (name: string) => screen.getByRole("region", { name });
 const input = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
 const type = (label: string, value: string) => fireEvent.change(input(label), { target: { value } });
-const settingRow = (name: string, setting: string) => within(block(name)).getByText(setting, { selector: "td p" }).closest("tr") as HTMLElement;
+const statusOf = (name: string) => screen.getByRole("button", { name: `Edit ${name}` }).querySelector<HTMLElement>("[id$='-about-status']")!;
+const settingRow = (name: string, setting: string) => within(block(name)).getByText(setting, { selector: "td p" }).closest("tbody") as HTMLElement;
 const control = (name: string, setting: string) => within(settingRow(name, setting)).queryByLabelText(`${setting} for ${name}`) as HTMLSelectElement | null;
 const press = (name: string, setting: string, button: "Override" | "Use default") => fireEvent.click(within(settingRow(name, setting)).getByRole("button", { name: `${button === "Override" ? button : `${button} for`} ${setting}` }));
 function own(name: string, setting: string): HTMLSelectElement {
@@ -530,7 +530,7 @@ describe("SettingsProjects", () => {
   describe("priority", () => {
     it("shows the stored priority, Normal for a project with none, and says what it does", async () => {
       await show({ factory: { p1: { ...both.p1, priority: "low" }, p2: { on: true, logins: ["ops"], login: "ops", paused: false } as ProjectFactory } });
-      expect(screen.getByText("Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.")).toBeDefined();
+      expect(screen.getByText("Priority: a free slot goes to the project furthest below its share. High takes about twice Normal's share, Low about half.")).toBeDefined();
       await go("demo");
       expect(shown("demo", "Priority")).toBe("low");
       expect(Array.from(own("demo", "Priority").options).map((o) => [o.value, o.text])).toEqual([
@@ -1288,12 +1288,11 @@ describe("SettingsProjects: the list and the defaults", () => {
     expect(rings("demo")).toBe(4);
     expect(rings("foundry")).toBe(3);
     const foundry = screen.getByRole("button", { name: "Edit foundry" });
-    expect(within(foundry).getByText("Priority: High")).toBeDefined();
     expect(within(foundry).getByText("High")).toBeDefined();
-    expect(within(screen.getByRole("button", { name: "Edit demo" })).queryByText(/^Priority: /)).toBeNull();
+    expect(within(screen.getByRole("button", { name: "Edit demo" })).queryByText("High")).toBeNull();
     expect(screen.getByText("Uses default")).toBeDefined();
     expect(screen.getByText("Project override")).toBeDefined();
-    expect(screen.getByText("Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.")).toBeDefined();
+    expect(screen.getByText("Priority: a free slot goes to the project furthest below its share. High takes about twice Normal's share, Low about half.")).toBeDefined();
   });
 
   it("describes each project's button by its status and by what it overrides and follows", async () => {
@@ -1306,6 +1305,32 @@ describe("SettingsProjects: the list and the defaults", () => {
         .map((id) => document.getElementById(id)!.textContent);
     expect(describes("demo")[0]).toBe("factory off");
     expect(describes("foundry")[1]).toBe("GitHub login: uses default, Factory: uses default, Priority: High, Model: uses default, Effort: uses default");
+  });
+
+  describe("an override that has no column", () => {
+    const edit = (name: string) => screen.getByRole("button", { name: `Edit ${name}` });
+    const settingsOf = (name: string) => document.getElementById(edit(name).getAttribute("aria-describedby")!.split(" ")[1])!.textContent;
+
+    it("is counted and named beside the project when it is Council review", async () => {
+      await show({ fleetFactory: seeded(), factory: { ...allFollow, p2: { ...allFollow.p2, council_gate: "advises" } } });
+      expect(screen.getByText("1 uses every default · 1 has overrides")).toBeDefined();
+      expect(within(edit("foundry")).getByTitle("Council review: Advises").className).toContain("text-(--set-accent-text)");
+      expect(settingsOf("foundry")).toBe("GitHub login: uses default, Factory: uses default, Priority: uses default, Model: uses default, Effort: uses default, Council review: Advises");
+      expect(rings("foundry")).toBe(4);
+      expect(within(edit("demo")).queryByTitle(/^Council review/)).toBeNull();
+      expect(settingsOf("demo")).not.toContain("Council review");
+    });
+
+    it("is named beside the project when it is the GitHub login, with Council review after it", async () => {
+      await show({ fleetFactory: seeded(), factory: { p1: { ...allFollow.p1, follows: { ...following, login: false } }, p2: { ...allFollow.p2, follows: { ...following, login: false }, council_gate: "off" } } });
+      expect(within(edit("demo")).getByTitle("GitHub login: bot")).toBeDefined();
+      expect(within(edit("foundry")).getByTitle("GitHub login: bot, Council review: Off")).toBeDefined();
+    });
+
+    it("is not named before the fleet has its defaults, when a login is no override", async () => {
+      await show({ factory: both });
+      expect(within(edit("demo")).queryByTitle(/^GitHub login/)).toBeNull();
+    });
   });
 
   it("holds the defaults of Factory, Priority, Model and Effort for all projects, and the Default GitHub login", async () => {
@@ -1830,7 +1855,7 @@ describe("SettingsProjects: a project's own settings", () => {
 
   it("marks the open project in the list beside it, and goes back to the list from the breadcrumb", async () => {
     await show(undefined, "foundry");
-    expect(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByText("foundry")).toBeDefined();
+    expect(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByText("/ foundry")).toBeDefined();
     expect(screen.getByRole("button", { name: "Edit foundry" }).getAttribute("aria-current")).toBe("true");
     expect(screen.getByRole("button", { name: "Edit demo" }).hasAttribute("aria-current")).toBe(false);
     expect(screen.getByText("Return to shared defaults")).toBeDefined();
@@ -1843,7 +1868,7 @@ describe("SettingsProjects: a project's own settings", () => {
 
 describe("SettingsProjects: what each project's factory is doing", () => {
   const status = (pid: string, over: Partial<FactoryStatus> = {}) => ({ ...factoryStatus(pid, {})[pid], ...over });
-  const line = (name: string) => screen.getByRole("button", { name: `Edit ${name}` }).querySelector("p")!;
+  const line = statusOf;
 
   it("reads what it builds and gates, what is ready, idle or nothing ready, and factory off", async () => {
     await show({
@@ -1856,11 +1881,11 @@ describe("SettingsProjects: what each project's factory is doing", () => {
     expect(line("demo").textContent).toBe("1 building · 1 freeing up");
     act(() => setGiven({ statuses: { p1: status("p1", { runs: [liveRun({ run: "o__demo__2__1", holds_slot: true, stop_requested: true })] }) } }));
     expect(line("demo").textContent).toBe("1 freeing up");
-    expect(line("demo").querySelector(".bg-\\(--set-accent-text\\)")).not.toBeNull();
+    expect(line("demo").previousElementSibling!.className).toContain("bg-(--set-accent)");
     act(() => setGiven({ statuses: { p1: status("p1", { idle: "the gate is red" }) } }));
     expect(line("demo").textContent).toBe("idle");
     act(() => setGiven({ statuses: { p1: status("p1") } }));
-    expect(line("demo").textContent).toBe("nothing ready");
+    expect(line("demo").textContent).toBe("done for now · nothing ready");
   });
 
   it("reads the status as it loads, and never as nothing ready before it does", async () => {
@@ -1887,7 +1912,7 @@ describe("SettingsProjects: the credential the factory acts with", () => {
   const SLUG = "acme/foundry";
   const HREF = "https://github.com/apps/acme%2Ffoundry/installations/new";
   const status = (over: Partial<FactoryStatus>): FactoryStatus => ({ ...factoryStatus("p2", {}).p2, ...over });
-  const line = () => screen.getByRole("button", { name: "Edit foundry" }).querySelector("p")!;
+  const line = () => statusOf("foundry");
   const acts = () => within(settingRow("foundry", "GitHub login")).queryByTestId("acts-as");
   const install = () => within(settingRow("foundry", "GitHub login")).queryByRole("link", { name: /Install GitHub App/ });
 
@@ -1899,12 +1924,12 @@ describe("SettingsProjects: the credential the factory acts with", () => {
     await waitFor(() => expect(line().textContent).not.toBe("reading status…"));
   }
 
-  it("says under the help text which bot or login the factory acts as", async () => {
+  it("says in the GitHub login row which bot or login the factory acts as", async () => {
     await open({ credential: { kind: "app", slug: "foundry-app" } });
     await go("foundry");
     expect(acts()?.textContent).toBe("Factory acts as foundry-app[bot]. Sessions use this login.");
     expect(acts()?.className).toContain("text-(--set-muted)");
-    expect(acts()?.previousElementSibling?.textContent).toBe(SETTING_HELP.login);
+    expect(settingRow("foundry", "GitHub login").contains(acts())).toBe(true);
     expect(install()).toBeNull();
     act(() => setGiven({ statuses: { p2: status({ credential: { kind: "app", slug: "foundry-app" }, app_to_install: SLUG }) } }));
     expect(acts()?.textContent).toBe("Factory acts as foundry-app[bot]. Sessions use this login.");
@@ -1959,7 +1984,7 @@ describe("SettingsProjects: the credential the factory acts with", () => {
   it("reads what a project that builds only on its Vims host is doing, and factory off once that is off", async () => {
     const vimsHost = (on: boolean): Record<string, ProjectHost> => ({ p2: { kind: "vims", on, paused: false, login: "ops", template: "tpl", gate_template: "" } });
     await open({ credential: LOGIN, app_to_install: SLUG, runs: [liveRun({ run: "o__foundry__1__1", holds_slot: true })] }, { factory: { ...both, p2: { ...both.p2, on: false } }, projectHost: vimsHost(true) });
-    expect(line().textContent).toBe("1 building");
+    expect(line().textContent).toBe("1 building, first attempt");
     act(() => setGiven({ projectHost: vimsHost(false) }));
     expect(line().textContent).toBe("factory off");
   });
@@ -1967,7 +1992,7 @@ describe("SettingsProjects: the credential the factory acts with", () => {
   it("counts the Vims host for nothing once a project whose factory was on is switched off", async () => {
     const bothOn: Record<string, ProjectHost> = { p2: { kind: "vims", on: true, paused: false, login: "ops", template: "tpl", gate_template: "" } };
     await open({ credential: LOGIN, app_to_install: SLUG }, { projectHost: bothOn });
-    expect(line().textContent).toBe("nothing ready");
+    expect(line().textContent).toBe("done for now · nothing ready");
     await go("foundry");
     expect(acts()).not.toBeNull();
     act(() => setGiven({ factory: { ...both, p2: { ...both.p2, on: true, paused: true } }, projectHost: bothOn }));
@@ -1977,10 +2002,10 @@ describe("SettingsProjects: the credential the factory acts with", () => {
 
   it("does not show acting as a login as a problem, and still shows any other", async () => {
     await open({ credential: LOGIN, app_to_install: SLUG, runs: [liveRun({ run: "o__foundry__1__1", holds_slot: true })] });
-    expect(line().textContent).toBe("1 building");
-    expect(line().className).toContain("text-(--set-muted)");
+    expect(line().textContent).toBe("1 building, first attempt");
+    expect(line().className).not.toContain("text-(--set-err)");
     act(() => setGiven({ statuses: { p2: status({ credential: LOGIN }) } }));
-    expect(line().textContent).toBe("nothing ready");
+    expect(line().textContent).toBe("done for now · nothing ready");
     act(() => setGiven({ statuses: { p2: status({ credential: LOGIN, owner_ignored: true }) } }));
     expect(line().textContent).toBe("This repo sets factory.owner, which Foundry ignores: the lease decides which machine acts.");
     expect(line().className).toContain("text-(--set-err)");
@@ -2463,8 +2488,8 @@ describe("SettingsProjects setting access", () => {
     protocols: { [PEER]: coordinator },
   });
 
-  async function behind(coordinator: number, open?: string, fleet?: typeof seeded, factory = fleet ? following : both) {
-    const calls = mockFetch();
+  async function behind(coordinator: number, open?: string, fleet?: typeof seeded, factory = fleet ? following : both, routes: Routes = {}) {
+    const { calls } = fakeDaemon(routes);
     await renderApp(
       <FactoryContext.Provider value={factory}>
         <SettingsProjects {...pageProps({ state: lockedState(coordinator, fleet), machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />
@@ -2663,6 +2688,7 @@ describe("SettingsProjects setting access", () => {
     const counts = () => within(block("foundry")).getByText(/inherited settings?$/).textContent;
     const checking = "Checking .dw/config.yml…";
     const override = () => within(row()).getByRole<HTMLButtonElement>("button", { name: "Override Council review" });
+    const useDefault = () => within(row()).getByRole<HTMLButtonElement>("button", { name: "Use default for Council review" });
     const reset = () => within(block("foundry")).getByRole<HTMLButtonElement>("button", { name: "Reset all to defaults" });
     const settle = () => act(() => new Promise((settled) => setTimeout(settled, 0)));
     const fileRead = () => waitFor(() => expect(within(row()).queryByText(checking)).toBeNull());
@@ -2761,6 +2787,18 @@ describe("SettingsProjects setting access", () => {
       expect(posts(calls)[0].body).toEqual({ on: true, paused: false, logins: ["ops"], council_gate: "" });
     });
 
+    it("shows a project's own Decides, which the select does not offer, and does not send it with another setting", async () => {
+      const { calls } = fakeDaemon(inFile({}), json(200, { factory: ownGate("decides").p2 }));
+      await showRead({ factory: ownGate("decides") });
+      const pick = control("foundry", "Council review")!;
+      expect(pick.value).toBe("decides");
+      expect(pick.selectedOptions[0].label).toBe("Decides");
+      choose("foundry", "Priority", "high");
+      save();
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0].body).not.toHaveProperty("council_gate");
+    });
+
     it("is not sent when another setting is saved", async () => {
       const { calls } = fakeDaemon(inFile({}), json(200, { factory: ownGate("off").p2 }));
       await showRead({ factory: ownGate("off") });
@@ -2800,6 +2838,25 @@ describe("SettingsProjects setting access", () => {
       expect(control("foundry", "Council review")!.value).toBe("off");
     });
 
+    it("says why a saved value the file replaces cannot be cleared while the acting coordinator is too old for it", async () => {
+      await behind(COUNCIL_GATE_SINCE - 1, "foundry", undefined, ownGate("off"), inFile({ review: "council", review_set: true }));
+      await within(row()).findByText("Set in .dw/config.yml");
+      expect(within(row()).getByText("The Off saved here is not used. Use default clears it.")).toBeDefined();
+      expect(within(row()).getByText(/council's gate/)).toBeDefined();
+      expect(useDefault().disabled).toBe(true);
+      expect(reset().disabled).toBe(true);
+      fireEvent.click(useDefault());
+      fireEvent.click(reset());
+      expect(bar()).toBeNull();
+    });
+
+    it("gives no reason for a lock when only the file sets the value and the acting coordinator is too old for it", async () => {
+      await behind(COUNCIL_GATE_SINCE - 1, "foundry", undefined, both, inFile({ review: "council", review_set: true }));
+      await within(row()).findByText("Set in .dw/config.yml");
+      expect(within(row()).queryByText(/saved here is not used/)).toBeNull();
+      expect(within(row()).queryByText(/council's gate/)).toBeNull();
+    });
+
     it("cannot be changed while the acting coordinator is too old for it", async () => {
       await behind(COUNCIL_GATE_SINCE - 1, "foundry");
       await fileRead();
@@ -2816,7 +2873,7 @@ describe("SettingsProjects setting access", () => {
       ["off", "No review"],
     ])("shows a file's %s as %s, with no button", async (review, label) => {
       fakeDaemon(inFile({ review, review_set: true }));
-      await show({ factory: ownGate("off"), council: "advises" }, "foundry");
+      await show({ factory: both, council: "advises" }, "foundry");
       const source = await within(row()).findByText("Set in .dw/config.yml");
       expect(source.previousElementSibling!.textContent).toBe(label);
       expect(within(row()).queryByRole("button")).toBeNull();
@@ -2864,20 +2921,48 @@ describe("SettingsProjects setting access", () => {
       expect(control("foundry", "Council review")!.value).toBe("off");
     });
 
-    it("leaves a value the file replaces out of the count and out of Reset all to defaults", async () => {
-      fakeDaemon(inFile({ review: "shadow", review_set: true }));
-      await show({ factory: both, council: "advises" }, "foundry");
-      await within(row()).findByText("Set in .dw/config.yml");
-      const without = counts();
-      await toList();
-      cleanup();
-      fakeDaemon(inFile({ review: "shadow", review_set: true }));
+    it("counts and names a saved value the file replaces, and clears it with Reset all to defaults", async () => {
+      const { calls } = fakeDaemon(inFile({ review: "council", review_set: true }), json(200, { factory: both.p2 }));
       await show({ factory: ownGate("off"), council: "advises" }, "foundry");
       await within(row()).findByText("Set in .dw/config.yml");
-      expect(counts()).toBe(without);
-      choose("foundry", "Priority", "high");
+      const replaced = "The Off saved here is not used. Use default clears it.";
+      expect(within(row()).getByText("Decides")).toBeDefined();
+      expect(within(row()).getByText(replaced)).toBeDefined();
+      const before = Number.parseInt(counts()!);
+      expect(before).toBeGreaterThan(0);
       fireEvent.click(reset());
-      expect(within(bar()!).queryByText(/Council review/)).toBeNull();
+      expect(Number.parseInt(counts()!)).toBe(0);
+      expect(within(row()).queryByText(replaced)).toBeNull();
+      expect(within(row()).getByText("Decides")).toBeDefined();
+      fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ }));
+      await waitFor(() => expect(posts(calls).at(-1)?.body).toMatchObject({ council_gate: "" }));
+    });
+
+    it("clears only the saved value the file replaces with Use default, and keeps the other overrides", async () => {
+      const own = { ...ownGate("off").p2, priority: "high" as const };
+      const { calls } = fakeDaemon(inFile({ review: "council", review_set: true }), json(200, { factory: { ...both.p2, priority: "high" } }));
+      await show({ factory: { ...both, p2: own }, council: "advises" }, "foundry");
+      await within(row()).findByText("Set in .dw/config.yml");
+      const before = Number.parseInt(counts()!);
+      const priority = control("foundry", "Priority")!.value;
+      useDefault().focus();
+      fireEvent.click(useDefault());
+      expect(Number.parseInt(counts()!)).toBe(before - 1);
+      expect(control("foundry", "Priority")!.value).toBe(priority);
+      expect(within(row()).queryByText(/saved here is not used/)).toBeNull();
+      expect(within(row()).getByText("Decides")).toBeDefined();
+      expect(within(row()).queryByRole("button")).toBeNull();
+      expect(row().contains(document.activeElement)).toBe(true);
+      save();
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0].body).toEqual({ on: true, paused: false, logins: ["ops"], council_gate: "" });
+    });
+
+    it("says nothing is saved here when only the file sets the value", async () => {
+      fakeDaemon(inFile({ review: "council", review_set: true }));
+      await show({ factory: both, council: "advises" }, "foundry");
+      await within(row()).findByText("Set in .dw/config.yml");
+      expect(within(row()).queryByText(/saved here/)).toBeNull();
     });
 
     it("says why the file could not be read, and reads it again on Try again", async () => {

@@ -289,7 +289,7 @@ export function useProjectsDraft({ projects, context, state, machines, here }: P
   const followers = (setting: Setting) => projects.filter((p) => savedOf(p.id) && followsIn(p.id, setting, values)).length;
   const overridesOf = (pid: string, from: Values) => SETTINGS.filter((s) => hasDefault(s) && !followsIn(pid, s, from));
   const ownsCouncil = (pid: string, from: Values) => from[keyCouncil(pid)] !== "";
-  const overridden = projects.filter((p) => savedOf(p.id) && (overridesOf(p.id, now).length > 0 || ownsCouncil(p.id, now))).length;
+  const overridden = projects.filter((p) => savedOf(p.id) && (overridesOf(p.id, values).length > 0 || ownsCouncil(p.id, values))).length;
   const markOf = (key: string) => changeMark({ changed: isChanged(key), stale: isStale(key) });
 
   const setDefault = (setting: Setting, next: string) => {
@@ -316,8 +316,7 @@ export function useProjectsDraft({ projects, context, state, machines, here }: P
     edit(p.id, followed(setting) ? { [keyFollows(p.id, setting)]: false } : { [settingKey[setting](p.id)]: defaults[setting] });
   };
 
-  const resetsCouncil = (p: Project, source: CouncilSource) => source !== "file" && ownsCouncil(p.id, values);
-  const resetLock = (p: Project, source: CouncilSource) => overridesOf(p.id, values).some((s) => followLock(s)) || (resetsCouncil(p, source) && (source === "unread" || !!councilLock));
+  const resetLock = (p: Project, source: CouncilSource) => overridesOf(p.id, values).some((s) => followLock(s)) || (ownsCouncil(p.id, values) && (source === "unread" || !!councilLock));
 
   const toDefault = (p: Project, setting: Setting) => {
     if (followLock(setting)) return;
@@ -326,7 +325,7 @@ export function useProjectsDraft({ projects, context, state, machines, here }: P
 
   const resetAll = (p: Project, source: CouncilSource) => {
     if (resetLock(p, source)) return;
-    edit(p.id, Object.assign({}, ...overridesOf(p.id, values).map((s) => fromDefault(p.id, s)), resetsCouncil(p, source) ? { [keyCouncil(p.id)]: "" } : {}));
+    edit(p.id, Object.assign({}, ...overridesOf(p.id, values).map((s) => fromDefault(p.id, s)), ownsCouncil(p.id, values) ? { [keyCouncil(p.id)]: "" } : {}));
   };
 
   return { factoryAccess, hostAccess, factoryReason, hostReason, refused, fleetRefusal, nameOf, hostOf, savedOf, seeded, now, values, changes, stale, set, discard, save, look, defaults, valueOf, hasDefault, lockOf, followLock, builderLock, councilLock, councilDefault, ownsCouncil, isChanged, isStale, changedLine, followsIn, followers, overridesOf, overridden, markOf, setDefault, shownOf, override, resetLock, toDefault, resetAll };
