@@ -29,7 +29,7 @@ The frames are in `~/Documents/foundry-board.pen`. Each is exported to [settings
 
 Council and Council Review Gate are drawn in [council-decisions/](council-decisions/), and their rules are in [council-decisions.md](council-decisions.md). Review Gate is drawn in [review-gate/](review-gate/), with its rules in [review-gate.md](review-gate.md). AI accounts is redrawn as a matrix of accounts and machines, which Tom approved on 2027-01-01. [AI accounts](#ai-accounts) below says how it is built. The top bar belongs to the whole app and [flow-board.md](flow-board.md), so it stays as it is and no test here compares it.
 
-A frame named `mobile-<name>` is the same page at 390 wide. As in council-decisions.md, phone frames are looks only and have no pixel test: the page follows the frame's order, sizes and grouping, and the pull request shows a picture of it beside the frame.
+A frame named `mobile-<name>` is the same page at 390 wide. As in council-decisions.md, phone frames are looks only and have no pixel test: the page follows the frame's order, sizes and grouping, and the pull request shows a picture of it beside the frame. Projects also has an ordinary test, in `web/e2e/settings-projects-layout-visual.spec.ts`, that compares the place of each text, card and icon in `mobile-projects` and `mobile-project` with the page's, to 1px, and each card's size. It names what the app adds, leaves out or words differently, mypick's status line among them.
 
 ### Preparing an export
 

@@ -28,7 +28,7 @@ import { ProjectNote } from "./ProjectNote";
 import { ChildRows, hasRuns } from "./ProjectRuns";
 import { claimsWork, counted, lacksConfig, problemsOf, projectStatus, rowSettings, settingOn, type StatusWords } from "./projectStatus";
 import { ProjectStatusLine } from "./ProjectStatusLine";
-import { type DefaultRowProps, PhoneDefaultRow, PhoneLinks, phoneLined, PhoneProjects, PhoneSetting } from "./ProjectsPhone";
+import { type DefaultRowProps, PhoneDefaultRow, PhoneLinks, phoneLined, PhoneProjects, PhoneSetting, phoneTitle } from "./ProjectsPhone";
 import { VimsBlock } from "./ProjectVims";
 import { ReviewBar } from "./ReviewBar";
 import { LockedReason, UseDefault } from "./SettingsFactory";
@@ -48,7 +48,6 @@ const PRIORITY_LINE = "Priority: a free slot goes to the project furthest below 
 const PHONE_BELOW = 640;
 const card = `rounded-xl bg-(--set-card) ${outlined}`;
 const plainButton = `${compactButton} px-[11px]! text-[13px]! ${focusRing}`;
-const phoneTitle = "text-[17px] text-(--set-text)";
 const listGrid = "[--add-right:calc(var(--tail)+4*var(--col)+12px)] [--col:112px] [--pick:104px] [--tail:32px] @min-[62.5rem]:[--col:160px] @min-[62.5rem]:[--pick:134px] @min-[62.5rem]:[--tail:70px]";
 const listColumns = "grid grid-cols-[minmax(0,1fr)_repeat(4,var(--col))_var(--tail)]";
 
@@ -69,11 +68,11 @@ export const SettingsProjects: FC<PageProps> = ({ state, machines, here }) => {
   const [adding, setAdding] = useState(false);
   const add = <AddButton small={small} adding={adding} onAdd={() => setAdding(true)} />;
   return (
-    <div ref={body} className={small ? "[&_h2]:text-[26px] [&_h2]:font-normal" : "-mt-px"}>
+    <div ref={body} className={small ? "[&_h2]:text-[26px] [&_h2]:pl-px [&_h2]:font-normal" : "-mt-px"}>
       <Page
         title={small && open ? open.name : "Projects"}
         intro={small ? undefined : "Set defaults for current and future projects. Select a project to override individual settings."}
-        action={small && open ? menu : small && projects.length > 0 ? undefined : add}
+        action={small && open ? <div className="-my-1">{menu}</div> : small && projects.length > 0 ? undefined : add}
       >
         {projects.length === 0 && <p className="text-(--set-dim)">No projects yet.</p>}
         <Blocks projects={projects} context={context} state={state} machines={machines} here={here} small={small} measured={width !== undefined} selected={open} spot={spot} add={add} menu={menu} removal={removal} renaming={renaming} />
@@ -85,7 +84,7 @@ export const SettingsProjects: FC<PageProps> = ({ state, machines, here }) => {
 
 function AddButton({ small, adding, onAdd }: { small: boolean; adding: boolean; onAdd: () => void }) {
   return (
-    <button type="button" aria-haspopup="dialog" aria-expanded={adding} onClick={onAdd} className={small ? `-my-2 flex items-center gap-1.5 py-2 text-[13px] font-semibold text-(--set-accent-text) ${focusRing}` : pageAction}>
+    <button type="button" aria-haspopup="dialog" aria-expanded={adding} onClick={onAdd} className={small ? `-my-2 flex min-w-[91px] items-center gap-px py-2 text-[13px] font-semibold text-(--set-accent-text) ${focusRing}` : pageAction}>
       {!small && <PlusIcon />}
       {small ? "Add project" : <span className="pt-px">Add project</span>}
       {small && <PlusIcon />}
@@ -422,7 +421,7 @@ function OpenProject({ small, measured, ...opened }: Omit<ProjectParts, "file" |
     return at?.mark === projectSpot(p.id, "build-workflow") ? at : undefined;
   });
   return (
-    <section ref={section} aria-label={small ? undefined : p.name} id={`project-${p.id}`} className={small ? "-mt-3 min-w-0" : "col-span-full row-span-2 row-start-1 grid min-w-0 grid-cols-subgrid grid-rows-subgrid"}>
+    <section ref={section} aria-label={small ? undefined : p.name} id={`project-${p.id}`} className={small ? "-mt-[9px] min-w-0" : "col-span-full row-span-2 row-start-1 grid min-w-0 grid-cols-subgrid grid-rows-subgrid"}>
       {small ? <PhoneProject {...parts} /> : <ProjectCard {...parts} />}
       <div className={small ? "" : "col-span-full min-w-0"}>
         {!small && <ProjectLinks project={p} />}
@@ -532,7 +531,7 @@ function PhoneProject(parts: ProjectParts) {
   return (
     <>
       {saved && (
-        <p ref={heading as Ref<HTMLParagraphElement>} tabIndex={-1} className="text-sm text-(--set-muted) outline-none">
+        <p ref={heading as Ref<HTMLParagraphElement>} tabIndex={-1} className="pl-0.5 text-sm text-(--set-muted) outline-none">
           {count.words}
         </p>
       )}
@@ -548,7 +547,7 @@ function PhoneProject(parts: ProjectParts) {
               <PhoneBuilder project={p} draft={draft} state={state} machines={machines} />
             </>,
           )}
-          <button type="button" disabled={count.own === 0 || !!resetLock(p, source)} onClick={() => resetAll(p, source)} className={`mt-3 ${tallButton} ${focusRing}`}>
+          <button type="button" disabled={count.own === 0 || !!resetLock(p, source)} onClick={() => resetAll(p, source)} className={`mt-3 rounded-[9px]! ${tallButton} ${focusRing}`}>
             Reset all to defaults
           </button>
         </>
@@ -747,7 +746,7 @@ function CouncilRow({ project: p, draft, file, source, phone = false }: Pick<Pro
     ),
     value: (
       <>
-        {fromFile && <p className={phone ? "pt-[13px] text-right text-sm leading-4 text-(--set-text)" : "text-sm font-medium text-(--set-text)"}>{FILE_REVIEW[fromFile]}</p>}
+        {fromFile && <p className={phone ? "pt-[14px] text-right text-sm leading-4 text-(--set-text)" : "text-sm font-medium text-(--set-text)"}>{FILE_REVIEW[fromFile]}</p>}
         {fromFile && <p className={`mt-1 text-[12.5px] leading-4 text-(--set-muted) ${phone ? "text-right" : ""}`}>Set in .dw/config.yml</p>}
         {overridden && <SettingSelect member={phone ? "quiet" : "project"} aria-label={`${COUNCIL_LABEL} for ${p.name}`} tone="override" value={own} disabled={locked} onChange={(e) => set(p.id, key, e.target.value)} options={options} />}
         {!phone && unread}

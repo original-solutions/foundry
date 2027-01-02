@@ -19,7 +19,7 @@ const MEMBER = {
   project: `${memberBox} h-[34px] [&>select]:pt-px`,
   scope: `${memberBox} h-[35px]`,
   dialog: `${memberBox} h-[34px] max-md:h-[49px] max-md:rounded-[9px] max-md:text-[15px]`,
-  phone: `${memberBox} h-[49px] rounded-[9px] text-[15px] [&>select]:pl-3.5 [&>svg]:right-[17px] [&>svg]:size-[18px]!`,
+  phone: `${memberBox} h-[49px] rounded-[9px] text-[15px] [&>select]:pb-1 [&>select]:pl-3.5 [&>svg]:right-[17px] [&>svg]:size-[18px]!`,
   quiet: `rounded-[7px] text-[14px] ${focusRing} has-focus-visible:outline-2 has-focus-visible:outline-(--set-accent-text) [&>select]:outline-none justify-end [&>select]:h-11 [&>select]:pr-0! [&>select]:pl-0! [&>select]:[text-align-last:right] [&>svg]:hidden pr-0! pl-0! min-h-11`,
   drawn: `${drawnBox} max-md:h-11 max-md:bg-transparent max-md:text-sm max-md:text-(--set-muted) max-md:not-focus-visible:not-has-focus-visible:outline-transparent`,
   typed: `${drawnBox} max-md:h-11 max-md:text-sm`,

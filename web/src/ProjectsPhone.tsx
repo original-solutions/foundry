@@ -12,8 +12,9 @@ import { changeMark } from "./SettingsRow";
 import type { ProjectsDraft } from "./useProjectsDraft";
 import { ChevronRightIcon } from "./workflowIcons";
 
-const card = `overflow-hidden rounded-xl bg-(--set-card) ${outlined}`;
-const title = "text-[17px] leading-[22px] text-(--set-text)";
+const plainCard = `overflow-hidden bg-(--set-card) ${outlined}`;
+const card = `rounded-xl ${plainCard}`;
+export const phoneTitle = "pl-0.5 text-[17px] leading-5 text-(--set-text)";
 export const phoneLined = "before:absolute before:top-0 before:right-0 before:h-px before:bg-(--set-border) first:before:hidden";
 
 interface ListProps {
@@ -35,8 +36,8 @@ export function PhoneProjects({ projects, draft, counted: known, logins, wordsOf
   const group = (name: string, listed: Project[]) =>
     listed.length > 0 && (
       <>
-        <h3 className={`mt-[26px] ${title}`}>{name}</h3>
-        <div className={`mt-3 ${card}`}>
+        <h3 className={`mt-[26px] ${phoneTitle}`}>{name}</h3>
+        <div className={`mt-3.5 ${card}`}>
           {listed.map((p) => (
             <PhoneRow key={p.id} project={p} draft={draft} words={wordsOf(p)} config={configOf(p)} onPick={() => onPick(p.id)} />
           ))}
@@ -44,8 +45,8 @@ export function PhoneProjects({ projects, draft, counted: known, logins, wordsOf
       </>
     );
   return (
-    <div className="-mt-3">
-      <div className={`px-[15px] pt-[15px] pb-[18px] ${card} rounded-[13px]`}>
+    <div className="-mt-[9px]">
+      <div className={`rounded-[13px] px-4 pt-[15px] pb-[11px] ${plainCard}`}>
         <p className="text-[13px] leading-4 text-(--set-muted)">{counted(projects.length, "project", "projects")}</p>
         {known && (
           <>
@@ -60,10 +61,10 @@ export function PhoneProjects({ projects, draft, counted: known, logins, wordsOf
         </div>
       </div>
       <div className="mt-[26px] flex items-center justify-between gap-3">
-        <h3 className={title}>All projects</h3>
-        {add}
+        <h3 className={phoneTitle}>All projects</h3>
+        <div className="relative top-px mr-[30px]">{add}</div>
       </div>
-      <p className="mt-3 mb-[7px] text-[13px] leading-4 text-(--set-muted)">Default GitHub login</p>
+      <p className="mt-3.5 mb-[7px] pl-0.5 text-[13px] leading-4 text-(--set-muted)">Default GitHub login</p>
       <DefaultControl setting="login" label="Default GitHub login" draft={draft} logins={logins} look="phone" className="w-[calc(100%+2px)]" />
       {notices}
       <div className={`mt-4 ${card}`}>
@@ -102,15 +103,15 @@ function PhoneRow({ project: p, draft, words, config, onPick }: { project: Proje
   return (
     <div className={`relative before:left-[52px] ${phoneLined}`}>
       <button type="button" aria-label={`Edit ${p.name}`} aria-describedby={`${described}-status ${described}-settings`} data-opens={projectSpot(p.id)} onClick={onPick} className={`flex min-h-[69px] w-full items-center gap-2.5 pr-[13px] pl-3 text-left ${focusRing} -outline-offset-2`}>
-        <span aria-hidden className={`grid size-[30px] shrink-0 place-items-center rounded-lg text-[13px] font-semibold ${overriding ? "bg-(--set-accent-wash) text-(--set-accent-text)" : "bg-(--set-raised) text-(--set-muted)"}`}>
+        <span aria-hidden className={`grid size-[30px] shrink-0 place-items-center rounded-lg pr-0.5 font-flow-mono text-[13px] font-semibold ${overriding ? "bg-(--set-accent-wash) text-(--set-accent-text)" : "bg-(--set-raised) text-(--set-muted)"}`}>
           {letters}
         </span>
-        <span className="min-w-0 flex-1 pb-1.5">
+        <span className="min-w-0 flex-1 pb-1">
           <span className="block truncate text-[15px] leading-5 text-(--set-text)" title={p.repo}>
             {p.name}
           </span>
           {words && (
-            <span id={`${described}-status`} className={`mt-1 block truncate text-[12.5px] leading-4 ${words.tone === "problem" ? "text-(--set-err)" : "text-(--set-muted)"}`} title={statusLine(words)}>
+            <span id={`${described}-status`} className={`mt-[5px] block truncate text-[12.5px] leading-4 ${words.tone === "problem" ? "text-(--set-err)" : "text-(--set-muted)"}`} title={statusLine(words)}>
               {phoneStatusLine(words)}
             </span>
           )}
@@ -120,9 +121,9 @@ function PhoneRow({ project: p, draft, words, config, onPick }: { project: Proje
             </span>
           )}
         </span>
-        {own.length > 0 && <span className={`max-w-[40%] shrink-0 self-start truncate pt-[13px] leading-4 text-sm ${overriding ? "text-(--set-accent-text)" : "text-(--set-muted)"}`}>{own.join(", ")}</span>}
-        {stopped && <span className="shrink-0 self-start pt-[13px] text-sm leading-4 text-(--set-err)">Stopped</span>}
-        <ChevronRightIcon className="text-(--set-muted)" />
+        {own.length > 0 && <span className={`max-w-[40%] shrink-0 self-start truncate pt-[14px] leading-4 text-sm ${overriding ? "text-(--set-accent-text)" : "text-(--set-muted)"}`}>{own.join(", ")}</span>}
+        {stopped && <span className="shrink-0 self-start pt-[14px] text-sm leading-4 text-(--set-err)">Stopped</span>}
+        <ChevronRightIcon className="-ml-1 text-(--set-muted)" />
       </button>
       {config && <div className="pr-3 pb-3 pl-[38px]">{config}</div>}
     </div>
@@ -132,7 +133,7 @@ function PhoneRow({ project: p, draft, words, config, onPick }: { project: Proje
 type Category = "director" | "credentials" | "factory";
 
 export function PhoneLinks({ links, workflow, className }: { links: [Category, string][]; workflow?: string; className: string }) {
-  const row = `relative flex min-h-[54px] items-center justify-between gap-3 px-[15px] text-[15px] text-(--set-text) before:left-[15px] ${phoneLined} ${focusRing} -outline-offset-2`;
+  const row = `relative flex min-h-[54px] items-center justify-between gap-3 pr-[13px] pl-[15px] text-[15px] text-(--set-text) before:left-[15px] ${phoneLined} ${focusRing} -outline-offset-2`;
   const chevron = <ChevronRightIcon className="text-(--set-muted)" />;
   return (
     <nav aria-label="Related settings" className={`${card} ${className}`}>
@@ -192,9 +193,9 @@ export function PhoneDefaultRow({ ref, label, titled = false, byDefault, inherit
     <div ref={ref as Ref<HTMLDivElement>} tabIndex={ref && -1} {...mark.attributes} className={`relative before:left-[15px] ${phoneLined} ${focusRing} -outline-offset-2 ${mark.className}`}>
       {status}
       <div className="flex min-h-[69px] items-center gap-3 pr-[15px] pl-[13px]">
-        <div className="min-w-0 flex-1 pb-1.5">
+        <div className="min-w-0 flex-1 pb-1">
           <p className="truncate text-[15px] leading-5 text-(--set-text)">{titled && inherited ? byDefault : label}</p>
-          <div className="mt-1 flex gap-3 text-[12.5px] leading-4 text-(--set-muted)">
+          <div className="mt-[5px] flex gap-3 text-[12.5px] leading-4 text-(--set-muted)">
             <span className="min-w-0 truncate" title={byDefault}>
               {!inherited ? `All projects · ${byDefault}` : titled ? "Inherited from All projects" : `${byDefault} · Inherited from All projects`}
             </span>
@@ -203,7 +204,7 @@ export function PhoneDefaultRow({ ref, label, titled = false, byDefault, inherit
         </div>
         {action === "override" ? (
           <button type="button" aria-label={`Override ${label}`} disabled={locked} onClick={onOverride} className={`-mr-0.5 flex shrink-0 items-center gap-1.5 self-stretch text-sm text-(--set-accent-text) disabled:opacity-50 ${focusRing}`}>
-            <span className="self-start pt-[13px] leading-4">Override</span>
+            <span className="self-start pt-[14px] leading-4">Override</span>
             <ChevronRightIcon className="text-(--set-muted)" />
           </button>
         ) : (
