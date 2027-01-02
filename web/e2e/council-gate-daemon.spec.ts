@@ -132,9 +132,12 @@ test("a council that advises comments on a pull request and blocks nothing", asy
   const [comment] = ofPull(factory.github, advised, SHADOW);
   expect(comment.body).toContain("Shadow council: decides nothing");
   expect(comment.body).toContain(FOUND);
-  expect(advised.seats).toBeGreaterThan(0);
+  const { seats } = advised;
+  expect(seats).toBeGreaterThan(0);
   await factory.twoPasses(REPO);
   onlyReviewGateDecided(advised);
+  expect(advised.seats).toBe(seats);
+  expect(ofPull(factory.github, advised, SHADOW)).toHaveLength(1);
 });
 
 test("a council that is off leaves the pull request to review-gate", async () => {
