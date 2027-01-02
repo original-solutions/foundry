@@ -100,7 +100,7 @@ for (const theme of themes) {
         ...again("uncoloured", (body) => layer(body, "Claiming switch").evaluate(change)),
         theme,
         reference: { uncolour: ["Claiming switch"] },
-        app: (pane: Locator) => ({ uncolour: [layer(pane, "Claiming switch")] }),
+        app: (pane: Locator) => ({ uncolour: [layer(pane.page().locator("body"), "Claiming switch")] }),
       });
       const recolour = (box: HTMLElement) => (box.style.backgroundColor = "#FF0000");
 
@@ -116,7 +116,7 @@ for (const theme of themes) {
       test("still fails when its words change", async ({ page, guard }) => {
         const words = { uncolour: ["Claiming state"] };
         const reworded = again("uncoloured-words", (body) => layer(body, "Claiming state").evaluate((line) => (line.textContent = "Off")));
-        await expect(compareSettings(page, guard, { theme, ...reworded, reference: words, app: (pane) => ({ uncolour: [layer(pane, "Claiming state")] }) })).rejects.toThrow(/page's text against the factory frame/);
+        await expect(compareSettings(page, guard, { theme, ...reworded, reference: words, app: (pane) => ({ uncolour: [layer(pane.page().locator("body"), "Claiming state")] }) })).rejects.toThrow(/page's text against the factory frame/);
       });
 
       test("is refused when the reference does not hold it exactly once", async ({ page, guard }) => {

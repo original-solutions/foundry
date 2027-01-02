@@ -12,10 +12,15 @@ export const MAX_DIFF_PIXELS = 100;
 const references = path.resolve(import.meta.dirname, "../../docs/specs/settings-design");
 const renders = path.resolve(import.meta.dirname, "../test-results/settings-visual");
 const WINDOW = { width: 1440, height: 1024 };
+const UNCOLOURED = "data-uncoloured";
+const STYLE = `${TEST_CSS}
+[${UNCOLOURED}] { background-color: #ccc !important }
+[${UNCOLOURED}], [${UNCOLOURED}] * { color: #000 !important }`;
 
 interface Leave<Part> {
   remove?: Part[];
   blank?: Part[];
+  uncolour?: Part[];
 }
 
 export interface Comparison {
@@ -51,23 +56,23 @@ export async function openSettings(page: Page, guard: Guard, theme: Theme, addre
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   await page.goto(`${appUrl()}${address}`);
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-  await page.addStyleTag({ content: TEST_CSS });
+  await page.addStyleTag({ content: STYLE });
   await settle(page, guard);
   return page.getByTestId("settings-content");
 }
 
 export async function openReference(page: Page, guard: Guard, theme: Theme, frame: string, layer = "Page"): Promise<Locator> {
   await page.goto(`${REFERENCE}/${frame}-${theme}.html`);
-  await page.addStyleTag({ content: TEST_CSS });
+  await page.addStyleTag({ content: STYLE });
   const found = page.locator(`[data-pencil-name="${layer}"]`);
   await expect(found, `the ${theme} ${frame} reference's ${layer} layer`).toHaveCount(1);
   await settle(page, guard);
   return found;
 }
 
-export function leaveOut(page: Page, { remove = [], blank = [] }: Leave<string>): Promise<string[]> {
+export function leaveOut(page: Page, { remove = [], blank = [], uncolour = [] }: Leave<string>): Promise<string[]> {
   return page.evaluate(
-    ({ remove, blank }) => {
+    ({ remove, blank, uncolour, mark }) => {
       const wrong: string[] = [];
       const find = (path: string) => {
         const [, layers = path, nth = "1", count = "1"] = /^(.*)#(\d+) of (\d+)$/.exec(path) ?? [];
@@ -87,18 +92,21 @@ export function leaveOut(page: Page, { remove = [], blank = [] }: Leave<string>)
       };
       const removed = remove.map(find);
       const blanked = blank.map(find);
+      const uncoloured = uncolour.map(find);
       for (const layer of removed) layer?.remove();
       for (const layer of blanked) layer?.style.setProperty("visibility", "hidden", "important");
+      for (const layer of uncoloured) layer?.setAttribute(mark, "");
       return wrong;
     },
-    { remove, blank },
+    { remove, blank, uncolour, mark: UNCOLOURED },
   );
 }
 
-async function leaveOutOfApp({ remove = [], blank = [] }: Leave<Locator>) {
-  for (const part of [...remove, ...blank]) await expect(part, "a part of the app the test leaves out").toHaveCount(1);
+async function leaveOutOfApp({ remove = [], blank = [], uncolour = [] }: Leave<Locator>) {
+  for (const part of [...remove, ...blank, ...uncolour]) await expect(part, "a part of the app the test leaves out").toHaveCount(1);
   for (const part of blank) await part.evaluate((element) => (element as HTMLElement).style.setProperty("visibility", "hidden", "important"));
   for (const part of remove) await part.evaluate((element) => (element as HTMLElement).style.setProperty("display", "none", "important"));
+  for (const part of uncolour) await part.evaluate((element, mark) => element.setAttribute(mark, ""), UNCOLOURED);
 }
 
 export function shownLines(region: Locator): Promise<string[]> {
