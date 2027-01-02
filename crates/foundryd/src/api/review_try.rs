@@ -10,34 +10,28 @@ use axum::Json;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use foundry_proto::factory::Provider;
-use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
-use foundry_proto::record::{ReviewOutcome, ReviewSession};
+use foundry_proto::ids::WorkspaceId;
+use foundry_proto::record::ReviewSession;
 use futures::FutureExt as _;
-use futures::future::BoxFuture;
 use tokio::sync::oneshot;
 
 use super::error::Body;
+use super::live_review::{LiveReview, ended};
 use super::session_job::Failed;
-use super::{Api, ApiError, created, live_seat, parse_id};
+use super::{Api, ApiError, created, parse_id};
 use crate::lock::lock;
 use crate::review_gate::finding::known;
 use crate::review_gate::material::Words;
 use crate::review_gate::patch::Heads;
-use crate::review_gate::prompts::Prompts;
-use crate::review_gate::run::{Asked, Opening, ReviewHost, Reviewed, STOPPED, Times, review};
+use crate::review_gate::run::{Asked, Reviewed, STOPPED, Times, review};
 use crate::review_gate::tried::{TryAsked, TryState};
-use crate::seats::{FailedTurn, Look, Refused, SeatHost, Unsent};
+use crate::review_prompts::Prompts;
 use crate::secrets::redact;
 use crate::sessions::Sessions;
-use crate::sessions::factory::{GateStart, REVIEW_EFFORT};
-use crate::sessions::message::Message;
 use crate::workspaces::Workspaces;
 
 const COPIES: &str = "review-tries";
-const MODEL: &str = "opus";
 const KEPT_FOR: Duration = Duration::from_secs(60 * 60);
-const NAME_CHARS: usize = 60;
 const LEFT: &str = "the caller left before the review began, so it was not started";
 const BROKE_OFF: &str = "the review broke off inside the daemon; its log says where";
 
@@ -164,6 +158,7 @@ impl Tries {
             workspaces: self.workspaces.clone(),
             sessions: self.sessions.clone(),
             project: asked.project,
+            of: None,
             review: ReviewSession {
                 pull_request: asked.pull_request,
                 round,
@@ -199,6 +194,7 @@ impl Tries {
                         },
                         earlier: asked.earlier,
                         prompts,
+                        last_ran: None,
                         times: Times::default(),
                     };
                     review(host, asked, &stopped).await
@@ -212,14 +208,7 @@ impl Tries {
             if !stopped.load(Ordering::Relaxed) {
                 put_away(&workspaces, workspace).await;
             }
-            running
-                .ended(if finished {
-                    ReviewOutcome::Finished
-                } else {
-                    ReviewOutcome::Incomplete
-                })
-                .await;
-            tokio::spawn(async move { sessions.expire_reviews().await });
+            ended(sessions, running, finished).await;
             reviewed
         });
         Ok(workspace)
@@ -245,78 +234,6 @@ fn prompts(asked: &TryAsked) -> Result<Prompts, ApiError> {
         return Ok(built_in);
     }
     built_in.only(&asked.personas).map_err(bad)
-}
-
-struct LiveReview {
-    workspaces: Arc<Workspaces>,
-    sessions: Arc<Sessions>,
-    project: ProjectId,
-    review: ReviewSession,
-    started: Arc<AtomicBool>,
-}
-
-impl SeatHost for LiveReview {
-    type Start = Opening;
-
-    fn start_seat(
-        &self,
-        workspace: WorkspaceId,
-        opening: Opening,
-        first: Message,
-    ) -> BoxFuture<'static, Result<SessionId, Refused>> {
-        let workspaces = self.workspaces.clone();
-        let sessions = self.sessions.clone();
-        let start = GateStart {
-            project: self.project,
-            model: MODEL.to_owned(),
-            effort: REVIEW_EFFORT.to_owned(),
-            run: None,
-        };
-        let name: String = opening.name.chars().take(NAME_CHARS).collect();
-        let review = ReviewSession {
-            persona: opening.persona,
-            ..self.review.clone()
-        };
-        let started = self.started.clone();
-        Box::pin(async move {
-            let after = sessions.clone();
-            let seat = live_seat::start(&workspaces, workspace, move |worktree| async move {
-                sessions
-                    .start_review_seat(workspace, &worktree, &name, start, first, review)
-                    .await
-            })
-            .await
-            .map_err(|failed| failed.refused(Provider::Claude, STOPPED))?;
-            if !started.swap(true, Ordering::Relaxed) {
-                tokio::spawn(async move { after.expire_reviews().await });
-            }
-            Ok(seat)
-        })
-    }
-
-    fn end_seat(&self, session: SessionId) -> BoxFuture<'static, ()> {
-        let sessions = self.sessions.clone();
-        Box::pin(async move {
-            live_seat::end(&sessions, session, "a review session was not ended").await;
-        })
-    }
-}
-
-impl ReviewHost for LiveReview {
-    fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Result<Look, FailedTurn>> {
-        let sessions = self.sessions.clone();
-        Box::pin(async move { live_seat::look(&sessions, session, turn).await })
-    }
-
-    fn send(&self, session: SessionId, message: Message) -> BoxFuture<'static, Result<(), Unsent>> {
-        let sessions = self.sessions.clone();
-        Box::pin(async move { live_seat::send(&sessions, session, message).await })
-    }
-
-    fn idle(&self, session: SessionId) -> BoxFuture<'static, bool> {
-        let sessions = self.sessions.clone();
-        Box::pin(async move { sessions.seat_idle(session).await })
-    }
 }
 
 pub(super) async fn begin(

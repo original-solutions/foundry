@@ -196,7 +196,7 @@ export type Resumed = { terminal: TerminalId, };
 
 export type Review = "none" | "required" | "approved" | "changes_requested";
 
-export type ReviewGateView = { built_in: boolean, personas: Array<PersonaView>, shared: PromptView, checker: PromptView, };
+export type ReviewGateView = { built_in: boolean, built_in_refused?: string, personas: Array<PersonaView>, shared: PromptView, checker: PromptView, };
 
 export type ReviewMode = "off" | "review-gate" | "council" | "shadow";
 

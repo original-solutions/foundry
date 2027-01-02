@@ -5,7 +5,6 @@ import { focusRing, outlined } from "./AccountDialog";
 import { plainButton } from "./AddAccount";
 import { refusedField, type Project, type SharedSettings } from "./api";
 import { factoryWatched } from "./factoryReadout";
-import { BUILT_IN_NOT_YET } from "./generated/limits";
 import type { ReviewGateView } from "./generated/rest";
 import { onGithub } from "./integrations";
 import { projectSpot } from "./landing";
@@ -35,7 +34,7 @@ const CONFIG_KEPT_MS = 5 * 60_000;
 const card = `overflow-hidden rounded-[10px] bg-(--set-card) ${outlined}`;
 
 export function SettingsReviewGate({ state, machines, here }: PageProps) {
-  const read = useReviewGate(state.settings.seq);
+  const read = useReviewGate(state);
   const access = settingAccess("review_gate", actingCoordinator(machines, here), state.protocols, state.protocol);
   return (
     <div className="md:-mt-px">
@@ -117,7 +116,7 @@ function Gate({ view, settings, access, behind }: { view: ReviewGateView; settin
   const on = view.personas.filter(({ id }) => values[onKey(id)]).length;
   const builtIn = values.built_in === true;
   const builtInMark = changeMark({ ...about("built_in"), edge: "inset" });
-  const notYet = !view.built_in;
+  const refused = view.built_in_refused;
 
   return (
     <>
@@ -127,9 +126,9 @@ function Gate({ view, settings, access, behind }: { view: ReviewGateView; settin
         <div className="flex min-w-0 flex-1 flex-col gap-[5px] leading-[normal]">
           <span className="text-[15px] font-semibold text-(--set-text)">Built-in review</span>
           <span className="text-[13px] text-(--set-muted)">{BUILT_IN}</span>
-          {notYet && (
+          {refused && (
             <span id={why} className="text-[13px] text-(--set-muted)">
-              {BUILT_IN_NOT_YET}
+              {refused}
             </span>
           )}
           <RowNotes {...about("built_in")} />
@@ -137,7 +136,7 @@ function Gate({ view, settings, access, behind }: { view: ReviewGateView; settin
         <span aria-hidden="true" className={`text-sm leading-[normal] font-semibold max-md:hidden ${builtIn ? "text-(--set-ok-text)" : "text-(--set-muted)"}`}>
           {builtIn ? "On" : "Off"}
         </span>
-        <Switch label="Built-in review" tone="gate" describedBy={notYet ? why : undefined} checked={builtIn} disabled={locked || notYet} onChange={(next) => edit("built_in", next)} />
+        <Switch label="Built-in review" tone="gate" describedBy={refused ? why : undefined} checked={builtIn} disabled={locked || refused !== undefined} onChange={(next) => edit("built_in", next)} />
       </div>
       <ReplacedByCouncil settings={settings} />
       <section aria-labelledby={title} className="flex flex-col gap-3.5">

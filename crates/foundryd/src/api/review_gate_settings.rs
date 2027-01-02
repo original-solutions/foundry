@@ -5,7 +5,7 @@ use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
 use foundry_proto::settings::{
-    Edit, PersonaChange, PromptChange, PromptText, ReviewGateChange, ReviewGateSettings, SettingKey,
+    Edit, PersonaChange, PromptChange, PromptText, ReviewGateChange, SettingKey, SharedSettings,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -34,6 +34,9 @@ pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(crate) struct ReviewGateView {
     built_in: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    built_in_refused: Option<String>,
     personas: Vec<PersonaView>,
     shared: PromptView,
     checker: PromptView,
@@ -69,7 +72,8 @@ impl PromptView {
 }
 
 impl ReviewGateView {
-    fn of(held: &ReviewGateSettings) -> Self {
+    fn of(settings: &SharedSettings, coordinator: &Coordinator) -> Self {
+        let held = &settings.review_gate;
         let personas = PERSONAS
             .iter()
             .map(|persona| {
@@ -91,6 +95,7 @@ impl ReviewGateView {
             .collect();
         Self {
             built_in: held.built_in,
+            built_in_refused: coordinator.built_in_review_refused(settings),
             personas,
             shared: PromptView::of(review_personas::shared_rules(), held.shared.as_ref()),
             checker: PromptView::of(review_personas::checker(), held.checker.as_ref()),
@@ -100,7 +105,7 @@ impl ReviewGateView {
 
 async fn read(State(held): State<Arc<Held>>) -> Result<Json<ReviewGateView>, ApiError> {
     let settings = on_store(&held.store, |store| store.settings()).await?;
-    Ok(Json(ReviewGateView::of(&settings.review_gate)))
+    Ok(Json(ReviewGateView::of(&settings, &held.coordinator)))
 }
 
 async fn save(
@@ -108,23 +113,24 @@ async fn save(
     Body(sent): Body<Value>,
 ) -> Result<Json<ReviewGateView>, ApiError> {
     let change = change_of(sent)?;
-    let stored = on_store(&held.store, |store| store.settings())
-        .await?
-        .review_gate;
-    if let Some(refused) = review_personas::refused(&stored, &change) {
+    let stored = on_store(&held.store, |store| store.settings()).await?;
+    if let Some(refused) = review_personas::refused(&stored.review_gate, &change) {
         return Err(unprocessable_field(refused.why.to_owned(), &refused.field));
     }
-    let settings = review_personas::folded(&stored, &change);
+    let settings = review_personas::folded(&stored.review_gate, &change);
     let edit = Edit::SetReviewGate {
         change,
         settings: settings.clone(),
     };
     let stamp = held.coordinator.edit(edit).await?;
     let saved = match copy_since(&held.store, &[SettingKey::ReviewGate], stamp, COPY_WAIT).await {
-        Some(held) => held.review_gate,
-        None => settings,
+        Some(saved) => saved,
+        None => SharedSettings {
+            review_gate: settings,
+            ..stored
+        },
     };
-    Ok(Json(ReviewGateView::of(&saved)))
+    Ok(Json(ReviewGateView::of(&saved, &held.coordinator)))
 }
 
 fn change_of(sent: Value) -> Result<ReviewGateChange, ApiError> {

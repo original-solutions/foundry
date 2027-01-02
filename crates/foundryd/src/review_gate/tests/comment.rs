@@ -1,13 +1,13 @@
 use super::super::answer::Quote;
 use super::super::comment::{Detail, Sheet, closing, plain, stale, thread, thread_marker};
 use super::super::finding::{Severity, State, Told};
-use super::super::prompts::{Persona, Prompts};
 use super::super::rules::{Did, How, Left};
 use super::super::run::{Raised, Reviewed};
 use super::super::state::{Kept, Past};
 use super::state::{blocks, held, review};
 use super::{finding, is_closed, site};
 use crate::factory::review::POSTED_MARKER;
+use crate::review_prompts::{Persona, Prompts};
 
 const HEAD: &str = "4f1c2d3e5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d";
 

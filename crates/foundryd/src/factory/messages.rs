@@ -1819,20 +1819,27 @@ fn comment_heading(comment: &InstructorComment) -> String {
 const INSTRUCTOR_COMMENTS_CUT: &str =
     "\n\n[The factory cut the oldest comments here to fit. The start is not shown.]\n\n";
 
-pub fn instructor_comments_section(comments: &InstructorComments, room: usize) -> String {
-    if comments.comments.is_empty() {
-        return String::new();
-    }
-    let listed: String = comments
+pub fn instructor_comments_listed(comments: &InstructorComments) -> Vec<String> {
+    comments
         .comments
         .iter()
         .map(|comment| {
             format!(
-                "\n\n{}\n\n{}",
+                "{}\n\n{}",
                 comment_heading(comment),
                 sanitize(&comment.body.replace("\r\n", "\n"), true).trim_end()
             )
         })
+        .collect()
+}
+
+pub fn instructor_comments_section(comments: &InstructorComments, room: usize) -> String {
+    if comments.comments.is_empty() {
+        return String::new();
+    }
+    let listed: String = instructor_comments_listed(comments)
+        .into_iter()
+        .map(|comment| format!("\n\n{comment}"))
         .collect();
     let head = instructor_comments_head(comments.body_edited_at.as_deref());
     let room = room.saturating_sub(head.len());

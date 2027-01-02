@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use foundry_proto::messages::REVIEW_PERSONAS_SINCE;
+use foundry_proto::messages::{BUILT_IN_REVIEW_SINCE, REVIEW_PERSONAS_SINCE};
 use foundry_proto::settings::{
     Family, PersonaChange, PersonaEdit, PromptChange, PromptText, ReviewGateChange,
     ReviewGateSettings,
@@ -217,17 +217,12 @@ async fn while_a_listed_machine_is_below_the_constant_or_unknown_a_save_is_refus
 async fn the_acting_machine_refuses_what_the_routes_refuse_and_repeats_no_prompt() {
     let all: Vec<&str> = PERSONAS.iter().map(|persona| persona.id).collect();
     let over = SECRET.repeat(1_000);
-    let on = ReviewGateChange {
-        built_in: Some(true),
-        ..shared(SECRET)
-    };
     let (_dir, coordinator) = acting(base(), Some(REVIEW_PERSONAS_SINCE));
     let before = held(&coordinator);
     for (change, why) in [
         (turn(&all, false), "Keep at least one persona on."),
         (shared(" \n"), "This needs a prompt."),
         (shared(&over), "A prompt can be 16 KB at most."),
-        (on, crate::review_personas::BUILT_IN_NOT_YET),
     ] {
         let shown = format!("{:?}", sent(change.clone()));
         assert!(!shown.contains(SECRET), "{shown}");
@@ -236,4 +231,71 @@ async fn the_acting_machine_refuses_what_the_routes_refuse_and_repeats_no_prompt
         assert!(!format!("{refused:?}").contains(SECRET));
     }
     assert_eq!(held(&coordinator), before);
+}
+
+mod built_in_review {
+    use super::*;
+
+    fn switched(on: bool) -> ReviewGateChange {
+        ReviewGateChange {
+            built_in: Some(on),
+            ..ReviewGateChange::default()
+        }
+    }
+
+    fn two_machines() -> SharedSettings {
+        let mut start = base();
+        start.machines = vec![
+            listed_machine(A, "100.64.0.1"),
+            listed_machine(B, "100.64.0.2"),
+        ];
+        start
+    }
+
+    #[tokio::test]
+    async fn it_turns_on_once_every_listed_machine_speaks_the_constant() {
+        let (_dir, coordinator) = acting(two_machines(), Some(BUILT_IN_REVIEW_SINCE));
+        made(&coordinator, switched(true)).await.unwrap();
+        assert!(held(&coordinator).review_gate.built_in);
+        made(&coordinator, switched(false)).await.unwrap();
+        assert!(held(&coordinator).review_gate.is_default());
+    }
+
+    #[tokio::test]
+    async fn it_stays_off_while_a_listed_machine_is_below_the_constant() {
+        let name = two_machines().machine_name(id(B));
+        let (_dir, coordinator) = acting(two_machines(), Some(BUILT_IN_REVIEW_SINCE - 1));
+        let refused = made(&coordinator, switched(true)).await.unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "{name} runs an older Foundry, which cannot run the built-in review. Update it, \
+                 or remove it from the fleet, then try again."
+            )
+        );
+        assert!(!held(&coordinator).review_gate.built_in);
+        made(&coordinator, turn(&["security"], false))
+            .await
+            .unwrap();
+        made(&coordinator, switched(false)).await.unwrap();
+    }
+
+    #[test]
+    fn while_it_is_on_a_machine_below_the_constant_cannot_join() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("foundry.db")).unwrap();
+        let listing = |on, protocol| {
+            let mut settings = base();
+            settings.review_gate.built_in = on;
+            codex_listing_refusal(&store, &settings, "studio-mac", protocol).unwrap()
+        };
+        let older = "studio-mac runs an older Foundry. Update it, then add it again.";
+        assert_eq!(
+            listing(true, Some(BUILT_IN_REVIEW_SINCE - 1)).as_deref(),
+            Some(older)
+        );
+        assert_eq!(listing(true, None).as_deref(), Some(older));
+        assert_eq!(listing(true, Some(BUILT_IN_REVIEW_SINCE)), None);
+        assert_eq!(listing(false, Some(BUILT_IN_REVIEW_SINCE - 1)), None);
+    }
 }
