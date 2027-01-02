@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
-import { type FC, type ReactNode, useContext, useId, useRef, useState } from "react";
+import { type FC, type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
+import { Refusal } from "./accountParts";
 import type { Project } from "./api";
 import { type ExperimentKey, experiments, setExperiment, useEnabledExperiments } from "./experiments";
 import { issueShown } from "./factory";
@@ -212,7 +213,7 @@ const faces: Record<ExperimentKey, Face> = {
   },
 };
 
-function CardHead({ id, title, help, on, heading: Heading = "h3", disabled, onChange }: { id: string; title: string; help: string; on: boolean; heading?: "h3" | "h5"; disabled?: boolean; onChange: (on: boolean) => void }) {
+function CardHead({ id, title, help, on, heading: Heading = "h3", disabled, pending, onChange }: { id: string; title: string; help: string; on: boolean; heading?: "h3" | "h5"; disabled?: boolean; pending?: boolean; onChange: (on: boolean) => void }) {
   return (
     <>
       <div className="mt-[5px] mr-0.5 flex items-start gap-4 max-[719px]:mt-2 max-[719px]:mr-0">
@@ -223,7 +224,7 @@ function CardHead({ id, title, help, on, heading: Heading = "h3", disabled, onCh
           <span aria-hidden="true" className={`mb-0.5 w-6 text-[15px] whitespace-nowrap ${on ? "text-(--set-ok-text)" : "text-(--set-muted)"}`}>
             {on ? "On" : "Off"}
           </span>
-          <Switch label={title} tone="experiment" checked={on} disabled={disabled} onChange={onChange} />
+          <Switch label={title} tone="experiment" checked={on} disabled={disabled} pending={pending} onChange={onChange} />
         </div>
       </div>
       <p className="mt-[15px] text-[15px] text-(--set-muted) max-[719px]:mt-4 max-[719px]:text-[14px]">{help}</p>
@@ -272,37 +273,41 @@ interface Saving {
 
 function useDetailedSessions(fleet: boolean, seq: number) {
   const [saving, setSaving] = useState<Saving>({});
+  const latest = useRef(seq);
+  const awaited = useRef<{ value: boolean; since: number; arrived: boolean }>(undefined);
+  useEffect(() => {
+    latest.current = seq;
+    const edit = awaited.current;
+    if (edit && seq > edit.since && fleet === edit.value) edit.arrived = true;
+  }, [fleet, seq]);
   const choose = async (on: boolean) => {
-    if (saving.pressed !== undefined) return;
+    const edit = { value: on, since: seq, arrived: false };
+    awaited.current = edit;
     setSaving({ sent: saving.sent, pressed: on });
     try {
       await setDetailedSessions(on);
-      setSaving({ sent: { value: on, seq } });
+      setSaving(edit.arrived ? {} : { sent: { value: on, seq: latest.current } });
     } catch (e) {
       setSaving({ sent: saving.sent, error: e instanceof Error ? e.message : "Detailed sessions was not saved." });
     }
   };
   const sent = saving.sent?.seq === seq ? saving.sent.value : undefined;
-  return { on: saving.pressed ?? sent ?? fleet, error: saving.error, choose };
+  return { on: saving.pressed ?? sent ?? fleet, pending: saving.pressed !== undefined, error: saving.error, choose };
 }
 
 function EveryMachine({ fleet, seq, access }: { fleet: boolean; seq: number; access: Access }) {
   const id = useId();
-  const { on, error, choose } = useDetailedSessions(fleet, seq);
+  const { on, pending, error, choose } = useDetailedSessions(fleet, seq);
   return (
     <section aria-labelledby={id} className="mt-7 flex flex-col gap-4 max-[719px]:mt-4">
       <h4 id={id} className="text-[18px] leading-[normal] font-semibold text-(--set-text)">
         On every machine
       </h4>
       <section aria-labelledby={`${id}-card`} data-land={detailedSessionsCopy.key} data-row="" className={`${CARD} pb-[27px]`}>
-        <CardHead id={`${id}-card`} title={detailedSessionsCopy.label} help={detailedSessionsCopy.help} on={on} heading="h5" disabled={!access.editable} onChange={(next) => void choose(next)} />
+        <CardHead id={`${id}-card`} title={detailedSessionsCopy.label} help={detailedSessionsCopy.help} on={on} heading="h5" disabled={!access.editable} pending={pending} onChange={(next) => void choose(next)} />
         <p className="mt-[11px] text-[14px] text-(--set-muted) max-[719px]:mt-1.5 max-[719px]:text-[13px]">Applies to every machine and to Claude sessions started from now on. Sessions already running don’t change.</p>
         <LockedReason reason={access.editable ? undefined : access.reason} className="mt-[11px]" />
-        {error && (
-          <p role="alert" className="mt-[11px] text-[12px] text-(--set-err)">
-            {error}
-          </p>
-        )}
+        {error && <Refusal message={error} className="mt-[11px]" />}
       </section>
     </section>
   );

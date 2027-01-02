@@ -411,12 +411,57 @@ describe("Detailed sessions on the Labs page", () => {
     await renderApp(<SettingsLabs {...fleet(false)} />, "/settings/labs");
     detailed().focus();
     fireEvent.click(detailed());
+    expect(detailed().checked).toBe(true);
     fireEvent.click(detailed());
     expect(fetched).toHaveBeenCalledTimes(1);
-    expect(detailed().checked).toBe(true);
+    expect(within(own()).getByText("On")).toBeDefined();
     expect(document.activeElement).toBe(detailed());
     expect(detailed().disabled).toBe(false);
+    expect(detailed().getAttribute("aria-disabled")).toBe("true");
     await act(async () => answer(new Response(null, { status: 204 })));
+    expect(detailed().getAttribute("aria-disabled")).toBeNull();
+  });
+
+  describe("when settings arrive while its save is on the way", () => {
+    const pressedThen = async (...pushes: PageProps[]) => {
+      let answer: (response: Response) => void = () => {};
+      vi.stubGlobal("fetch", vi.fn<typeof fetch>(() => new Promise((resolve) => (answer = resolve))));
+      const all = [fleet(false), ...pushes];
+      const Driven = () => {
+        const [at, setAt] = useState(0);
+        return (
+          <>
+            <button onClick={() => setAt(at + 1)}>Settings arrive</button>
+            <SettingsLabs {...all[at]!} />
+          </>
+        );
+      };
+      await renderApp(<Driven />, "/settings/labs");
+      fireEvent.click(detailed());
+      return {
+        push: () => fireEvent.click(screen.getByRole("button", { name: "Settings arrive" })),
+        saved: () => act(async () => answer(new Response(null, { status: 204 }))),
+      };
+    };
+
+    it("stays as pressed after an unrelated change, until the fleet's next copy", async () => {
+      const { push, saved } = await pressedThen(fleet(false, SEQ + 1), fleet(true, SEQ + 2), fleet(false, SEQ + 3));
+      push();
+      await saved();
+      expect(detailed().checked).toBe(true);
+      push();
+      expect(detailed().checked).toBe(true);
+      push();
+      expect(detailed().checked).toBe(false);
+    });
+
+    it("follows another browser's later change when its own had already arrived", async () => {
+      const { push, saved } = await pressedThen(fleet(true, SEQ + 1), fleet(false, SEQ + 2));
+      push();
+      push();
+      await saved();
+      expect(detailed().checked).toBe(false);
+    });
   });
 
   it("follows a change made in another browser, also after a change of its own", async () => {
