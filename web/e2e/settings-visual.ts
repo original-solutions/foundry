@@ -161,7 +161,7 @@ export function shownLines(region: Locator, covers = false): Promise<string[]> {
   }, covers);
 }
 
-async function fitWindow(page: Page, pane: Locator, wanted: { width: number; height: number }) {
+export async function fitWindow(page: Page, pane: Locator, wanted: { width: number; height: number }) {
   for (let tries = 0; tries < 3; tries++) {
     const box = (await pane.boundingBox())!;
     const [wider, taller] = [Math.round(wanted.width - box.width), Math.round(wanted.height - box.height)];

@@ -1,6 +1,6 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { drawnProjects, projectId } from "./settings-projects-fixture";
-import { compareSettings, openSettings, settingsTest, themes } from "./settings-visual";
+import { compareSettings, fitWindow, openReference, openSettings, settingsTest, themes } from "./settings-visual";
 
 const test = settingsTest({ frames: ["projects", "project"], ...drawnProjects });
 
@@ -15,6 +15,17 @@ const chip = (page: Page, name: string) => row(page, name).getByTestId("project-
 const lettered = (page: Page) => FACELESS.map((name) => chip(page, name));
 const schema = (page: Page) => page.locator(`[id="${projectId("mypick")}-about-status"]`);
 
+const ADDRESSES = { projects: "/settings/projects", project: `/settings/projects#project:${projectId("mypick")}` };
+
+const placed = async (pane: Locator, line: Locator) => {
+  const [around, box] = [(await pane.boundingBox())!, (await line.boundingBox())!];
+  const type = await line.evaluate((element) => {
+    const { color, fontFamily, fontSize, fontStyle, fontWeight, letterSpacing } = getComputedStyle(element);
+    return { color, font: fontFamily.split(",")[0], fontSize, fontStyle, fontWeight, letterSpacing };
+  });
+  return { left: Math.round(box.x - around.x), middle: Math.round(box.y + box.height / 2 - around.y), ...type };
+};
+
 for (const theme of themes) {
   test(`${theme}: the list of projects matches the drawn one`, async ({ page, guard }) => {
     await compareSettings(page, guard, {
@@ -22,7 +33,7 @@ for (const theme of themes) {
       frame: "projects",
       name: "projects",
       open: async (page, guard, theme) => {
-        const pane = await openSettings(page, guard, theme, "/settings/projects");
+        const pane = await openSettings(page, guard, theme, ADDRESSES.projects);
         await expect(page.getByRole("heading", { name: "8 projects", exact: true })).toBeVisible();
         return pane;
       },
@@ -38,7 +49,7 @@ for (const theme of themes) {
       frame: "project",
       name: "project",
       open: async (page, guard, theme) => {
-        const pane = await openSettings(page, guard, theme, `/settings/projects#project:${projectId("mypick")}`);
+        const pane = await openSettings(page, guard, theme, ADDRESSES.project);
         await expect(pane.getByRole("region", { name: "mypick", exact: true })).toBeVisible();
         return pane;
       },
@@ -46,4 +57,17 @@ for (const theme of themes) {
       app: (pane) => ({ remove: [pane.getByTestId("login-notes"), pane.getByRole("row", { name: /Council review/ }), pane.getByRole("row", { name: /Build workflow/ }), pane.getByTestId("project-sections")], blank: [schema(page)], unlabel: lettered(page), uncolour: [chip(page, "foundry"), ...lettered(page)] }),
     });
   });
+
+  for (const [frame, address] of Object.entries(ADDRESSES)) {
+    test(`${theme}: mypick's status line on ${frame} starts where it is drawn, in the drawn type and colour`, async ({ page, guard }) => {
+      const drawn = await openReference(page, guard, theme, frame);
+      const size = (await drawn.boundingBox())!;
+      const expected = await placed(drawn, drawn.page().locator(`[data-pencil-name="${SCHEMA.split("/")[1]}"]`));
+
+      const pane = await openSettings(page, guard, theme, address);
+      await fitWindow(page, pane, size);
+      await expect(schema(page)).toHaveText("1 building · 2 ready");
+      expect(await placed(pane, schema(page))).toEqual(expected);
+    });
+  }
 }
