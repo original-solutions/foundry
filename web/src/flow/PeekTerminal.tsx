@@ -5,7 +5,7 @@ import type { FlowTerminal } from "./place";
 
 export const onThis = (machine: MachineView | undefined, here: string | undefined) => machine !== undefined && machine.id === here;
 
-export function PeekTerminal({ terminal, name, here, readOnly, kept }: { terminal: FlowTerminal; name: string; here: string | undefined; readOnly: boolean; kept?: KeptScreen }) {
+export function PeekTerminal({ terminal, name, here, readOnly, kept, resumeOnRow }: { terminal: FlowTerminal; name: string; here: string | undefined; readOnly: boolean; kept?: KeptScreen; resumeOnRow?: boolean }) {
   const local = terminal.kind !== "session" || terminal.relay !== true;
   const shown = kept?.name;
   const workspace = kept?.workspace;
@@ -22,6 +22,7 @@ export function PeekTerminal({ terminal, name, here, readOnly, kept }: { termina
       look="flow"
       readOnly={readOnly}
       kept={still}
+      resumeOnRow={resumeOnRow}
     />
   );
 }

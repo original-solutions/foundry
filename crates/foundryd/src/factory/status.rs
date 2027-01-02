@@ -121,6 +121,7 @@ pub struct PassResults {
     pub config_refused: bool,
     pub runs_unlisted: bool,
     pub config_missing: bool,
+    pub app_lacks_actions: bool,
 }
 
 impl PassResults {
@@ -150,6 +151,7 @@ impl PassResults {
             config_refused: false,
             runs_unlisted: false,
             config_missing: false,
+            app_lacks_actions: false,
         }
     }
 }
@@ -182,6 +184,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         config_refused: _,
         runs_unlisted,
         config_missing,
+        app_lacks_actions,
     } = results;
     finished.truncate(FINISHED_KEPT);
     FactoryStatus {
@@ -212,6 +215,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         queue,
         runs_unlisted,
         config_missing,
+        app_lacks_actions,
     }
 }
 
@@ -252,6 +256,7 @@ pub fn not_holding(project: ProjectId, why: NotHolding) -> FactoryStatus {
         app_to_install: None,
         runs_unlisted: false,
         config_missing: false,
+        app_lacks_actions: false,
         queue: None,
     }
 }
@@ -849,6 +854,7 @@ mod tests {
             config_refused: false,
             runs_unlisted: false,
             config_missing: false,
+            app_lacks_actions: false,
             ready: ready.clone(),
             feedback_waiting: feedback_waiting.clone(),
             runs: runs.clone(),
@@ -895,6 +901,7 @@ mod tests {
                 app_to_install: None,
                 runs_unlisted: false,
                 config_missing: false,
+                app_lacks_actions: false,
                 queue: None,
             }
         );
@@ -992,6 +999,7 @@ mod tests {
                 app_to_install: None,
                 runs_unlisted: false,
                 config_missing: false,
+                app_lacks_actions: false,
                 queue: None,
             }
         );

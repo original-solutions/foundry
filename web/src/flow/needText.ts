@@ -33,6 +33,7 @@ const NEED: Record<AttentionKind, Row> = {
   gate_infra: { tone: "err", word: "project", opens: "lead" },
   foreign_claim: { tone: "err", word: "project", goes: "factory" },
   director_token_missing: { tone: "warn", word: "project", goes: "settings_machines" },
+  app_lacks_actions: { tone: "warn", word: "project" },
   machine_offline: { tone: "err", word: "machine", goes: "machine" },
   disk_low: { tone: "warn", word: "machine", goes: "machine" },
   cleanup_failed: { tone: "warn", word: "machine", goes: "storage" },

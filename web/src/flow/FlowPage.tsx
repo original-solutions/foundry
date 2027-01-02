@@ -33,7 +33,7 @@ import { bringCard, pageInView } from "./PhoneColumns";
 import { NeedView, WalkButton } from "./NeedView";
 import { needOf, needTitle } from "./needText";
 import { STAGE_DOT } from "./look";
-import { type Column, COLUMN_NAMES, COLUMNS, type FlowBoard, type FlowCard as Placed, headers, upNextGroups } from "./place";
+import { BUILDING_SHOWN, type Column, COLUMN_NAMES, COLUMNS, type FlowBoard, type FlowCard as Placed, headers, upNextGroups } from "./place";
 import { type QueueGroup, showGroup, UpNext, upNextOrder, useShownGroups } from "./UpNext";
 import { useNow } from "../StepsPanel";
 import { NO_RUN_SLOT } from "../generated/limits";
@@ -60,7 +60,7 @@ declare module "@tanstack/history" {
 const LOOK: Record<Column, { label: string; dot: string; tone?: string; shown?: number }> = {
   need: { label: "NEED YOU", dot: STAGE_DOT.need, tone: "text-(--flow-accent-text)" },
   next: { label: "UP NEXT", dot: STAGE_DOT.next },
-  building: { label: "BUILDING", dot: STAGE_DOT.building, shown: 6 },
+  building: { label: "BUILDING", dot: STAGE_DOT.building, shown: BUILDING_SHOWN },
   gate: { label: "GATE", dot: STAGE_DOT.gate },
   merge: { label: "READY FOR MERGE", dot: STAGE_DOT.merge, tone: "text-(--flow-ok)" },
 };

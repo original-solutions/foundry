@@ -4527,3 +4527,64 @@ describe("the Labs settings link at the foot of Up next", () => {
     expect(await asked()).toEqual(off);
   });
 });
+
+describe("the names under a blocker outside Up next", () => {
+  const two = settings({
+    projects: [
+      { id: "p1", name: "demo", repo: "https://github.com/o/r" },
+      { id: "p2", name: "two", repo: "https://github.com/o/s" },
+    ],
+  });
+  const waits = (issue: number, ...after: number[]) => ready(issue, after);
+  const column = (name: string) => screen.getByRole("region", { name });
+  const named = (card: HTMLElement) => within(card).queryByRole("list", { name: "Unlocked by #1" })?.textContent;
+  const started = (waiting: FactoryWaiting[]) => fleet({ factory: { p1: status("p1", { runs: [holding(1, ME, { title: "one" })], ready: waiting }) }, settings: two });
+
+  it("are there only while the experiment is on, and ask the daemon for nothing more", async () => {
+    const asked = async () => {
+      const { daemon } = await showFlow(started([waits(2, 1), waits(3, 1, 9)]));
+      await act(async () => {});
+      const shown = named(column("Building"));
+      const pill = within(column("Building")).queryByText("unlocks 2") !== null;
+      const paths = daemon.reads.map(({ method, url }) => `${method} ${url}`);
+      cleanup();
+      return { shown, pill, paths };
+    };
+    const off = await asked();
+    expect(off).toMatchObject({ shown: undefined, pill: false });
+    setExperiment("unlocks", true);
+    expect(await asked()).toEqual({ shown: "#2issue 2#3issue 3still after #9", pill: true, paths: off.paths });
+  });
+
+  it("stay on a card that is shown when the filter hides the issues that wait", async () => {
+    setExperiment("unlocks", true);
+    setFlowFilter({ machine: ME });
+    await showFlow(started([waits(2, 1)]));
+    expect(within(column("Up next")).queryByText("issue 2")).toBeNull();
+    expect(named(column("Building"))).toBe("#2issue 2");
+  });
+
+  it("move with a blocker that starts, and go when nothing waits on it any more", async () => {
+    setExperiment("unlocks", true);
+    const setView = await showLive(fleet({ factory: { p1: status("p1", { ready: [ready(7), ready(1), waits(2, 1)] }) }, settings: two }));
+    expect(named(column("Up next"))).toBe("#2issue 2");
+    act(() => setView(started([ready(7), waits(2, 1)])));
+    expect(named(column("Up next"))).toBeUndefined();
+    expect(named(column("Building"))).toBe("#2issue 2");
+    act(() => setView(started([ready(7), ready(2)])));
+    expect(named(column("Building"))).toBeUndefined();
+    expect(within(column("Building")).queryByText(/^unlocks/)).toBeNull();
+  });
+
+  it("neither select the card nor open its peek on a press, and the rest of the card does", async () => {
+    setExperiment("unlocks", true);
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(min-width: 768px)", addEventListener() {}, removeEventListener() {} }));
+    await showFlow(started([waits(2, 1)]));
+    const card = () => screen.getByRole("article", { name: "one" });
+    fireEvent.click(within(card()).getByText("issue 2"));
+    expect(card().getAttribute("aria-current")).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "Peek" })).toBeNull();
+    fireEvent.click(within(card()).getByRole("heading", { level: 3 }));
+    await waitFor(() => expect(screen.getByRole("complementary", { name: "Peek" })).toBeDefined());
+  });
+});

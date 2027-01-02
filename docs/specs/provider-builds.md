@@ -2,7 +2,7 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: Approved by Tom on 2027-01-01. Issues K and L of the [Cut](#cut) go first, and the rest are filed for the systems their results leave open. Revised 2027-01-02 and approved that day by the council, at Tom's request: an Antigravity build has file tools in its worktree, web search and sub-agents, and a check before each tool call holds them, as in a Claude build. See [docs/specs/README.md](README.md) for build status.
+Status: Approved by Tom on 2027-01-01. Issues K and P of the [Cut](#cut) go first, and the rest are filed for the systems their results leave open. Revised 2027-01-02 and approved that day by the council, at Tom's request: an Antigravity build has file tools in its worktree, web search and sub-agents, and a check before each tool call holds them, as in a Claude build. See [docs/specs/README.md](README.md) for build status.
 
 This spec says how a factory build runs on Antigravity (`agy`) and on Grok Build (`grok`), and what holds it. It adds to [agent-providers.md](agent-providers.md), [antigravity.md](antigravity.md) and [grok.md](grok.md), and takes its bound from [session-permissions.md](session-permissions.md). It changes no other spec.
 
