@@ -364,6 +364,23 @@ fn asked_in(case: &Value) -> Asked {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_board_shows_what_the_council_said_under_the_directors_reasons() {
+    let fleet = fleet(1, &format!("https://github.com/{REPO}"), directed(DIRECTOR)).await;
+    let mut asked = asked();
+    asked.about[0].council = "The council did not agree.\n- opus: wrong".into();
+    unsure_of(&fleet[0], &asked);
+    let (status, shown) = show(&fleet[0]).await;
+    assert_eq!(status, 200, "{shown}");
+    assert_eq!(
+        shown["questions"][0]["reasoning"],
+        format!(
+            "{}\n\nThe council did not agree.\n- opus: wrong",
+            asked.about[0].reasoning
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_board_is_told_what_the_shared_recorded_cases_say() {
     for case in recorded_cases() {
         let fleet = fleet(1, &format!("https://github.com/{REPO}"), directed(DIRECTOR)).await;

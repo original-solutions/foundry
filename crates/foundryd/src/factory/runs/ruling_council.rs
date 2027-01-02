@@ -326,4 +326,48 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_choice_on_a_question_that_did_not_end_well_is_no_ruling() {
+        let act = asked(&[F1, F2]).remove(0);
+        let held = |state| DirectorAction {
+            message: foundry_proto::director_thread::DirectorMessageId(uuid::Uuid::nil()),
+            reply: foundry_proto::settings::Stamp {
+                seq: 1,
+                by: foundry_proto::ids::MachineId(uuid::Uuid::nil()),
+            },
+            index: 0,
+            at: "2026-10-04T10:30:00Z".into(),
+            act: act.clone(),
+            before: None,
+            releases: Vec::new(),
+            result: None,
+            council: Some(foundry_proto::director_thread::CouncilAsked {
+                decided: Some(2),
+                ..Default::default()
+            }),
+            state,
+        };
+        let decided = |state| {
+            let event = EventActs {
+                acts: vec![(act.clone(), Some(held(state)))],
+            };
+            let Council::Ended(mut answers) = read(Some(&event), HEAD, &rulings(&["F1"]), None)
+            else {
+                panic!("the question did not end");
+            };
+            answers.remove(0).decided.map(|ruling| ruling.verdict)
+        };
+        assert_eq!(decided(DirectorActionState::Done), Some(Verdict::Wrong));
+        for reason in ["It was turned off.", "The run moved on."] {
+            let reason = reason.to_owned();
+            assert_eq!(
+                decided(DirectorActionState::Refused {
+                    reason: reason.clone()
+                }),
+                None
+            );
+            assert_eq!(decided(DirectorActionState::Unknown { reason }), None);
+        }
+    }
 }

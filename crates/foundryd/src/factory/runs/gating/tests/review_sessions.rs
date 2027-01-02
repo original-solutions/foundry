@@ -5509,6 +5509,27 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
 
                     #[test]
+                    fn a_newer_ruling_of_another_run_leaves_this_runs_votes_alone() {
+                        let it = one();
+                        it.rules(UNSURE);
+                        let mut other = it
+                            .events()
+                            .into_iter()
+                            .find(|event| !event.actions.is_empty())
+                            .expect("no question was asked");
+                        other.run = Some(RunId::new("acme/other", 99, 1).unwrap());
+                        other.place.seq += 1_000;
+                        other.actions.clear();
+                        it.votes(0, [Some(2); 3]);
+                        it.flow
+                            .rig
+                            .ledger
+                            .write_body(FactoryBody::DirectorEvent(other));
+                        it.pass();
+                        assert_eq!(it.posted().len(), 1);
+                    }
+
+                    #[test]
                     fn the_board_asks_the_person_only_once_the_council_has_ended() {
                         use crate::factory::runs::activity::decision_now;
                         let it = one();
