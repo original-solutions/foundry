@@ -1497,6 +1497,13 @@ fn sigterm_stops_a_daemon_stuck_reading_its_secrets_at_start() {
 /// exchanged, and opens a peer link to the daemon as that machine, hellos exchanged. Returns
 /// the link, the peer's id, and the directory holding the peer's secrets.
 async fn keyed_peer_link(fixture: &mut Fixture) -> (Conn, MachineId, TempDir) {
+    keyed_peer_link_after(fixture, |_, _| {}).await
+}
+
+async fn keyed_peer_link_after(
+    fixture: &mut Fixture,
+    before_it_starts: impl FnOnce(&Fixture, MachineId),
+) -> (Conn, MachineId, TempDir) {
     let other = tempfile::tempdir().unwrap();
     let peer = Keys::open(Arc::new(FileSecrets::new(
         other.path().join("secrets.json"),
@@ -1529,6 +1536,7 @@ async fn keyed_peer_link(fixture: &mut Fixture) -> (Conn, MachineId, TempDir) {
             key: Hex::default(),
         });
     });
+    before_it_starts(fixture, daemon.id);
     fixture.start();
 
     let dialer = KeyedDialer::new(Arc::new(WsDialer { port: fixture.port }), peer);
@@ -4874,5 +4882,193 @@ fi
             let out = trying.wait_with_output().unwrap();
             printed(&out, &repo);
         }
+    }
+}
+
+mod a_council_member_stored_with_an_account {
+    use foundry_proto::factory::{
+        AccountKind, AccountRecord, AccountStatus, AgentCan, AgentHeld, IdentityKey, MachineHeld,
+        Plan, Provider,
+    };
+    use foundry_proto::ids::AccountId;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const NAMED: &str = "org/on-the-daemon@example.com";
+
+    fn stored(fixture: &Fixture) -> Value {
+        let db = rusqlite::Connection::open(fixture.home.path().join("store.sqlite")).unwrap();
+        let text: String = db
+            .query_row("SELECT settings FROM settings", [], |row| row.get(0))
+            .unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn name_an_account(fixture: &Fixture) {
+        let mut settings = stored(fixture);
+        settings["council"]["members"] = json!([
+            {
+                "agent": { "provider": "grok", "model": "grok-4.5", "effort": "high" },
+                "account": NAMED,
+            },
+            { "codex": { "model": "gpt-5.6", "effort": "high" } },
+        ]);
+        let db = rusqlite::Connection::open(fixture.home.path().join("store.sqlite")).unwrap();
+        let changed = db
+            .execute("UPDATE settings SET settings = ?1", [settings.to_string()])
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+
+    fn account(owner: MachineId, provider: Provider, email: &str) -> AccountRecord {
+        let id = AccountId::random();
+        AccountRecord {
+            id,
+            owner,
+            provider,
+            kind: AccountKind::Subscription,
+            identity: IdentityKey::new("org", email),
+            email: email.into(),
+            plan: Plan::default(),
+            directory: format!("/accounts/{id}"),
+            default_login: false,
+            status: AccountStatus::Ready,
+            at_limit: None,
+            removed: false,
+        }
+    }
+
+    fn runs_seats(provider: Provider) -> AgentHeld {
+        AgentHeld {
+            provider,
+            version: Some("9.0.0".into()),
+            models: Vec::new(),
+            seat: AgentCan {
+                can: true,
+                why: None,
+                account_only: false,
+            },
+            build: AgentCan::default(),
+            signed_in: None,
+            accounts: false,
+        }
+    }
+
+    fn holdings(owner: MachineId) -> Vec<FactoryRecord> {
+        [
+            FactoryBody::Held(MachineHeld {
+                claude: Some(ClaudeCode {
+                    version: Some("9.0.0".into()),
+                }),
+                sandbox: Some(true),
+                agents: vec![runs_seats(Provider::Grok), runs_seats(Provider::Codex)],
+                ..MachineHeld::default()
+            }),
+            FactoryBody::Account(account(owner, Provider::Grok, "on-the-peer@example.com")),
+            FactoryBody::Account(account(owner, Provider::Codex, "on-the-peer@example.com")),
+        ]
+        .into_iter()
+        .zip(1..)
+        .map(|(body, version)| FactoryRecord {
+            owner,
+            version,
+            body,
+        })
+        .collect()
+    }
+
+    fn missing(fixture: &Fixture) -> Option<String> {
+        let (status, body) = fixture.call("GET", "/api/council/members", None);
+        assert_eq!(status, 200, "{body}");
+        assert!(!body.contains("on-the-daemon"), "{body}");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        body["missing"].as_str().map(str::to_owned)
+    }
+
+    fn named_by_a_member(settings: &Value) -> Vec<Value> {
+        let members = settings["council"]["members"].as_array().unwrap();
+        assert_eq!(members.len(), 2, "{settings}");
+        members
+            .iter()
+            .filter_map(|member| member.get("account").cloned())
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sits_on_another_signed_in_machine_and_loses_the_account_at_the_next_save() {
+        let mut fixture = Fixture::new();
+        let (conn, peer, _other) = keyed_peer_link_after(&mut fixture, |fixture, me| {
+            let mut store = Store::open(fixture.home.path().join("store.sqlite")).unwrap();
+            let named = account(me, Provider::Grok, "on-the-daemon@example.com");
+            assert_eq!(named.identity.as_str(), NAMED);
+            let version = store.own_next_factory_version().unwrap();
+            store
+                .apply_factory(
+                    &FactoryRecord {
+                        owner: me,
+                        version,
+                        body: FactoryBody::Account(named),
+                    },
+                    me,
+                )
+                .unwrap();
+            drop(store);
+            fixture.seed(|settings| settings.priority = vec![me]);
+            name_an_account(fixture);
+        })
+        .await;
+        tokio::task::block_in_place(|| {
+            assert_eq!(named_by_a_member(&stored(&fixture)), [json!(NAMED)]);
+            assert!(missing(&fixture).is_some());
+        });
+
+        send(
+            &conn,
+            &PeerMessage::FactoryRecords {
+                protocol: PROTOCOL,
+                records: holdings(peer),
+            },
+        )
+        .await;
+
+        let stays_online = tokio::spawn(async move {
+            loop {
+                send(&conn, &heartbeat()).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
+
+        tokio::task::block_in_place(|| {
+            let end = Instant::now() + WAIT;
+            while let Some(lacks) = missing(&fixture) {
+                assert!(Instant::now() < end, "the council lacks {lacks}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+
+            let (status, body) = fixture.call(
+                "POST",
+                "/api/council/settings",
+                Some(json!({
+                    "members": [
+                        { "agent": { "provider": "grok", "model": "grok-4.5", "effort": "low" } },
+                        { "codex": { "model": "gpt-5.6", "effort": "high" } },
+                    ],
+                })),
+            );
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(missing(&fixture), None);
+
+            stays_online.abort();
+            fixture.stop();
+            fixture.start();
+            let settings = stored(&fixture);
+            assert_eq!(
+                settings["council"]["members"][0]["agent"]["effort"], "low",
+                "{settings}"
+            );
+            assert_eq!(named_by_a_member(&settings), Vec::<Value>::new());
+            assert_eq!(missing(&fixture), None);
+        });
     }
 }

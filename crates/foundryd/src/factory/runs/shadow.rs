@@ -898,7 +898,7 @@ impl Driver<'_, '_> {
     }
 
     fn incomplete(&self, shadow: &Shadow, seen: &Seen, refused: &Refused) -> Result<(), RunError> {
-        let public = if self.names_an_account(shadow, &refused.quoted)? {
+        let public = if self.names_an_account(&refused.quoted) {
             ACCOUNT_NOT_USED
         } else if self.names_a_machine(&refused.quoted) {
             MACHINE_COULD_NOT
@@ -925,23 +925,15 @@ impl Driver<'_, '_> {
             .any(|machine| has_word(&reason, &machine.name.to_lowercase(), char::is_alphanumeric))
     }
 
-    fn names_an_account(&self, shadow: &Shadow, reason: &str) -> Result<bool, RunError> {
+    fn names_an_account(&self, reason: &str) -> bool {
         let reason = reason.to_lowercase();
-        let seats = seats_started(&self.ctx.ledger.read(&shadow.run)?, shadow.k);
-        let of_seats = seats
-            .into_iter()
-            .flatten()
-            .filter_map(|seat| seat.account)
-            .map(|account| account.email().to_lowercase());
-        let of_fleet = self
-            .ctx
-            .view
-            .accounts()
-            .iter()
-            .map(|account| account.email.to_lowercase());
-        Ok(of_seats
-            .chain(of_fleet)
-            .any(|email| has_word(&reason, &email, char::is_alphanumeric)))
+        self.ctx.view.accounts().iter().any(|account| {
+            has_word(
+                &reason,
+                &account.email.to_lowercase(),
+                char::is_alphanumeric,
+            )
+        })
     }
 
     fn could_not_run(

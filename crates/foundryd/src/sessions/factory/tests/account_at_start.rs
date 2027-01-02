@@ -523,10 +523,10 @@ async fn a_factory_session_is_refused_the_logins_of_every_account_folder() {
     }
 }
 
-mod named_by_a_council_seat {
+mod picked_for_a_council_seat {
     use super::*;
 
-    async fn seat_on(f: &Fx, account: IdentityKey) -> Result<SessionId, SessionError> {
+    async fn seat(f: &Fx) -> Result<SessionId, SessionError> {
         let seat = CouncilStart {
             provider: Provider::Claude,
             project: ProjectId::random(),
@@ -534,7 +534,6 @@ mod named_by_a_council_seat {
             label: "correctness".into(),
             model: MODEL.into(),
             effort: EFFORT.into(),
-            account: Some(account),
             added: None,
         };
         f.sessions
@@ -543,24 +542,25 @@ mod named_by_a_council_seat {
     }
 
     #[tokio::test]
-    async fn a_seat_starts_on_the_account_it_names_and_not_on_the_first_in_the_order() {
+    async fn a_seat_starts_on_the_first_usable_account_in_the_order() {
         let mut f = Fx::new(SCRIPT).await;
         held(&mut f).await;
-        let first = account(&f, "a@example.com", AccountStatus::Ready);
-        let second = account(&f, "b@example.com", AccountStatus::Ready);
-        ordered(&f, &[&first, &second]);
+        let usable = account(&f, "a@example.com", AccountStatus::Ready);
+        let next = account(&f, "b@example.com", AccountStatus::Ready);
+        let first = account(&f, "c@example.com", AccountStatus::SignedOut);
+        ordered(&f, &[&first, &next, &usable]);
 
-        let id = seat_on(&f, second.identity.clone()).await.unwrap();
+        let id = seat(&f).await.unwrap();
 
         let seen = f.shown(id, |t| t.contains("DONE_PRINTING")).await;
         assert!(
-            seen.contains(&format!("CLAUDE_CONFIG_DIR={}", second.directory)),
+            seen.contains(&format!("CLAUDE_CONFIG_DIR={}", next.directory)),
             "{seen}"
         );
     }
 
     #[tokio::test]
-    async fn a_seat_that_names_an_account_runs_on_it_and_not_on_the_gateway() {
+    async fn a_seat_on_a_machine_with_a_gateway_runs_on_the_gateway() {
         let mut f = Fx::new(SCRIPT).await;
         held(&mut f).await;
         f.config.gateway_url = Some("http://127.0.0.1:9/gateway".into());
@@ -569,15 +569,12 @@ mod named_by_a_council_seat {
         f.sessions
             .login()
             .hold(f.me, f.store.clone(), Some(default));
-        let named = account(&f, "a@example.com", AccountStatus::Ready);
+        let added = account(&f, "a@example.com", AccountStatus::Ready);
 
-        let id = seat_on(&f, named.identity.clone()).await.unwrap();
+        let id = seat(&f).await.unwrap();
 
         let seen = f.shown(id, |t| t.contains("DONE_PRINTING")).await;
-        assert!(
-            seen.contains(&format!("CLAUDE_CONFIG_DIR={}", named.directory)),
-            "{seen}"
-        );
+        assert!(!seen.contains(&added.directory), "{seen}");
         let kept = f
             .store
             .lock()
@@ -586,25 +583,11 @@ mod named_by_a_council_seat {
             .unwrap()
             .into_iter()
             .filter_map(|record| match record {
-                AnyRecord::Session(record) if record.body.id == id => record.body.account,
+                AnyRecord::Session(record) if record.body.id == id => Some(record.body.account),
                 _ => None,
             })
             .next_back()
             .unwrap();
-        assert!(kept.past_gateway);
-    }
-
-    #[tokio::test]
-    async fn a_seat_whose_account_is_not_on_this_machine_is_refused_and_not_moved() {
-        let mut f = Fx::new(SCRIPT).await;
-        held(&mut f).await;
-        account(&f, "a@example.com", AccountStatus::Ready);
-
-        let refused = seat_on(&f, IdentityKey::new(ORG, "elsewhere@example.com")).await;
-
-        assert!(
-            matches!(refused, Err(SessionError::Account { .. })),
-            "{refused:?}"
-        );
+        assert!(kept.is_none_or(|account| !account.past_gateway));
     }
 }

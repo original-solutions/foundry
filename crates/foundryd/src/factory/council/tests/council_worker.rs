@@ -346,7 +346,6 @@ mod added_lens {
             provider: Default::default(),
             model: "opus".into(),
             effort: "high".into(),
-            account: None,
             added: Some(AddedLens {
                 id,
                 name: "Security".into(),

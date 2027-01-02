@@ -4098,49 +4098,6 @@ mod tests {
         }
 
         #[test]
-        fn a_council_goes_only_where_the_account_a_seat_names_is_signed_in() {
-            let (b, c) = (MachineId::random(), MachineId::random());
-            let settings = named(every(), &[(b, "b"), (c, "c")]);
-            let machines = [
-                (b, held(Some(able()), PASSING)),
-                (c, held(Some(able()), PASSING)),
-            ];
-            for (status, waits) in [
-                (AccountStatus::Ready, None),
-                (AccountStatus::SignedOut, Some("c: theirs is not signed in")),
-                (AccountStatus::AtLimit, Some("c: theirs is At limit")),
-            ] {
-                let theirs = key(c, "theirs", status);
-                let seats = vec![Wanted {
-                    provider: Provider::Codex,
-                    account: Some(theirs.identity.clone()),
-                }];
-                let view = view(&machines, [key(b, "first", AccountStatus::Ready), theirs]);
-                for need in NEEDS {
-                    let who = For::project(LOGIN, &settings, ProjectId::random())
-                        .ready_for(&settings, seats.clone());
-                    let placed =
-                        place_check(&view, &settings, who, need, &|_| 0, &ForGates::default());
-                    match waits {
-                        None => assert_eq!(placed.ok(), Some(c), "{need:?}"),
-                        Some(why) => {
-                            let refused = placed.unwrap_err();
-                            assert!(
-                                refused
-                                    .reasons
-                                    .contains(&"b: theirs is not signed in".to_owned())
-                                    && refused.reasons.contains(&why.to_owned()),
-                                "{:?}",
-                                refused.reasons
-                            );
-                            assert_eq!(refused.at_limit, status == AccountStatus::AtLimit);
-                        }
-                    }
-                }
-            }
-        }
-
-        #[test]
         fn a_council_waits_with_each_machines_reason_when_no_key_is_ready() {
             let (b, c) = (MachineId::random(), MachineId::random());
             let mut settings = named(ordered(every(), &["first"]), &[(b, "b"), (c, "c")]);

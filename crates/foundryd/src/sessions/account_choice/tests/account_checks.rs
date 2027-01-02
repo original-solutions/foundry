@@ -1063,7 +1063,7 @@ mod codex_factory_work {
     }
 
     #[tokio::test]
-    async fn a_seat_that_names_an_account_takes_that_key_or_that_plan() {
+    async fn a_start_that_names_an_account_takes_that_key_or_that_plan() {
         let keys = Keys::new();
         let plan = keys.plan("plan", AccountStatus::Ready);
         let first = keys.account(AccountKind::ApiKey, "first", AccountStatus::Ready);

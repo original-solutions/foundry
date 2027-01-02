@@ -777,7 +777,6 @@ mod seats {
                 model: model.into(),
                 effort: effort.into(),
             }),
-            account: None,
         }
     }
 

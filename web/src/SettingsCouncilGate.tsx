@@ -92,7 +92,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
   const base = draft?.base ?? rows;
   const seats = draft?.seats ?? draftsOf(rows);
   const storedSeat = ({ from }: SeatDraft) => (from === undefined ? undefined : base[from]?.seat);
-  const changes = seatChanges(seats, base, saved.lenses, state.accounts);
+  const changes = seatChanges(seats, base, saved.lenses);
   const dirty = changes.length > 0;
   const list = JSON.stringify([stored(base), seats]);
   const moved = draft !== undefined && stored(base) !== stored(rows);
@@ -126,7 +126,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
     setProblem(undefined);
     setDone(undefined);
     setAsked(false);
-    setDraft(seatChanges(next, base, saved.lenses, state.accounts).length > 0 ? { ...draft, base, seats: next } : undefined);
+    setDraft(seatChanges(next, base, saved.lenses).length > 0 ? { ...draft, base, seats: next } : undefined);
   };
 
   const look = () => setDraft(draft && { ...draft, seen: stored(rows) });
@@ -163,7 +163,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
     setProblem(undefined);
     setOpen(next);
   };
-  const addASeat = () => show({ kind: "seat", seat: newSeat(fleet), list });
+  const addASeat = () => show({ kind: "seat", seat: newSeat(), list });
   const addALens = () => show({ kind: "lens" });
 
   const inSeat = ({ list: opened }: SeatSpot, act: () => void) => (opened === list ? act() : setProblem({ on: "seat", message: SEATS_MOVED }));
@@ -328,7 +328,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
           <p>
             The list of seats changed elsewhere since you edited it. It is now {inWords(seatLabels(rows.map((row) => row.lens), saved.lenses))}. {unread ? "Look again before you save over it; Discard shows it." : "Save replaces it with this one; Discard shows it."}
           </p>
-          {seatsNow(base, rows, saved.lenses, state.accounts).map((line) => (
+          {seatsNow(base, rows, saved.lenses).map((line) => (
             <p key={line} className="mt-1">
               {line}
             </p>
@@ -378,7 +378,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
           <div aria-hidden="true" className={`${seatColumns} h-[45px] items-center bg-(--set-raised) text-[12px] font-semibold text-(--set-muted)`}>
             <span>Seat</span>
             <span>Review lens</span>
-            <span>Agent & account</span>
+            <span>Agent</span>
             <span>Model</span>
             <span>Effort</span>
           </div>
@@ -497,7 +497,6 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
           lens={open.lens}
           builtIn={open.lens !== undefined && isBuiltIn(open.lens.lens)}
           seats={seats}
-          fleet={fleet}
           disabled={pending}
           problem={problem?.on === "lens" ? problem.message : undefined}
           onEdit={() => setProblem(undefined)}
@@ -510,7 +509,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
           }}
           onRemove={() => inLens(open.lens!, () => void putLens((saved.lenses ?? []).filter((l) => l.id !== open.lens!.lens)))}
           onSeat={(at) => show({ kind: "seat", at, seat: seats[at]!, list })}
-          onAddSeat={() => show({ kind: "seat", seat: { ...newSeat(fleet), lens: open.lens!.lens }, list })}
+          onAddSeat={() => show({ kind: "seat", seat: { ...newSeat(), lens: open.lens!.lens }, list })}
         />
       )}
     </div>

@@ -14,7 +14,6 @@ async fn a_gate_begin_where_a_seat_already_runs_starts_the_gate_session_and_neve
         label: "correctness".into(),
         model: MODEL.into(),
         effort: "high".into(),
-        account: None,
         added: None,
     };
     let first = crate::factory::messages::Message {
@@ -260,7 +259,6 @@ exec cat
             label: "correctness".into(),
             model: MODEL.into(),
             effort: String::new(),
-            account: None,
             added: None,
         };
         let first = crate::factory::messages::Message {
@@ -323,7 +321,6 @@ mod seat_name {
             model: MODEL.into(),
             effort: "high".into(),
             provider: foundry_proto::factory::Provider::Claude,
-            account: None,
             added: None,
         };
         let first = crate::factory::messages::Message {

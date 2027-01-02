@@ -17,7 +17,6 @@ fn started(lenses: &[CouncilLens]) -> Vec<CouncilSeatStart> {
             provider: Provider::Claude,
             model: "opus".to_owned(),
             effort: "high".to_owned(),
-            account: None,
             added: None,
         })
         .collect()

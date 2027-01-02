@@ -142,6 +142,11 @@ fn build() -> String {
             json!(crate::grok_auth::OLDEST_VERSION),
         ),
         (
+            "CLAUDE_OLDEST_VERSION",
+            None,
+            json!(crate::sessions::claude::OLDEST_PASSING.to_string()),
+        ),
+        (
             "MULTI_PROVIDER_SEATS_SINCE",
             None,
             json!(MULTI_PROVIDER_SEATS_SINCE),
@@ -617,6 +622,16 @@ mod grok {
     fn the_web_reads_the_protocol_grok_needs() {
         let written = build();
         let line = format!("export const GROK_SINCE = {GROK_SINCE};\n");
+        assert!(written.contains(&line), "{line} in {written}");
+    }
+
+    #[test]
+    fn the_web_reads_the_oldest_claude_code_version_the_daemon_takes() {
+        let written = build();
+        let line = format!(
+            "export const CLAUDE_OLDEST_VERSION = \"{}\";\n",
+            crate::sessions::claude::OLDEST_PASSING
+        );
         assert!(written.contains(&line), "{line} in {written}");
     }
 

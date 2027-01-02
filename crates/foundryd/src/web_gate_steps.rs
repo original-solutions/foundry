@@ -152,7 +152,6 @@ fn steps() -> Vec<Step> {
                     lens,
                     model: "opus".into(),
                     effort: "high".into(),
-                    account: None,
                     added: None,
                 })
                 .collect(),

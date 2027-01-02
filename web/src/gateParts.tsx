@@ -1,12 +1,13 @@
 import type { ReactNode } from "react";
 import { CheckCircleIcon, TriangleAlertIcon } from "./accountIcons";
 import { focusRing, outlined } from "./AccountDialog";
+import { providerLabel } from "./accounts";
 import { FindingsIcon, GateInfoIcon, LensChevronIcon, ListChecksIcon, PullRequestIcon, TargetIcon, TrashIcon, UndoIcon } from "./councilIcons";
 import type { AddedLens, CouncilLens } from "./generated/wire";
 import { plural } from "./labels";
 import type { SeatDraft } from "./gateSeats";
-import { memberName, ordinal } from "./memberFields";
-import { AgentField, Alert, card, EffortField, factorys, ModelField, narrowHeading, small, type Fleet } from "./memberParts";
+import { ordinal } from "./memberFields";
+import { AgentField, Alert, card, EffortField, factorys, ModelField, narrowHeading, RunsOn, small, type Fleet } from "./memberParts";
 import { allLenses, councilLenses, lensNamed, type Lens } from "./settingSpots";
 import { SettingSelect } from "./SettingSelect";
 import { PowerSwitch } from "./Switch";
@@ -151,8 +152,9 @@ export function SeatTableRow({ view, fleet, lenses, disabled, onChange, onRemove
   const shown = allLenses(lenses);
   const lens = lensNamed(draft.lens, lenses);
   const choices = shown.some((l) => l.lens === draft.lens) ? shown : [lens, ...shown];
-  const part = { ...fleet, texts, disabled, member: "row" as const, onChange: (next: SeatDraft["texts"]) => onChange({ ...draft, texts: next }) };
-  const { factoryModel, factoryEffort, ...on } = part;
+  const { factoryModel, factoryEffort, ...reported } = fleet;
+  const agent = { texts, disabled, member: "row" as const, onChange: (next: SeatDraft["texts"]) => onChange({ ...draft, texts: next }) };
+  const on = { ...reported, ...agent };
   return (
     <li data-row className={`relative min-h-[104px] content-start border-t border-(--set-border) pt-[17px] pb-4 ${seatColumns} ${added ? "bg-(--set-accent-wash)" : ""}`}>
       <span className={`mt-0.5 flex size-8 items-center rounded-full pl-2 text-[12px] font-semibold ${added ? "bg-(--set-accent) text-(--set-on-accent)" : "bg-(--set-raised) text-(--set-muted)"}`}>{ordinal(at)}</span>
@@ -160,7 +162,8 @@ export function SeatTableRow({ view, fleet, lenses, disabled, onChange, onRemove
         <SettingSelect member="row" aria-label={`${label} lens`} value={draft.lens} disabled={disabled} options={choices.map((l) => ({ value: l.lens, label: l.label }))} onChange={(event) => onChange({ ...draft, lens: event.target.value as CouncilLens })} />
       </div>
       <div className="pr-[19px]">
-        <AgentField {...on} aria-label={`${label} agent and account`} data-land={spotOf(view, "agent")} />
+        <AgentField {...agent} aria-label={`${label} agent`} data-land={spotOf(view, "agent")} />
+        <RunsOn {...reported} texts={texts} className="-mb-[13px] mt-px text-[11px] leading-3" />
       </div>
       <div className="pr-[21px]">
         <ModelField {...on} factoryModel={factoryModel} aria-label={`${label} model`} data-land={spotOf(view, "model")} />
@@ -204,7 +207,7 @@ export function SeatNarrowRow({ view, fleet, lenses, disabled, onOpen }: { view:
               )}
             </span>
           </span>
-          <span className="mt-px max-w-[45%] self-start truncate text-[14px] leading-[17px] text-(--set-accent-text)">{memberName(texts, fleet.state.accounts)}</span>
+          <span className="mt-px max-w-[45%] self-start truncate text-[14px] leading-[17px] text-(--set-accent-text)">{providerLabel(texts.provider)}</span>
           <ChevronRightIcon className="mt-[5px] shrink-0 text-(--set-muted)" />
         </span>
       </button>

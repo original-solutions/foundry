@@ -200,7 +200,7 @@ mod a_seat_past_the_gateway {
     use super::*;
 
     #[test]
-    fn a_start_or_a_resume_on_a_named_account_is_past_the_gateway_and_any_other_is_not() {
+    fn a_resume_of_a_session_past_the_gateway_is_past_it_and_any_other_start_is_not() {
         let named = IdentityKey::new(ORG, "a@example.com");
         let resume = |past_gateway| {
             let mut account = bound(&named, "/a").unwrap();
@@ -219,10 +219,9 @@ mod a_seat_past_the_gateway {
             }
         };
 
-        assert!(past_the_gateway(Some(&named), None));
-        assert!(past_the_gateway(None, Some(&resume(true))));
-        assert!(!past_the_gateway(None, Some(&resume(false))));
-        assert!(!past_the_gateway(None, None));
+        assert!(past_the_gateway(Some(&resume(true))));
+        assert!(!past_the_gateway(Some(&resume(false))));
+        assert!(!past_the_gateway(None));
     }
 
     #[tokio::test]

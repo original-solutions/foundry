@@ -196,13 +196,6 @@ fn on(provider: Provider, model: &str) -> CouncilSeat {
     }
 }
 
-fn with(seat: CouncilSeat, account: &IdentityKey) -> CouncilSeat {
-    CouncilSeat {
-        account: Some(account.clone()),
-        ..seat
-    }
-}
-
 mod missing {
     use super::*;
 
@@ -222,34 +215,6 @@ mod missing {
         fleet.machine("mac", behind_a_gateway(Vec::new()));
         fleet.machine("vps", runs(Vec::new()));
         assert_eq!(fleet.lacks(&[claude("opus")]), None);
-    }
-
-    #[test]
-    fn an_account_signed_out_everywhere_is_named_once() {
-        let mut fleet = Fleet::new();
-        let mac = fleet.machine("mac", behind_a_gateway(Vec::new()));
-        fleet.machine("vps", behind_a_gateway(Vec::new()));
-        let gone = fleet.account(mac, Provider::Claude, "a@b.dev", AccountStatus::SignedOut);
-        let seat = with(claude("opus"), &gone);
-        assert_eq!(
-            fleet.lacks(&[seat.clone(), seat]).as_deref(),
-            Some("a@b.dev is not signed in")
-        );
-    }
-
-    #[test]
-    fn accounts_on_two_machines_are_named_for_each_machine() {
-        let mut fleet = Fleet::new();
-        let mac = fleet.machine("mac", behind_a_gateway(Vec::new()));
-        let vps = fleet.machine("vps", behind_a_gateway(Vec::new()));
-        let one = fleet.account(mac, Provider::Claude, "one@b.dev", AccountStatus::Ready);
-        let two = fleet.account(vps, Provider::Claude, "two@b.dev", AccountStatus::Ready);
-        assert_eq!(
-            fleet
-                .lacks(&[with(claude("opus"), &one), with(claude("opus"), &two)])
-                .as_deref(),
-            Some("mac: two@b.dev is not signed in; vps: one@b.dev is not signed in")
-        );
     }
 
     #[test]
@@ -279,22 +244,16 @@ mod missing {
     }
 
     #[test]
-    fn a_chatgpt_plan_a_codex_seat_names_runs_it() {
-        let mut fleet = Fleet::new();
-        let mac = fleet.machine("mac", runs(vec![can(Provider::Codex)]));
-        let plan = fleet.account(mac, Provider::Codex, "plan@a.dev", AccountStatus::Ready);
-        assert_eq!(fleet.lacks(&[with(codex("gpt-5.5"), &plan)]), None);
-    }
-
-    #[test]
     fn an_account_at_its_limit_is_not_missing_and_is_waited_for() {
         let mut fleet = Fleet::new();
-        let mac = fleet.machine("mac", behind_a_gateway(Vec::new()));
-        let full = fleet.account(mac, Provider::Claude, "a@b.dev", AccountStatus::AtLimit);
-        let seat = with(claude("opus"), &full);
+        let mac = fleet.machine("mac", runs(Vec::new()));
+        fleet.account(mac, Provider::Claude, "a@b.dev", AccountStatus::AtLimit);
+        let seat = claude("opus");
         assert_eq!(fleet.lacks(std::slice::from_ref(&seat)), None);
         assert_eq!(fleet.at_limit(mac, &[seat]), ["a@b.dev is At limit"]);
-        assert!(fleet.at_limit(mac, &[claude("opus")]).is_empty());
+        let gated = fleet.machine("vps", behind_a_gateway(Vec::new()));
+        fleet.account(gated, Provider::Claude, "a@b.dev", AccountStatus::AtLimit);
+        assert!(fleet.at_limit(gated, &[claude("opus")]).is_empty());
     }
 }
 
@@ -341,23 +300,13 @@ mod answering {
     fn a_codex_member_on_a_chatgpt_plan_can_answer() {
         let mut fleet = Fleet::new();
         let mac = fleet.machine("mac", behind_a_gateway(vec![can(Provider::Codex)]));
-        let plan = fleet.account(mac, Provider::Codex, "plan@b.dev", AccountStatus::Ready);
-        let key = fleet.of_kind(
-            mac,
-            Provider::Codex,
-            AccountKind::ApiKey,
-            "key@b.dev",
-            AccountStatus::Ready,
+        fleet.account(mac, Provider::Codex, "plan@b.dev", AccountStatus::Ready);
+        let missing = members_lack(
+            &[claude("opus"), codex("gpt-5.5")],
+            &fleet.settings,
+            &fleet.view(),
         );
-        let missing = |account| {
-            members_lack(
-                &[claude("opus"), with(codex("gpt-5.5"), account)],
-                &fleet.settings,
-                &fleet.view(),
-            )
-        };
-        assert_eq!(missing(&plan), None);
-        assert_eq!(missing(&key), None);
+        assert_eq!(missing, None);
     }
 
     #[test]
@@ -382,21 +331,6 @@ mod readiness {
         };
         fleet.settings.machines.push(unread);
         assert_eq!(fleet.ready(&[claude("opus")]), []);
-    }
-
-    #[test]
-    fn accounts_on_two_different_machines_are_not_ready_and_on_one_they_are() {
-        let mut fleet = Fleet::new();
-        let mac = fleet.machine("mac", runs(Vec::new()));
-        let vps = fleet.machine("vps", runs(Vec::new()));
-        let one = fleet.account(mac, Provider::Claude, "one@a.dev", AccountStatus::Ready);
-        let two = fleet.account(vps, Provider::Claude, "two@a.dev", AccountStatus::Ready);
-        let list = [with(claude("opus"), &one), with(claude("fable"), &two)];
-        assert_eq!(fleet.ready(&list), []);
-        assert!(!fleet.answers(&list));
-        fleet.account(vps, Provider::Claude, "one@a.dev", AccountStatus::Ready);
-        assert_eq!(fleet.ready(&list), [vps]);
-        assert!(fleet.answers(&list));
     }
 
     #[test]
@@ -583,9 +517,8 @@ mod readiness {
     fn a_codex_entry_with_no_account_runs_on_a_plan() {
         let mut fleet = Fleet::new();
         let mac = fleet.machine("mac", runs(vec![can(Provider::Codex)]));
-        let plan = fleet.account(mac, Provider::Codex, "plan@a.dev", AccountStatus::Ready);
+        fleet.account(mac, Provider::Codex, "plan@a.dev", AccountStatus::Ready);
         assert_eq!(fleet.ready(&[codex("gpt-5.5")]), [mac]);
-        assert_eq!(fleet.ready(&[with(codex("gpt-5.5"), &plan)]), [mac]);
         fleet.of_kind(
             mac,
             Provider::Codex,
@@ -607,17 +540,6 @@ mod readiness {
     }
 
     #[test]
-    fn an_account_signed_out_everywhere_is_not_ready() {
-        let mut fleet = Fleet::new();
-        let mac = fleet.machine("mac", behind_a_gateway(Vec::new()));
-        let vps = fleet.machine("vps", behind_a_gateway(Vec::new()));
-        let one = fleet.account(mac, Provider::Claude, "one@a.dev", AccountStatus::SignedOut);
-        fleet.account(vps, Provider::Claude, "one@a.dev", AccountStatus::SignedOut);
-        assert_eq!(fleet.ready(&[with(claude("opus"), &one)]), []);
-        assert_eq!(fleet.ready(&[claude("opus")]).len(), 2);
-    }
-
-    #[test]
     fn an_account_counts_while_it_is_signed_in_and_at_limit_still_counts() {
         for (status, counts) in [
             (AccountStatus::Ready, true),
@@ -628,10 +550,9 @@ mod readiness {
         ] {
             let mut fleet = Fleet::new();
             let mac = fleet.machine("mac", runs(Vec::new()));
-            let one = fleet.account(mac, Provider::Claude, "one@a.dev", status);
-            for list in [[with(claude("opus"), &one)], [claude("opus")]] {
-                assert_eq!(fleet.ready(&list).len() == 1, counts, "{status:?} {list:?}");
-            }
+            fleet.account(mac, Provider::Claude, "one@a.dev", status);
+            let list = [claude("opus")];
+            assert_eq!(fleet.ready(&list).len() == 1, counts, "{status:?}");
         }
     }
 
@@ -640,7 +561,7 @@ mod readiness {
         let mut fleet = Fleet::new();
         let mac = fleet.machine("mac", runs(Vec::new()));
         let one = fleet.account(mac, Provider::Codex, "one@a.dev", AccountStatus::Ready);
-        let list = [with(claude("opus"), &one)];
+        let list = [claude("opus")];
         assert_eq!(fleet.ready(&list), []);
         fleet.account(mac, Provider::Claude, "one@a.dev", AccountStatus::Ready);
         assert_eq!(fleet.ready(&list), [mac]);
@@ -670,11 +591,9 @@ mod readiness {
             let mut grok = cannot(Provider::Grok, "label is at its limit on mac.");
             grok.seat.account_only = account_only;
             let mac = fleet.machine("mac", runs(vec![grok]));
-            let label = fleet.account(mac, Provider::Grok, "label", status);
-            let seat = on(Provider::Grok, "grok-5");
-            for list in [[seat.clone()], [with(seat, &label)]] {
-                assert_eq!(fleet.ready(&list).len() == 1, counts, "{status:?} {list:?}");
-            }
+            fleet.account(mac, Provider::Grok, "label", status);
+            let list = [on(Provider::Grok, "grok-5")];
+            assert_eq!(fleet.ready(&list).len() == 1, counts, "{status:?}");
         }
     }
 
@@ -759,7 +678,7 @@ mod advising {
         );
         council.members = vec![claude("opus"), claude("sonnet")];
         assert_eq!(missing(&fleet, &council), None);
-        let named = fleet.account(
+        fleet.account(
             machine,
             Provider::Grok,
             "two@x.com",
@@ -767,14 +686,11 @@ mod advising {
         );
         council = council.with(
             foundry_proto::settings::CouncilLens::Intent,
-            CouncilSeat {
-                account: Some(named),
-                ..on(Provider::Grok, "grok-4.5")
-            },
+            on(Provider::Grok, "grok-4.5"),
         );
         assert_eq!(
             missing(&fleet, &council).as_deref(),
-            Some("No machine can run the council's seats: two@x.com is not signed in.")
+            Some("No machine can run the council's seats: no Grok account is signed in.")
         );
         fleet.accounts[0].status = AccountStatus::AtLimit;
         assert_eq!(missing(&fleet, &council), None);
@@ -788,20 +704,12 @@ mod a_plan_needs_a_worker_that_takes_it {
 
     const OLD: u16 = CODEX_PLANS_SINCE - 1;
 
-    fn missing_on_an_older_machine(
-        kind: AccountKind,
-        status: AccountStatus,
-        names_it: bool,
-    ) -> Vec<String> {
+    fn missing_on_an_older_machine(kind: AccountKind, status: AccountStatus) -> Vec<String> {
         let mut fleet = Fleet::new();
         let mac = fleet.machine("mac", runs(vec![can(Provider::Codex)]));
-        let account = fleet.of_kind(mac, Provider::Codex, kind, "ours", status);
-        let seat = match names_it {
-            true => with(codex("gpt-5.5"), &account),
-            false => codex("gpt-5.5"),
-        };
+        fleet.of_kind(mac, Provider::Codex, kind, "ours", status);
         let view = fleet.view();
-        let wanted = wanted(&[seat]);
+        let wanted = wanted(&[codex("gpt-5.5")]);
         assert!(missing_on(&wanted, &fleet.settings, &view, mac).is_empty());
         missing_on(&wanted, &fleet.settings, &view.speaking(mac, OLD), mac)
     }
@@ -809,26 +717,22 @@ mod a_plan_needs_a_worker_that_takes_it {
     #[test]
     fn a_seat_on_a_plan_is_missing_from_an_older_machine() {
         for status in [AccountStatus::Ready, AccountStatus::AtLimit] {
-            for names_it in [false, true] {
-                assert_eq!(
-                    missing_on_an_older_machine(AccountKind::Subscription, status, names_it),
-                    [format!("speaks protocol {OLD}, below CODEX_PLANS_SINCE")],
-                    "{status:?} {names_it}"
-                );
-            }
+            assert_eq!(
+                missing_on_an_older_machine(AccountKind::Subscription, status),
+                [format!("speaks protocol {OLD}, below CODEX_PLANS_SINCE")],
+                "{status:?}"
+            );
         }
     }
 
     #[test]
     fn a_seat_on_a_key_or_an_endpoint_still_runs_there() {
         for kind in [AccountKind::ApiKey, AccountKind::Endpoint] {
-            for names_it in [false, true] {
-                assert_eq!(
-                    missing_on_an_older_machine(kind, AccountStatus::Ready, names_it),
-                    Vec::<String>::new(),
-                    "{kind:?} {names_it}"
-                );
-            }
+            assert_eq!(
+                missing_on_an_older_machine(kind, AccountStatus::Ready),
+                Vec::<String>::new(),
+                "{kind:?}"
+            );
         }
     }
 }

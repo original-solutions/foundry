@@ -2,13 +2,12 @@ use super::council::council_set;
 use super::*;
 use crate::factory::AgentModel;
 
-fn on_codex(account: Option<&str>) -> CouncilSeat {
+fn on_codex() -> CouncilSeat {
     CouncilSeat {
         codex: Some(AgentModel {
             model: "gpt-5.5-codex".into(),
             effort: "high".into(),
         }),
-        account: account.map(|account| IdentityKey::new("org", account)),
         ..CouncilSeat::default()
     }
 }
@@ -23,7 +22,7 @@ fn lens() -> AddedLens {
 
 fn whole() -> CouncilSettings {
     CouncilSettings {
-        members: vec![CouncilSeat::default(), on_codex(Some("codex-1"))],
+        members: vec![CouncilSeat::default(), on_codex()],
         lenses: vec![lens()],
         gate: CouncilGate::Advises,
         ..council_set()
@@ -40,29 +39,27 @@ fn a_copy_from_before_the_members_reads_its_seats_no_members_and_the_gate_off() 
         assert!(read.members.is_empty());
         assert!(read.lenses.is_empty());
         assert_eq!(read.gate, CouncilGate::Off);
-        assert!(
-            read.seats()
-                .iter()
-                .all(|entry| entry.seat.account.is_none())
-        );
         assert_eq!(serde_json::to_value(&read).unwrap(), sent);
     }
 }
 
 #[test]
-fn members_lenses_the_gate_and_accounts_read_back_beside_either_shape_of_seats() {
+fn members_lenses_and_the_gate_read_back_beside_either_shape_of_seats() {
     let whole = whole();
     assert_round_trip(&whole);
     let json = serde_json::to_value(&whole).unwrap();
     assert_eq!(json["gate"], "advises", "{json}");
     assert_eq!(json["members"][0], serde_json::json!({}), "{json}");
-    assert_eq!(json["members"][1]["account"], "org/codex-1", "{json}");
+    assert_eq!(
+        json["members"][1]["codex"]["model"], "gpt-5.5-codex",
+        "{json}"
+    );
     assert_eq!(json["lenses"][0]["name"], "Docs", "{json}");
     assert_eq!(json["correctness"]["model"], "opus", "{json}");
 
     let listed = whole.with_seats(vec![LensSeat {
         lens: CouncilLens::Intent,
-        seat: on_codex(Some("codex-2")),
+        seat: on_codex(),
     }]);
     assert_eq!(listed.members.len(), 2);
     assert_round_trip(&listed);

@@ -5097,7 +5097,6 @@ mod council {
                 codex: None,
                 model: Some(model.to_owned()),
                 effort: Some("high".to_owned()),
-                account: None,
             },
         )
     }

@@ -2,7 +2,7 @@ use foundry_proto::factory::{
     ClaudeCode, FactorySettings, GatewayKeys, GatewayUrlSource, MachineHeld, Provider,
 };
 use foundry_proto::record::{MachineSample, Record};
-use foundry_proto::settings::{CouncilSeat, Machine};
+use foundry_proto::settings::{CouncilSeat, Machine, SeatAgent};
 
 use super::*;
 use crate::factory::worker::StoreView;
@@ -109,13 +109,17 @@ fn one_member_or_two_on_one_model_never_start() {
 #[test]
 fn a_member_no_machine_can_run_never_starts_and_says_what_is_missing() {
     let (mac, mut settings) = fleet(&["fable", "opus"]);
-    settings.council.members[1].account = Some(foundry_proto::factory::IdentityKey::new(
-        "org",
-        "ann@example.com",
-    ));
+    settings.council.members[1] = CouncilSeat {
+        agent: Some(SeatAgent {
+            provider: Provider::Grok,
+            model: "grok-4.5".into(),
+            effort: Some("high".into()),
+        }),
+        ..CouncilSeat::default()
+    };
     let placed = Book::default().place_question(&view(mac, true), &settings, ProjectId::random());
     assert!(
-        matches!(&placed, QuestionPlace::Never(why) if why.contains("ann@example.com")),
+        matches!(&placed, QuestionPlace::Never(why) if why.contains("Grok")),
         "{placed:?}"
     );
 }

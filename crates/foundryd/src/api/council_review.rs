@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::{IdentityKey, Provider, RunId};
+use foundry_proto::factory::{Provider, RunId};
 use foundry_proto::ids::{SessionId, WorkspaceId};
 use futures::future::BoxFuture;
 use tokio::time::Instant;
@@ -114,11 +114,7 @@ pub(crate) trait CouncilHost: Send + Sync + 'static {
         first: Message,
     ) -> BoxFuture<'static, Result<SessionId, Refused>>;
 
-    fn provider_ready(
-        &self,
-        provider: Provider,
-        account: Option<IdentityKey>,
-    ) -> BoxFuture<'static, Result<(), Refused>>;
+    fn provider_ready(&self, provider: Provider) -> BoxFuture<'static, Result<(), Refused>>;
 
     fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Result<Look, FailedTurn>>;
 
@@ -222,16 +218,12 @@ impl CouncilHost for LiveCouncil {
         })
     }
 
-    fn provider_ready(
-        &self,
-        provider: Provider,
-        account: Option<IdentityKey>,
-    ) -> BoxFuture<'static, Result<(), Refused>> {
+    fn provider_ready(&self, provider: Provider) -> BoxFuture<'static, Result<(), Refused>> {
         let sessions = self.sessions.clone();
         Box::pin(async move {
             match provider {
-                Provider::Codex => sessions.codex_factory_ready(account.as_ref()).await,
-                Provider::Grok => sessions.grok_seat_ready(account.as_ref()).await,
+                Provider::Codex => sessions.codex_factory_ready().await,
+                Provider::Grok => sessions.grok_seat_ready().await,
                 Provider::Antigravity => sessions.antigravity_factory_ready().await,
                 Provider::Claude | Provider::Unknown => Ok(()),
             }
@@ -746,23 +738,19 @@ impl Job {
         let count = asked.len();
         let labels = council::seat_labels(asked, &str::to_owned);
         for (provider, agent) in [(Provider::Codex, "Codex"), (Provider::Grok, "Grok")] {
-            let named: BTreeSet<_> = asked
-                .iter()
-                .filter(|seat| seat.provider == provider)
-                .map(|seat| seat.account.clone())
-                .collect();
-            for account in named {
-                match self.host.provider_ready(provider, account).await {
-                    Ok(()) => {}
-                    Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
-                    Err(Refused::Other(why)) => {
-                        return could_quoting(
-                            CouncilNoRun::StartFailed,
-                            format!("a {agent} seat's account was not read: {why}"),
-                            why,
-                            None,
-                        );
-                    }
+            if !asked.iter().any(|seat| seat.provider == provider) {
+                continue;
+            }
+            match self.host.provider_ready(provider).await {
+                Ok(()) => {}
+                Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
+                Err(Refused::Other(why)) => {
+                    return could_quoting(
+                        CouncilNoRun::StartFailed,
+                        format!("a {agent} seat's account was not read: {why}"),
+                        why,
+                        None,
+                    );
                 }
             }
         }
@@ -782,7 +770,7 @@ impl Job {
                 }
                 Err(why) => return could(CouncilNoRun::Unprepared, why, None),
             }
-            match self.host.provider_ready(Provider::Antigravity, None).await {
+            match self.host.provider_ready(Provider::Antigravity).await {
                 Ok(()) => {}
                 Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
                 Err(Refused::Other(why)) => {
@@ -823,7 +811,6 @@ impl Job {
                 label: labels[at].clone(),
                 model: seat.model.clone(),
                 effort: seat.effort.clone(),
-                account: seat.account.clone(),
             };
             let first = Message::new(council::SEAT_LINE.to_owned(), brief);
             match seats.open(self.workspace, start, first, stopped).await {
@@ -1024,11 +1011,7 @@ pub(crate) mod test_hosts {
             Box::pin(async { Err(Refused::Other("no workspace".to_owned())) })
         }
 
-        fn provider_ready(
-            &self,
-            _provider: Provider,
-            _account: Option<IdentityKey>,
-        ) -> BoxFuture<'static, Result<(), Refused>> {
+        fn provider_ready(&self, _provider: Provider) -> BoxFuture<'static, Result<(), Refused>> {
             Box::pin(async { Ok(()) })
         }
 
@@ -1077,12 +1060,8 @@ pub(crate) mod test_hosts {
             Unfound.start(workspace, start, first)
         }
 
-        fn provider_ready(
-            &self,
-            provider: Provider,
-            account: Option<IdentityKey>,
-        ) -> BoxFuture<'static, Result<(), Refused>> {
-            Unfound.provider_ready(provider, account)
+        fn provider_ready(&self, provider: Provider) -> BoxFuture<'static, Result<(), Refused>> {
+            Unfound.provider_ready(provider)
         }
 
         fn look(
@@ -1467,12 +1446,8 @@ mod live_codex_account {
         }
 
         async fn ready(&self) -> Result<(), Refused> {
-            self.ready_on(None).await
-        }
-
-        async fn ready_on(&self, account: Option<IdentityKey>) -> Result<(), Refused> {
             LiveCouncil::new(self.gate.workspaces.clone(), self.gate.sessions.clone())
-                .provider_ready(Provider::Codex, account)
+                .provider_ready(Provider::Codex)
                 .await
         }
     }
@@ -1525,15 +1500,14 @@ mod live_codex_account {
     }
 
     #[tokio::test]
-    async fn a_named_account_is_the_one_checked_whatever_the_first_is() {
+    async fn the_first_account_in_the_order_is_the_one_checked() {
         let machine = Machine::new().await;
         let first = machine.account(AccountKind::ApiKey, "first", AccountStatus::Failed);
-        let named = machine.account(AccountKind::ApiKey, "named", AccountStatus::Ready);
-        machine.ordered(vec![first.clone(), named.clone()]);
-
-        assert_eq!(machine.ready_on(Some(named)).await, Ok(()));
-        assert!(machine.ready_on(Some(first)).await.is_err());
+        let next = machine.account(AccountKind::ApiKey, "next", AccountStatus::Ready);
+        machine.ordered(vec![first.clone(), next.clone()]);
         assert!(machine.ready().await.is_err());
+        machine.ordered(vec![next, first]);
+        assert_eq!(machine.ready().await, Ok(()));
     }
 
     #[tokio::test]
@@ -1574,7 +1548,7 @@ mod live_antigravity {
         )
         .unwrap();
         LiveCouncil::new(gate.workspaces.clone(), gate.sessions.clone())
-            .provider_ready(Provider::Antigravity, None)
+            .provider_ready(Provider::Antigravity)
             .await
     }
 
@@ -1723,7 +1697,6 @@ mod tests {
                     lens,
                     model: format!("model-{}", lens.as_str()),
                     effort: "high".to_owned(),
-                    account: None,
                     added: None,
                 })
                 .collect(),
@@ -1770,7 +1743,7 @@ mod tests {
         busy: HashMap<SessionId, u32>,
         starting: usize,
         refused_once: bool,
-        asked: Vec<(Provider, Option<IdentityKey>)>,
+        asked: Vec<Provider>,
     }
 
     struct Inner {
@@ -1862,7 +1835,7 @@ mod tests {
             lock(&self.0.seen).ended.clone()
         }
 
-        fn asked(&self) -> Vec<(Provider, Option<IdentityKey>)> {
+        fn asked(&self) -> Vec<Provider> {
             lock(&self.0.seen).asked.clone()
         }
     }
@@ -1924,12 +1897,8 @@ mod tests {
             })
         }
 
-        fn provider_ready(
-            &self,
-            provider: Provider,
-            account: Option<IdentityKey>,
-        ) -> BoxFuture<'static, Result<(), Refused>> {
-            lock(&self.0.seen).asked.push((provider, account));
+        fn provider_ready(&self, provider: Provider) -> BoxFuture<'static, Result<(), Refused>> {
+            lock(&self.0.seen).asked.push(provider);
             let refused = match provider {
                 Provider::Codex => self.0.codex.clone(),
                 Provider::Grok => self.0.grok.clone(),
@@ -2801,47 +2770,14 @@ mod tests {
             }
 
             #[tokio::test]
-            async fn each_seat_starts_on_the_account_it_names_and_each_account_is_asked_once() {
-                let on = |label: &str| Some(IdentityKey::new("key", label));
-                for (named, asked) in [
-                    (["one", "two"], vec!["one", "two"]),
-                    (["one", "one"], vec!["one"]),
-                ] {
-                    let repo = repo();
-                    let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
-                    let mut start = codex_on(&repo, &CouncilLens::ALL[..2]);
-                    for (seat, label) in start.seats.iter_mut().zip([named[0], named[1], "claude"])
-                    {
-                        seat.account = on(label);
-                    }
+            async fn two_codex_seats_ask_their_machine_once() {
+                let repo = repo();
+                let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
 
-                    let read = read_of(&host, &repo, start).await;
+                let read = read_of(&host, &repo, codex_on(&repo, &CouncilLens::ALL[..2])).await;
 
-                    assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
-                    let asked: Vec<_> = asked
-                        .into_iter()
-                        .map(|label| (Provider::Codex, on(label)))
-                        .collect();
-                    assert_eq!(host.asked(), asked);
-                    let mut started: Vec<_> = host
-                        .started()
-                        .into_iter()
-                        .filter_map(|(_, start, _)| {
-                            Some((start.lens?, start.provider, start.account))
-                        })
-                        .collect();
-                    started.sort_by_key(|(lens, ..)| {
-                        CouncilLens::ALL.iter().position(|named| named == lens)
-                    });
-                    assert_eq!(
-                        started,
-                        [
-                            (CouncilLens::ALL[0], Provider::Codex, on(named[0])),
-                            (CouncilLens::ALL[1], Provider::Codex, on(named[1])),
-                            (CouncilLens::ALL[2], Provider::Claude, on("claude")),
-                        ]
-                    );
-                }
+                assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
+                assert_eq!(host.asked(), [Provider::Codex]);
             }
 
             #[tokio::test]
@@ -3095,7 +3031,6 @@ mod tests {
                     lens: *lens,
                     model: "opus".to_owned(),
                     effort: "high".to_owned(),
-                    account: None,
                     added: None,
                 })
                 .collect();
@@ -4757,11 +4692,7 @@ mod tests {
                 (Provider::Antigravity, Err(refusal("antigravity"))),
                 (Provider::Claude, Ok(())),
             ] {
-                assert_eq!(
-                    host.provider_ready(provider, None).await,
-                    answer,
-                    "{provider:?}"
-                );
+                assert_eq!(host.provider_ready(provider).await, answer, "{provider:?}");
             }
         }
     }
@@ -4887,9 +4818,8 @@ mod tests {
             fn provider_ready(
                 &self,
                 provider: Provider,
-                account: Option<IdentityKey>,
             ) -> BoxFuture<'static, Result<(), Refused>> {
-                self.scripted.provider_ready(provider, account)
+                self.scripted.provider_ready(provider)
             }
 
             fn look(
@@ -5455,7 +5385,7 @@ mod live_grok_account {
             account(gate, gate.me, status);
         }
         LiveCouncil::new(gate.workspaces.clone(), gate.sessions.clone())
-            .provider_ready(Provider::Grok, None)
+            .provider_ready(Provider::Grok)
             .await
     }
 

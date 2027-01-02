@@ -306,10 +306,8 @@ pub(crate) fn grok_seat_account<'a>(
     records: &'a [AccountRecord],
     settings: &SharedSettings,
     me: MachineId,
-    pick: Option<&IdentityKey>,
 ) -> Result<&'a AccountRecord, (Refusal, String)> {
     let record = usable(records, settings, me, Provider::Grok)
-        .filter(|record| pick.is_none_or(|pick| *pick == record.identity))
         .min_by_key(|record| {
             (
                 record.status != AccountStatus::Ready,
@@ -984,17 +982,14 @@ impl Login {
         })
     }
 
-    pub(super) async fn choose_grok_for_a_seat(
-        &self,
-        pick: Option<&IdentityKey>,
-    ) -> Result<SessionAccount, SessionError> {
+    pub(super) async fn choose_grok_for_a_seat(&self) -> Result<SessionAccount, SessionError> {
         let Some(held) = self.held.get() else {
             return Err(Refusal::NoAccount(Provider::Grok).refused("", "this machine"));
         };
-        held.look_at_grok(pick).await?;
+        held.look_at_grok(None).await?;
         let (records, settings) = held.read().await?;
         let account =
-            grok_seat_account(&records, &settings, held.me, pick).map_err(|(refusal, email)| {
+            grok_seat_account(&records, &settings, held.me).map_err(|(refusal, email)| {
                 refusal.refused(&email, &machine_name(&settings, held.me))
             })?;
         Ok(SessionAccount {

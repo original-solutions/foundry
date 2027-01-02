@@ -208,7 +208,7 @@ export const grokPick = (reported: AgentHeldModel[] | undefined, model: string |
 
 export const antigravityPays = (machine: string) => `Google account on ${machine}`;
 
-function olderThan(version: string, least: string): boolean {
+export function olderThan(version: string, least: string): boolean {
   const [release = ""] = version.split("+");
   const [dotted = "", ...early] = release.split("-");
   const parts = dotted.split(".").map((part) => Number.parseInt(part, 10));
@@ -261,7 +261,7 @@ const enabledOn = (records: AccountRecord[] | undefined, settings: AccountSettin
 
 export const codexAccounts = (machine: string, records: AccountRecord[] | undefined, settings: AccountSettings | undefined): AccountRecord[] => enabledOn(records, settings, machine, "codex");
 
-const signedIn = ({ status }: AccountRecord): boolean => status !== "signed_out" && status !== "failed";
+export const signedIn = ({ status }: AccountRecord): boolean => status !== "signed_out" && status !== "failed";
 
 export const startableCodex = (machine: string, records: AccountRecord[] | undefined, settings: AccountSettings | undefined): AccountRecord[] =>
   codexAccounts(machine, records, settings).filter(signedIn);

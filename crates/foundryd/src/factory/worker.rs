@@ -11,8 +11,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    AccountRecord, HostKind, HostWorkspace, IdentityKey, IssueKey, MachineHeld, OnHost, Power,
-    Provider, ResumeFailure, RunId, SessionTurn, TurnMode,
+    AccountRecord, HostKind, HostWorkspace, IssueKey, MachineHeld, OnHost, Power, Provider,
+    ResumeFailure, RunId, SessionTurn, TurnMode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::PROTOCOL;
@@ -302,15 +302,12 @@ pub struct RulingStopRead {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct CouncilSeatStart {
     pub lens: foundry_proto::settings::CouncilLens,
     #[serde(default, skip_serializing_if = "Provider::is_claude")]
     pub provider: Provider,
     pub model: String,
     pub effort: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account: Option<IdentityKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added: Option<AddedLens>,
 }
@@ -6607,7 +6604,6 @@ mod tests {
                         lens,
                         model: "opus".to_owned(),
                         effort: "high".to_owned(),
-                        account: None,
                         added: None,
                     })
                     .collect(),

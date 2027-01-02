@@ -208,35 +208,12 @@ fn council_turns_on(held: &CouncilSettings, settings: &CouncilSettings) -> Optio
         .iter()
         .filter(|seat| added_lens(seat))
         .any(|seat| !held.seats().iter().any(|held| held.lens == seat.lens));
-    if !added(held, settings, |seat| seat.account.as_ref()).is_empty() {
-        Some(Runs::SeatAccount)
-    } else if adds_member_account(held, settings) {
-        Some(Runs::MemberAccount)
-    } else if on_added {
+    if on_added {
         Some(Runs::AddedLens)
     } else {
         let gated = !settings.gate.is_off() && settings.gate != held.gate;
         gated.then_some(Runs::Gate)
     }
-}
-
-fn adds_member_account(held: &CouncilSettings, settings: &CouncilSettings) -> bool {
-    let mut kept: Vec<_> = held
-        .members
-        .iter()
-        .filter_map(|m| m.account.as_ref())
-        .collect();
-    settings
-        .members
-        .iter()
-        .filter_map(|member| member.account.as_ref())
-        .any(|asked| match kept.iter().position(|held| *held == asked) {
-            Some(at) => {
-                kept.remove(at);
-                false
-            }
-            None => true,
-        })
 }
 
 fn holds_what_a_gate_runs(held: &SharedSettings) -> bool {
@@ -625,8 +602,6 @@ pub(super) enum Runs {
     Agent(Provider),
     SeatList,
     Members,
-    SeatAccount,
-    MemberAccount,
     AddedLens,
     Gate,
     ProjectGate,
@@ -639,8 +614,6 @@ impl Runs {
             Self::Agent(provider) => agent_name(provider),
             Self::SeatList => "a council that is not one seat per lens",
             Self::Members => "a council with members or added lenses",
-            Self::SeatAccount => "a council with an account on a seat",
-            Self::MemberAccount => "a council with an account on a member",
             Self::AddedLens => "a council with a seat on an added lens",
             Self::Gate => "the council's review gate",
             Self::ProjectGate => "a project's review gate",
@@ -977,13 +950,6 @@ pub(super) fn changes_council_extras(edit: &Edit, held: Held) -> bool {
     (!keeps.members && settings.members != held.members)
         || (!keeps.lenses && settings.lenses != held.lenses)
         || (!keeps.gate && settings.gate != held.gate)
-        || (!keeps.seats && changes_seat_accounts(settings, held))
-}
-
-fn changes_seat_accounts(settings: &CouncilSettings, held: &CouncilSettings) -> bool {
-    let mut passed = settings.clone().without_accounts();
-    passed.keep_accounts(held);
-    passed.seats() != settings.seats()
 }
 
 pub(super) fn changes_project_gate(edit: &Edit, held: Held) -> bool {
@@ -1148,7 +1114,6 @@ pub(super) fn keep_unnamed(
     if let Edit::SetCouncil { settings, keeps } = edit {
         if speaks.is_some_and(|speaks| speaks < COUNCIL_MEMBERS_SINCE) {
             (keeps.members, keeps.lenses, keeps.gate) = (true, true, true);
-            settings.keep_accounts(&held.council);
         }
         keeps.fill(settings, &held.council);
         return Ok(());

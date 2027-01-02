@@ -4518,59 +4518,6 @@ fn a_save_says_which_settings_it_keeps_and_one_that_says_nothing_keeps_none() {
     }
 }
 
-mod seat_accounts {
-    use super::*;
-    use crate::factory::IdentityKey;
-
-    fn seat(lens: CouncilLens, model: &str, account: Option<&str>) -> LensSeat {
-        LensSeat {
-            lens,
-            seat: CouncilSeat {
-                model: Some(model.into()),
-                account: account.map(|name| IdentityKey::new("acme", name)),
-                ..CouncilSeat::default()
-            },
-        }
-    }
-
-    #[test]
-    fn a_seat_gets_back_its_account_only_when_nothing_else_on_it_changed() {
-        use CouncilLens::{Correctness, Intent};
-        let held = CouncilSettings::of(vec![
-            seat(Correctness, "opus", Some("one")),
-            seat(Correctness, "opus", Some("two")),
-            seat(Intent, "opus", Some("three")),
-            seat(Intent, "haiku", None),
-        ]);
-        for (sent, kept) in [
-            (
-                vec![
-                    seat(Correctness, "opus", None),
-                    seat(Correctness, "opus", None),
-                    seat(Correctness, "opus", None),
-                ],
-                vec![
-                    seat(Correctness, "opus", Some("one")),
-                    seat(Correctness, "opus", Some("two")),
-                    seat(Correctness, "opus", None),
-                ],
-            ),
-            (
-                vec![seat(Intent, "sonnet", None), seat(Intent, "haiku", None)],
-                vec![seat(Intent, "sonnet", None), seat(Intent, "haiku", None)],
-            ),
-            (
-                vec![seat(Intent, "opus", Some("mine"))],
-                vec![seat(Intent, "opus", Some("mine"))],
-            ),
-        ] {
-            let mut council = CouncilSettings::of(sent);
-            council.keep_accounts(&held);
-            assert_eq!(council, CouncilSettings::of(kept));
-        }
-    }
-}
-
 mod the_gate_in_effect {
     use uuid::Uuid;
 

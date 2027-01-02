@@ -2742,7 +2742,6 @@ mod tests {
                         lens,
                         model: "opus".into(),
                         effort: "high".into(),
-                        account: None,
                         added: None,
                     })
                     .collect(),

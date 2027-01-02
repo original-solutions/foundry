@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
 import { useId, useRef, useState } from "react";
 import { CheckCircleIcon, CheckIcon, InfoIcon, PlusIcon } from "./accountIcons";
+import { providerLabel } from "./accounts";
 import { BackTo, compactCancelButton, compactPrimaryButton, focusRing, Foot, outlined, Shell } from "./AccountDialog";
 import { narrowButton, outlineButton } from "./gateParts";
 import { ShieldIcon, TrashIcon, VoteIcon } from "./councilIcons";
@@ -13,8 +14,8 @@ import type { CouncilQuestion } from "./generated/rest";
 import type { CouncilSeat, CouncilSettings } from "./generated/wire";
 import { plural } from "./labels";
 import { MD, useMediaQuery, useWidth } from "./media";
-import { memberMissing, memberName, memberSent, memberTexts, NEW_MEMBER, offeredModels, ordinal, type MemberTexts } from "./memberFields";
-import { accentLink, AgentField, Alert, card, EffortField, gateWords, heading, kept, ModelField, narrowHeading, providerBar, small, type Fleet } from "./memberParts";
+import { memberMissing, memberSent, memberTexts, NEW_MEMBER, offeredModels, ordinal, type MemberTexts } from "./memberFields";
+import { accentLink, AgentField, Alert, card, EffortField, gateWords, heading, ModelField, narrowHeading, providerBar, RunsOn, small, type Fleet } from "./memberParts";
 import { useReturnFocus } from "./Modal";
 import { BOARD_BUSY_EVERY } from "./poll";
 import type { Access } from "./settingAccess";
@@ -48,9 +49,11 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
     setTexts(next);
   };
   const { factoryModel, factoryEffort, ...on } = fleet;
-  const part = { ...on, texts, onChange: change, disabled: pending, member: "dialog" as const };
+  const agentPart = { texts, onChange: change, disabled: pending, member: "dialog" as const };
+  const part = { ...on, ...agentPart };
   const label = "text-[13px] leading-4 font-semibold text-(--set-text) max-md:ml-0.5 max-md:font-normal max-md:text-(--set-muted)";
-  const listed = texts.account !== "" && offeredModels(texts, fleet.state, fleet.machines).length > 0;
+  const agent = providerLabel(texts.provider);
+  const listed = offeredModels(texts, fleet.state, fleet.machines).length > 0;
   const accounts = (
     <Link to="/settings/$category" params={{ category: "accounts" }} className={roomy ? `mr-[5px] -mt-px flex items-center gap-2.5 rounded-sm text-[12px] font-semibold text-(--set-accent-text) ${focusRing}` : `mt-8 flex h-[54px] items-center justify-between rounded-xl px-4 text-[15px] text-(--set-text) ${card} ${focusRing}`}>
       {roomy ? <span className="min-w-[71px]">AI accounts</span> : "Manage AI accounts"}
@@ -67,17 +70,18 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
               <div className="flex flex-col md:px-[26px]">
                 <div className="mt-[34px] flex items-center justify-between max-md:mt-[13px]">
                   <span id={`${id}-agent`} className={label}>
-                    Agent & connected account
+                    Agent
                   </span>
                   {roomy && accounts}
                 </div>
                 <div className="mt-2.5 max-md:mt-[7px]">
-                  <AgentField {...part} aria-labelledby={`${id}-agent`} />
+                  <AgentField {...agentPart} aria-labelledby={`${id}-agent`} />
+                  <RunsOn {...on} texts={texts} className="mt-1.5 text-[12px] leading-4 max-md:ml-0.5" />
                 </div>
-                <div className="mt-8 grid grid-cols-1 gap-5 max-md:mt-4 max-md:gap-4 md:grid-cols-2">
+                <div className="mt-2.5 grid grid-cols-1 gap-5 max-md:mt-4 max-md:gap-4 md:grid-cols-2">
                   <div className="flex min-w-0 flex-col gap-2.5 max-md:gap-[7px]">
                     <span id={`${id}-model`} className={`truncate ${label}`}>
-                      Model on {memberName(texts, fleet.state.accounts)}
+                      Model on {agent}
                     </span>
                     <ModelField {...part} factoryModel={factoryModel} aria-labelledby={`${id}-model`} />
                   </div>
@@ -92,7 +96,7 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
                   {listed && (
                     <>
                       <InfoIcon size={16} className="relative top-px shrink-0 max-md:hidden" />
-                      {texts.provider === "grok" ? "Models offered by the Grok accounts on this account's machines are listed." : "Only models available on this account are listed."}
+                      Only models available on {agent} are listed.
                     </>
                   )}
                 </p>
@@ -130,12 +134,14 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
 
 function MemberRow({ at, fleet, texts, disabled, note, problem, onChange, onRemove }: { at: number; fleet: Fleet; texts: MemberTexts; disabled: boolean; note?: string; problem?: string; onChange: (next: MemberTexts) => void; onRemove: () => void }) {
   const { factoryModel, factoryEffort, ...on } = fleet;
-  const part = { ...on, texts, onChange, disabled, member: "row" as const };
+  const agentPart = { texts, onChange, disabled, member: "row" as const };
+  const part = { ...on, ...agentPart };
   return (
     <li aria-label={`Member ${ordinal(at)}`} className={`${columns} min-h-[74px] border-t border-(--set-border) pt-[19px] pb-5`}>
       <span className="ml-[22px] flex size-[34px] items-center rounded-full pl-[9px] bg-(--set-raised) text-[12px] font-semibold text-(--set-text)">{ordinal(at)}</span>
       <div className="min-w-0 pr-[37px]">
-        <AgentField {...part} aria-label="Agent & account" />
+        <AgentField {...agentPart} aria-label="Agent" />
+        <RunsOn {...on} texts={texts} className="-mb-[17px] mt-[3px] text-[11.5px] leading-[14px]" />
       </div>
       <div className="min-w-0 pr-[37px]">
         <ModelField {...part} factoryModel={factoryModel} aria-label="Model" />
@@ -143,7 +149,7 @@ function MemberRow({ at, fleet, texts, disabled, note, problem, onChange, onRemo
       <div className="min-w-0 pr-[88px]">
         <EffortField {...part} factoryEffort={factoryEffort} aria-label="Effort" />
       </div>
-      <button type="button" aria-label={`Remove ${memberName(texts, fleet.state.accounts)}`} disabled={disabled} onClick={onRemove} className={`-ml-2 size-[33px] rounded-md p-2 text-(--set-muted) hover:text-(--set-text) disabled:opacity-50 ${focusRing}`}>
+      <button type="button" aria-label={`Remove ${providerLabel(texts.provider)}`} disabled={disabled} onClick={onRemove} className={`-ml-2 size-[33px] rounded-md p-2 text-(--set-muted) hover:text-(--set-text) disabled:opacity-50 ${focusRing}`}>
         <TrashIcon />
       </button>
       {note && <p className="col-span-3 col-start-2 mt-2.5 text-[13px] leading-[18px] text-(--set-warn)">{note}</p>}
@@ -153,7 +159,7 @@ function MemberRow({ at, fleet, texts, disabled, note, problem, onChange, onRemo
 }
 
 function NarrowRow({ at, fleet, texts, disabled, onOpen }: { at: number; fleet: Fleet; texts: MemberTexts; disabled: boolean; onOpen: () => void }) {
-  const name = memberName(texts, fleet.state.accounts);
+  const name = providerLabel(texts.provider);
   const factory = texts.provider === "claude" && !texts.effort;
   const effort = texts.effort || (factory ? fleet.factoryEffort : undefined);
   return (
@@ -329,17 +335,16 @@ export function CouncilMembers({ fleet, saved, access, onSaved }: { fleet: Fleet
   };
 
   const put = async (texts: MemberTexts, at: number | undefined) => {
-    const all = members.map(kept);
-    const next: CouncilSeat[] = at === undefined ? [...all, memberSent(texts)] : all.map((member, i) => (i === at ? memberSent(texts) : member));
+    const next: CouncilSeat[] = at === undefined ? [...members, memberSent(texts)] : members.map((member, i) => (i === at ? memberSent(texts) : member));
     const stored = await store(next, at);
     if (at !== undefined) draftOn(at, undefined);
     if (!stored) return false;
-    setNotice(memberName(texts, state.accounts));
+    setNotice(providerLabel(texts.provider));
     return true;
   };
 
   const remove = async (at: number) => {
-    const next = members.filter((_, i) => i !== at).map(kept);
+    const next = members.filter((_, i) => i !== at);
     if (!(await store(next, at))) return false;
     setDrafts((old) => Object.fromEntries(Object.entries(old).flatMap(([key, draft]) => (Number(key) === at ? [] : [[Number(key) > at ? Number(key) - 1 : Number(key), draft]]))));
     setNotice(undefined);
@@ -402,7 +407,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved }: { fleet: Fleet
       <div data-testid="voting-roster" className={`mt-5 overflow-hidden rounded-[10px] pb-px ${card}`}>
         <div aria-hidden="true" className={`${columns} h-[45px] items-center pt-px bg-(--set-raised) text-[12px] font-semibold text-(--set-muted)`}>
           <span className="pl-5">Member</span>
-          <span>Agent & account</span>
+          <span>Agent</span>
           <span>Model</span>
           <span>Effort</span>
         </div>

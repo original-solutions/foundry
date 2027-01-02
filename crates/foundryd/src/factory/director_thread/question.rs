@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use foundry_proto::director_thread::CouncilVote;
-use foundry_proto::factory::{IdentityKey, Provider};
+use foundry_proto::factory::Provider;
 use foundry_proto::ids::ProjectId;
 use serde::{Deserialize, Serialize};
 
@@ -22,8 +22,6 @@ pub struct QuestionMember {
     pub provider: Provider,
     pub model: String,
     pub effort: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account: Option<IdentityKey>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,7 +199,6 @@ mod tests {
                     provider: Provider::Claude,
                     model: "opus".to_owned(),
                     effort: "high".to_owned(),
-                    account: None,
                 };
                 2
             ],

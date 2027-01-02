@@ -506,7 +506,7 @@ mod which_review {
 }
 
 mod paused {
-    use foundry_proto::factory::{AccountRecord, AccountStatus, Provider};
+    use foundry_proto::factory::{AccountRecord, AccountStatus};
 
     use super::*;
 
@@ -798,28 +798,16 @@ mod paused {
         );
     }
 
-    fn seats_name(flow: &mut Flow, status: AccountStatus) -> AccountRecord {
-        let account = AccountRecord {
-            provider: Provider::Claude,
-            status,
-            ..start::openai_key()
-        };
-        flow.settings.council = flow.settings.council.clone().with(
-            CouncilLens::ShippingRisk,
-            CouncilSeat {
-                account: Some(account.identity.clone()),
-                ..CouncilSeat::default()
-            },
-        );
-        account
-    }
-
     #[test]
-    fn a_council_waits_while_the_account_a_seat_names_is_at_its_limit() {
+    fn a_council_waits_while_the_account_its_codex_seat_runs_on_is_at_its_limit() {
         let mut flow = begin(Review::Council);
         flow.requested();
-        let full = seats_name(&mut flow, AccountStatus::AtLimit);
-        start::its_machine_has(&mut flow, gate_machine(), vec![full.clone()]);
+        start::put_a_seat_on_codex(&mut flow);
+        let full = AccountRecord {
+            status: AccountStatus::AtLimit,
+            ..start::openai_key()
+        };
+        start::its_machine_has(&mut flow, start::with_a_codex_seat(), vec![full.clone()]);
         let at_limit = format!(
             "waiting for its machine: {}: council is At limit",
             machine()
@@ -832,24 +820,9 @@ mod paused {
             status: AccountStatus::Ready,
             ..full
         };
-        start::its_machine_has(&mut flow, gate_machine(), vec![ready.clone()]);
+        start::its_machine_has(&mut flow, start::with_a_codex_seat(), vec![ready]);
         assert_eq!(flow.go(), GateStep::Running);
-        let named = flow.starts()[0]
-            .seats
-            .iter()
-            .find_map(|seat| seat.account.clone());
-        assert_eq!(named, Some(ready.identity));
-    }
-
-    #[test]
-    fn a_council_could_not_run_once_its_machine_is_signed_out_of_the_account_a_seat_names() {
-        let mut flow = begin(Review::Council);
-        flow.requested();
-        let gone = seats_name(&mut flow, AccountStatus::SignedOut);
-        start::its_machine_has(&mut flow, gate_machine(), vec![gone]);
-        assert!(matches!(flow.go(), GateStep::BackingOff { .. }));
-        start::could_not_for(&flow, "council is not signed in");
-        assert!(flow.starts().is_empty());
+        assert_eq!(flow.starts().len(), 1);
     }
 
     #[test]
@@ -1058,7 +1031,6 @@ pub(super) mod start {
                 codex: None,
                 model: Some("sonnet".into()),
                 effort: Some("low".into()),
-                account: None,
             },
         );
         flow.started();
@@ -1074,7 +1046,7 @@ pub(super) mod start {
         );
     }
 
-    pub(super) fn with_a_codex_seat() -> MachineHeld {
+    pub(in crate::factory::runs::gating::tests) fn with_a_codex_seat() -> MachineHeld {
         MachineHeld {
             agents: vec![AgentHeld {
                 provider: Provider::Codex,
@@ -1111,7 +1083,7 @@ pub(super) mod start {
         }
     }
 
-    pub(super) fn put_a_seat_on_codex(flow: &mut Flow) {
+    pub(in crate::factory::runs::gating::tests) fn put_a_seat_on_codex(flow: &mut Flow) {
         flow.settings.council = flow.settings.council.clone().with(
             foundry_proto::settings::CouncilLens::ShippingRisk,
             CouncilSeat {
@@ -1122,7 +1094,6 @@ pub(super) mod start {
                 }),
                 model: Some("sonnet".into()),
                 effort: Some("low".into()),
-                account: None,
             },
         );
     }
@@ -3394,7 +3365,6 @@ mod seat_agent {
             model: Some("sonnet".into()),
             effort: Some("low".into()),
             codex: None,
-            account: None,
         }
     }
 

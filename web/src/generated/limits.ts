@@ -44,6 +44,7 @@ export const ANTIGRAVITY_ACCOUNTS_OPEN = false;
 export const ANTIGRAVITY_ACCOUNTS_SINCE = 98;
 export const GROK_SINCE = 68;
 export const GROK_OLDEST_VERSION = "1.0.116";
+export const CLAUDE_OLDEST_VERSION = "2.1.322";
 export const MULTI_PROVIDER_SEATS_SINCE = 72;
 export const PROJECT_MODEL_SINCE = 81;
 export const PROJECT_DEFAULTS_SINCE = 82;

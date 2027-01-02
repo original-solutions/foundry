@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use foundry_proto::factory::{
-    AccountRecord, AccountStatus, AgentCan, AgentHeld, FactorySettings, GatewayUrlSource,
-    IdentityKey, KeysMode, MachineHeld, Provider,
+    AccountRecord, AccountStatus, AgentCan, AgentHeld, FactorySettings, GatewayUrlSource, KeysMode,
+    MachineHeld, Provider,
 };
 use foundry_proto::ids::MachineId;
 use foundry_proto::settings::{CouncilSeat, CouncilSettings, SharedSettings};
@@ -16,7 +16,6 @@ use crate::sessions::account_choice;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wanted {
     pub provider: Provider,
-    pub account: Option<IdentityKey>,
 }
 
 impl From<&CouncilSeat> for Wanted {
@@ -25,7 +24,6 @@ impl From<&CouncilSeat> for Wanted {
             provider: seat
                 .resolved_agent()
                 .map_or(Provider::Claude, |(provider, ..)| provider),
-            account: seat.account.clone(),
         }
     }
 }
@@ -34,7 +32,6 @@ impl From<&CouncilSeatStart> for Wanted {
     fn from(seat: &CouncilSeatStart) -> Self {
         Self {
             provider: seat.provider,
-            account: seat.account.clone(),
         }
     }
 }
@@ -185,16 +182,7 @@ impl<'a> On<'a> {
 
     fn missing(&self, entry: &Wanted) -> Option<String> {
         self.cannot_run(entry.provider)
-            .or_else(|| match &entry.account {
-                Some(identity) => match self.named(entry.provider, identity) {
-                    None => Some(format!("{} is not signed in", self.called(identity))),
-                    Some(account) if entry.provider == Provider::Codex => {
-                        plan_below(self.view, self.id, account)
-                    }
-                    Some(_) => None,
-                },
-                None => self.no_account(entry.provider),
-            })
+            .or_else(|| self.no_account(entry.provider))
     }
 
     fn cannot_run(&self, provider: Provider) -> Option<String> {
@@ -239,35 +227,18 @@ impl<'a> On<'a> {
 
     fn at_limit(&self, entry: &Wanted) -> Option<String> {
         let provider = entry.provider;
-        let account = match &entry.account {
-            Some(identity) => self.named(provider, identity)?,
-            None if provider == Provider::Antigravity => return None,
-            None if provider == Provider::Claude
-                && (self.has_a_gateway() || self.starts_unnamed()) =>
-            {
-                return None;
-            }
-            None if provider == Provider::Grok => self
+        let account = match provider {
+            Provider::Antigravity => return None,
+            Provider::Claude if self.has_a_gateway() || self.starts_unnamed() => return None,
+            Provider::Grok => self
                 .usable(provider)
                 .find(|record| record.status == AccountStatus::Ready)
                 .or_else(|| self.usable(provider).next())?,
-            None => {
+            _ => {
                 account_choice::factory_candidate(self.accounts, self.settings, self.id, provider)?
             }
         };
         (account.status == AccountStatus::AtLimit).then(|| format!("{} is At limit", account.email))
-    }
-
-    fn called<'i>(&'i self, identity: &'i IdentityKey) -> &'i str {
-        self.accounts
-            .iter()
-            .find(|record| record.identity == *identity)
-            .map_or(identity.email(), |record| &record.email)
-    }
-
-    fn named(&self, provider: Provider, identity: &IdentityKey) -> Option<&AccountRecord> {
-        self.usable(provider)
-            .find(|record| record.identity == *identity)
     }
 
     fn has_a_gateway(&self) -> bool {

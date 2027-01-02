@@ -1,28 +1,19 @@
 import { Link } from "@tanstack/react-router";
-import { Dialog, DropdownMenu, Popover } from "radix-ui";
+import { Dialog, DropdownMenu } from "radix-ui";
 import { useId, useState } from "react";
 import { ChevronIcon } from "./accountIcons";
 import { BackTo, compactCancelButton, compactPrimaryButton, focusRing, Foot, outlined, Shell } from "./AccountDialog";
-import { groupAccounts, providerLabel } from "./accounts";
-import { AccountCheckIcon, SeatInfoIcon, SeatWarnIcon } from "./councilIcons";
-import { backToClaude, inWords, nextSeat, seatMissing, signedInOn, type SeatDraft } from "./gateSeats";
+import { providerLabel } from "./accounts";
+import { SeatInfoIcon, SeatWarnIcon } from "./councilIcons";
+import { backToClaude, nextSeat, seatMissing, type SeatDraft } from "./gateSeats";
 import type { AddedLens, CouncilSeat } from "./generated/wire";
 import { MD, useMediaQuery } from "./media";
-import { agentValue, memberName, NEW_MEMBER, offeredModels, withAgent, withModel, ordinal, type MemberTexts } from "./memberFields";
-import { Alert, card, EffortField, ModelField, type Fleet } from "./memberParts";
+import { NEW_MEMBER, offeredModels, withModel, ordinal, type MemberTexts } from "./memberFields";
+import { AgentField, Alert, card, EffortField, ModelField, RunsOn, type Fleet } from "./memberParts";
 import { useReturnFocus } from "./Modal";
 import { CHOOSE_MODEL } from "./SettingsFactory";
-import { allLenses, councilLenses, lensNamed, seatAgents } from "./settingSpots";
+import { allLenses, councilLenses, lensNamed } from "./settingSpots";
 import { ArrowUpRightIcon, ChevronRightIcon } from "./workflowIcons";
-import { plural } from "./labels";
-
-type Agent = MemberTexts["provider"];
-
-interface Row {
-  provider: Agent;
-  account: string;
-  first: boolean;
-}
 
 const dropdown = `z-50 overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] shadow-[0_7px_24px_var(--set-shadow)] ${outlined}`;
 const heading = "text-[13px] leading-4 font-semibold text-(--set-text) max-md:ml-0.5 max-md:font-normal max-md:text-(--set-muted)";
@@ -30,22 +21,7 @@ const picked = `relative flex h-[34px] w-full items-center rounded-[7px] text-le
 
 const INTENT_CARD = "Does it do what the issue asked, and nothing else?";
 
-function accountRows({ state }: Fleet, held: MemberTexts): Row[] {
-  const gateway = Object.values(state.held).some((machine) => machine?.gateway);
-  return seatAgents().flatMap((provider) => {
-    const enabled = groupAccounts(state.accounts, state.settings.accounts, undefined, provider).enabled.map((i) => i.identity);
-    const mine = held.provider === provider && !enabled.includes(held.account) ? [held.account] : [];
-    const unnamed = enabled.length === 0 || (provider === "claude" && gateway) ? [""] : [];
-    return [...new Set([...enabled, ...unnamed, ...mine])].map((account, at) => ({ provider, account, first: at === 0 }));
-  });
-}
-
-const accountLabel = ({ provider, account }: Row, records: Fleet["state"]["accounts"]) => (account ? memberName({ provider, account }, records).slice(providerLabel(provider).length + 3) : "The machine’s own");
-
-export function newSeat(fleet: Fleet): SeatDraft {
-  const row = accountRows(fleet, NEW_MEMBER)[0];
-  return { lens: councilLenses[0]!.lens, texts: row ? { ...NEW_MEMBER, provider: row.provider, account: row.account } : NEW_MEMBER };
-}
+export const newSeat = (): SeatDraft => ({ lens: councilLenses[0]!.lens, texts: NEW_MEMBER });
 
 interface PickProps {
   fleet: Fleet;
@@ -55,79 +31,13 @@ interface PickProps {
   onChange: (next: MemberTexts) => void;
 }
 
-function AccountPick({ fleet, texts, disabled, labelledBy, onChange }: PickProps) {
-  const { state, machines } = fleet;
-  const [open, setOpen] = useState(false);
-  const fleetMachines = machines.filter((m) => m.listed);
-  const on = (row: Pick<MemberTexts, "provider" | "account">) => {
-    const owners = signedInOn(row, state.accounts);
-    return fleetMachines.filter((m) => owners.has(m.id));
-  };
-  const columns = "grid grid-cols-[133px_162px_minmax(0,1fr)] pr-[22px] pl-4 max-md:grid-cols-[84px_minmax(0,1fr)_96px] max-md:pr-3 max-md:pl-3";
-  const name = memberName(texts, state.accounts);
-  return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger disabled={disabled} aria-labelledby={`${labelledBy} ${labelledBy}-value`} className={`${picked} bg-(--set-raised) pr-[11px] pl-[13px] disabled:opacity-50`}>
-        <span aria-hidden="true" className={`size-[7px] shrink-0 rounded-full ${texts.account && on(texts).length === 0 ? "bg-(--set-dim)" : "bg-(--set-ok)"}`} />
-        <span id={`${labelledBy}-value`} className="ml-[13px] min-w-0 flex-1 truncate leading-4 font-semibold text-(--set-text)">
-          {name}
-        </span>
-        {texts.account && <span className="min-w-[88px] shrink-0 pr-3 pb-0.5 text-[12px] font-medium text-(--set-muted)">{plural(on(texts).length, "machine")}</span>}
-        <ChevronIcon className="shrink-0 text-(--set-muted)" />
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Content data-testid="accounts-menu" aria-label="Connected AI accounts" side="top" align="start" sideOffset={7} collisionPadding={8} className={`${dropdown} max-h-(--radix-popover-content-available-height) w-(--radix-popover-trigger-width) overflow-y-auto`}>
-          <div aria-hidden="true" className={`${columns} h-[38px] items-center pb-0.5 bg-(--set-raised) text-[12px] font-medium text-(--set-muted)`}>
-            <span>Agent</span>
-            <span>Account</span>
-            <span>Signed in on</span>
-          </div>
-          {accountRows(fleet, texts).map((row) => {
-            const machinesOn = on(row);
-            const chosen = agentValue(row) === agentValue(texts);
-            return (
-              <button
-                key={agentValue(row)}
-                type="button"
-                aria-pressed={chosen}
-                aria-label={`${memberName(row, state.accounts)}${row.account ? `, signed in on ${machinesOn.length} of ${plural(fleetMachines.length, "machine")}` : ""}`}
-                onClick={() => {
-                  onChange(withAgent(texts, agentValue(row), (held) => offeredModels(held, state, machines)));
-                  setOpen(false);
-                }}
-                className={`${columns} relative h-10 w-full items-center text-left text-[13px] hover:bg-(--set-raised) focus-visible:bg-(--set-raised) focus-visible:outline-none ${row.first ? "border-t border-(--set-border) pb-px" : ""} ${chosen ? "bg-(--set-accent-wash)" : ""}`}
-              >
-                <span className="pb-0.5 leading-4 font-semibold text-(--set-text)">{row.first && providerLabel(row.provider)}</span>
-                <span className={`truncate pr-2 pb-0.5 leading-4 font-medium ${chosen ? "text-(--set-accent-text)" : "text-(--set-text)"}`}>{accountLabel(row, state.accounts)}</span>
-                {row.account && (
-                  <span className="flex items-center gap-[21px] max-md:gap-2">
-                    <span className="flex max-w-[60px] min-w-0 flex-1 gap-[3px]">
-                      {fleetMachines.map((m) => (
-                        <span key={m.id} title={m.name} className={`h-3 max-w-1.5 min-w-0 flex-1 rounded-[2px] ${machinesOn.includes(m) ? "bg-(--set-ok)" : "bg-(--set-border)"}`} />
-                      ))}
-                    </span>
-                    <span className="pb-0.5 text-[12px] leading-[15px] font-medium whitespace-nowrap text-(--set-muted)">
-                      {machinesOn.length} / {fleetMachines.length}
-                    </span>
-                  </span>
-                )}
-                {chosen && <AccountCheckIcon className="absolute top-2.5 right-[22px] text-(--set-accent-text) max-md:hidden" />}
-              </button>
-            );
-          })}
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
-  );
-}
-
 function ModelPick({ fleet, texts, disabled, labelledBy, onChange }: PickProps) {
   const offered = offeredModels(texts, fleet.state, fleet.machines);
   if (texts.provider === "claude" || offered.length === 0) {
     const { factoryModel, state, machines } = fleet;
     return <ModelField {...{ texts, state, machines, factoryModel, disabled, onChange }} member="dialog" aria-labelledby={labelledBy} />;
   }
-  const name = memberName(texts, fleet.state.accounts);
+  const name = providerLabel(texts.provider);
   return (
     <DropdownMenu.Root modal={false}>
       <DropdownMenu.Trigger disabled={disabled} aria-labelledby={`${labelledBy} ${labelledBy}-value`} className={`${picked} pr-[11px] pl-3 disabled:opacity-50`}>
@@ -159,21 +69,17 @@ function ModelPick({ fleet, texts, disabled, labelledBy, onChange }: PickProps) 
   );
 }
 
-function adviceOn(draft: SeatDraft, others: { at: number; seat: SeatDraft }[], fleet: Fleet): { warn: boolean; text: string } {
+function adviceOn(draft: SeatDraft, others: { at: number; seat: SeatDraft }[], factoryModel: string | undefined): { warn: boolean; text: string } | undefined {
   const { lens, texts } = draft;
   const agent = providerLabel(texts.provider);
   if (seatMissing(texts)) {
     if (texts.model) return { warn: false, text: "Choose an effort to continue." };
-    const theirs = fleet.factoryModel ? `Factory’s ${fleet.factoryModel} model` : "Factory’s model";
-    return { warn: false, text: `${theirs} isn’t available on this account. Choose ${/^[AEIOU]/.test(agent) ? "an" : "a"} ${agent} model to continue.` };
+    const theirs = factoryModel ? `Factory’s ${factoryModel} model` : "Factory’s model";
+    return { warn: false, text: `${theirs} isn’t available on ${agent}. Choose ${/^[AEIOU]/.test(agent) ? "an" : "a"} ${agent} model to continue.` };
   }
-  const twin = others.find(({ seat }) => seat.lens === lens && agentValue(seat.texts) === agentValue(texts));
-  if (twin) return { warn: true, text: `Seat ${ordinal(twin.at)} uses this account and lens. Choose another provider for an independent perspective.` };
-  if (!texts.account) return { warn: false, text: "This seat uses the account or gateway of the machine that runs the review." };
-  const owners = signedInOn(texts, fleet.state.accounts);
-  const names = fleet.machines.filter((m) => m.listed && owners.has(m.id)).map((m) => m.name);
-  const name = memberName(texts, fleet.state.accounts);
-  return names.length === 0 ? { warn: true, text: `No machine is signed in to ${name}.` } : { warn: false, text: `${name} can run this review on ${inWords(names)}.` };
+  const twin = others.find(({ seat }) => seat.lens === lens && seat.texts.provider === texts.provider);
+  if (twin) return { warn: true, text: `Seat ${ordinal(twin.at)} uses this agent and lens. Choose another provider for an independent perspective.` };
+  return undefined;
 }
 
 interface SeatDialogProps {
@@ -199,7 +105,7 @@ export function SeatDialog({ fleet, seats, lenses, at, seat, stored, disabled, p
   const { texts, lens } = draft;
   const change = (next: MemberTexts) => setDraft({ ...draft, texts: backToClaude(texts, next, stored) });
   const others = seats.flatMap((s, i) => (i === at ? [] : [{ at: i, seat: s }]));
-  const advice = adviceOn(draft, others, fleet);
+  const advice = adviceOn(draft, others, fleet.factoryModel);
   const incomplete = seatMissing(texts) !== undefined;
   const adding = at === undefined;
   const title = adding ? "Add review seat" : `Edit seat ${ordinal(at)}`;
@@ -265,17 +171,18 @@ export function SeatDialog({ fleet, seats, lenses, at, seat, stored, disabled, p
                 </div>
                 <div className="mt-6 flex items-center justify-between">
                   <span id={`${id}-agent`} className={heading}>
-                    Agent & connected account
+                    Agent
                   </span>
                   {roomy && accounts}
                 </div>
-                <div className="mt-2.5 max-md:mt-[7px]">
-                  <AccountPick {...pick} labelledBy={`${id}-agent`} />
+                <div className="mt-1.5 max-md:mt-[7px]">
+                  <AgentField texts={texts} disabled={disabled} onChange={change} member="dialog" aria-labelledby={`${id}-agent`} />
+                  <RunsOn {...{ texts, state, machines }} className="mt-[5px] text-[12px] leading-[15px] max-md:ml-0.5" />
                 </div>
-                <div className="mt-[23px] grid grid-cols-1 gap-5 max-md:mt-4 max-md:gap-4 md:grid-cols-2">
+                <div className="mt-[7px] grid grid-cols-1 gap-5 max-md:mt-4 max-md:gap-4 md:grid-cols-2">
                   <div className="flex min-w-0 flex-col gap-[9px] max-md:gap-[7px]">
                     <span id={`${id}-model`} className={`truncate ${heading}`}>
-                      Model on {memberName(texts, state.accounts)}
+                      Model on {providerLabel(texts.provider)}
                     </span>
                     <ModelPick {...pick} labelledBy={`${id}-model`} />
                   </div>
@@ -287,8 +194,12 @@ export function SeatDialog({ fleet, seats, lenses, at, seat, stored, disabled, p
                   </div>
                 </div>
                 <p role="status" data-testid="seat-advice" className="mt-[21px] flex min-h-10 gap-3 text-[13px] leading-[19px] text-(--set-muted)">
-                  {advice.warn ? <SeatWarnIcon className="mt-1 shrink-0 text-(--set-warn)" /> : <SeatInfoIcon className="mt-1 shrink-0" />}
-                  <span className="max-w-[461px]">{advice.text}</span>
+                  {advice && (
+                    <>
+                      {advice.warn ? <SeatWarnIcon className="mt-1 shrink-0 text-(--set-warn)" /> : <SeatInfoIcon className="mt-1 shrink-0" />}
+                      <span className="max-w-[461px]">{advice.text}</span>
+                    </>
+                  )}
                 </p>
                 {problem && <Alert className="mt-3">{problem}</Alert>}
                 {!roomy && accounts}

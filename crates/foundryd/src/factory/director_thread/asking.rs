@@ -506,7 +506,6 @@ fn named_member(number: u32, seat: &CouncilSeat, factory: &FactorySettings) -> Q
         provider,
         model,
         effort,
-        account: seat.account.clone(),
     }
 }
 

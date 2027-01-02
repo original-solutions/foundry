@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::director_thread::{CouncilVote, DirectorAct, DirectorActionState};
-use foundry_proto::factory::{ANTIGRAVITY_SEATS_OPEN, AgentModel, IdentityKey, IssueKey, Provider};
+use foundry_proto::factory::{ANTIGRAVITY_SEATS_OPEN, AgentModel, IssueKey, Provider};
 use foundry_proto::ids::MachineId;
 use foundry_proto::settings::{
     CouncilGate, CouncilLens, CouncilSeat, CouncilSettings, Edit, KeptCouncil, LensSeat, SeatAgent,
@@ -161,20 +161,6 @@ impl Who {
         }
     }
 
-    fn keys(self) -> &'static str {
-        match self {
-            Self::Seat => "model, effort, codex and agent",
-            Self::Member => "model, effort, codex, agent and account",
-        }
-    }
-
-    fn list(self) -> &'static str {
-        match self {
-            Self::Seat => "seats",
-            Self::Member => "members",
-        }
-    }
-
     fn needs_both(self, a_model: &str) -> String {
         format!("Choose {a_model} and an effort for this {}.", self.noun())
     }
@@ -231,8 +217,7 @@ fn read_entry(
         .find(|key| !matches!(key.as_str(), "model" | "effort" | "codex" | "agent"))
     {
         return Err(unprocessable(format!(
-            "a council {noun} takes {} only; {name} sends \"{key}\"",
-            who.keys()
+            "a council {noun} takes model, effort, codex and agent only; {name} sends \"{key}\""
         )));
     }
     let model_field = format!("{name}_model");
@@ -259,7 +244,6 @@ fn read_entry(
         effort,
         codex,
         agent,
-        account: None,
     })
 }
 
@@ -383,62 +367,6 @@ fn on_one_agent(
     Ok((stored.agent.clone().filter(|_| kept), codex))
 }
 
-fn take_account(
-    name: &str,
-    entry: &mut Map<String, Value>,
-) -> Result<Option<IdentityKey>, ApiError> {
-    match entry.remove("account") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(account)) if account.is_empty() => Ok(None),
-        Some(account) => serde_json::from_value(account).map(Some).map_err(|_| {
-            unprocessable_field(
-                "an account is the text that names it, or blank for none".to_owned(),
-                &format!("{name}_account"),
-            )
-        }),
-    }
-}
-
-fn agent_of(seat: &CouncilSeat) -> Provider {
-    seat.resolved_agent()
-        .map_or(Provider::Claude, |(provider, ..)| provider)
-}
-
-fn on_account<'a>(
-    account: Option<IdentityKey>,
-    seat: CouncilSeat,
-    stored: impl Iterator<Item = &'a CouncilSeat>,
-) -> CouncilSeat {
-    let account = account.filter(|account| {
-        let mut agents = stored
-            .filter(|held| held.account.as_ref() == Some(account))
-            .map(agent_of)
-            .peekable();
-        agents.peek().is_none() || agents.any(|agent| agent == agent_of(&seat))
-    });
-    CouncilSeat { account, ..seat }
-}
-
-fn refuse_an_older_page<'a>(
-    who: Who,
-    mut stored: impl Iterator<Item = &'a CouncilSeat>,
-    mut sent: impl Iterator<Item = &'a Value>,
-) -> Result<(), ApiError> {
-    let leaves_out = |entry: &Value| {
-        entry
-            .as_object()
-            .is_some_and(|entry| !entry.contains_key("account"))
-    };
-    if stored.any(|held| held.account.is_some()) && sent.any(leaves_out) {
-        let list = who.list();
-        return Err(unprocessable_field(
-            format!("These {list} changed in a newer version of this page. Reload it."),
-            list,
-        ));
-    }
-    Ok(())
-}
-
 fn read_listed(
     who: Who,
     name: &str,
@@ -497,8 +425,6 @@ fn read_list(
             "seats",
         ));
     }
-    let stored_seats = || stored.seats().iter().map(|held| &held.seat);
-    refuse_an_older_page(Who::Seat, stored_seats(), entries.iter())?;
     let mut held: Vec<(CouncilLens, Vec<&CouncilSeat>)> = Vec::new();
     for entry in stored.seats() {
         match held.iter_mut().find(|(lens, _)| *lens == entry.lens) {
@@ -516,14 +442,13 @@ fn read_list(
         };
         let mut entry = entry.clone();
         let lens = read_lens(&name, entry.remove("lens").as_ref(), stored)?;
-        let account = take_account(&name, &mut entry)?;
+        entry.remove("account");
         let mut none = Vec::new();
         let held = held
             .iter_mut()
             .find(|(held, _)| *held == lens)
             .map_or(&mut none, |(_, seats)| seats);
         let seat = read_listed(Who::Seat, &name, entry, held, open)?;
-        let seat = on_account(account, seat, stored_seats());
         seats.push(LensSeat { lens, seat });
     }
     Ok(CouncilSettings::of(seats))
@@ -544,7 +469,6 @@ fn read_members(
             ));
         }
     };
-    refuse_an_older_page(Who::Member, stored.members.iter(), entries.iter())?;
     let mut held: Vec<&CouncilSeat> = stored.members.iter().collect();
     let mut members = Vec::with_capacity(entries.len());
     for (at, entry) in entries.iter().enumerate() {
@@ -555,9 +479,8 @@ fn read_members(
             )));
         };
         let mut entry = entry.clone();
-        let account = take_account(&name, &mut entry)?;
-        let member = read_listed(Who::Member, &name, entry, &mut held, open)?;
-        members.push(on_account(account, member, stored.members.iter()));
+        entry.remove("account");
+        members.push(read_listed(Who::Member, &name, entry, &mut held, open)?);
     }
     Ok(members)
 }
@@ -589,25 +512,20 @@ fn read_each_lens(
             )));
         }
     }
-    let stored_seats = || stored.seats().iter().map(|held| &held.seat);
-    let entries = CouncilLens::ALL.iter().map(|lens| &sent[lens.as_str()]);
-    refuse_an_older_page(Who::Seat, stored_seats(), entries)?;
     let none = CouncilSeat::default();
     let mut seats = Vec::new();
     for lens in CouncilLens::ALL {
         let name = lens.as_str();
         let mut entry = sent[name].clone();
-        let account = match &mut entry {
-            Value::Object(entry) => take_account(name, entry)?,
-            _ => None,
-        };
+        if let Value::Object(entry) = &mut entry {
+            entry.remove("account");
+        }
         let held = stored
             .seats()
             .iter()
             .find(|held| held.lens == lens)
             .map_or(&none, |held| &held.seat);
         let seat = read_seat(name, &entry, held, open)?;
-        let seat = on_account(account, seat, stored_seats());
         seats.push(LensSeat { lens, seat });
     }
     Ok(CouncilSettings::of(seats))
@@ -948,7 +866,6 @@ mod tests {
                             codex: None,
                             model: Some("opus".into()),
                             effort: Some("xhigh".into()),
-                            account: None,
                         }
                     )
                     .with(
@@ -958,7 +875,6 @@ mod tests {
                             codex: None,
                             model: None,
                             effort: Some("low".into()),
-                            account: None,
                         }
                     )
                     .with(
@@ -980,7 +896,6 @@ mod tests {
                     codex: None,
                     model: Some("opus".into()),
                     effort: None,
-                    account: None,
                 },
             ));
             let (status, answer) = served.post(&whole()).await;
@@ -1026,7 +941,6 @@ mod tests {
                 }),
                 model: Some("opus".into()),
                 effort: None,
-                account: None,
             }
         }
 
@@ -1059,7 +973,6 @@ mod tests {
                     codex: None,
                     model: Some("sonnet".into()),
                     effort: None,
-                    account: None,
                 }
             );
         }
@@ -1189,7 +1102,6 @@ mod tests {
                     codex: None,
                     model: Some("opus".into()),
                     effort: Some("high".into()),
-                    account: None,
                 },
             ));
             let mut body = whole();
@@ -1210,7 +1122,6 @@ mod tests {
                         codex: None,
                         model: Some("sonnet".into()),
                         effort: None,
-                        account: None,
                     }
                 )
             );
@@ -1266,7 +1177,6 @@ mod tests {
                     codex: None,
                     model: None,
                     effort: Some("ultra".into()),
-                    account: None,
                 },
             ));
             let mut body = whole();
