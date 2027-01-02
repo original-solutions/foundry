@@ -54,7 +54,7 @@ Exit criterion, over two weeks on Tom's fleet:
 | DA7 | Pause | While **Run the Director** is off, every action is refused with `The Director is paused.` It still answers |
 | DA8 | The same rules as a person's press | An action goes through the code the card's button uses, with its checks. The Director gets no way past a refusal: it reports it |
 | DA9 | A result that is lost | Each action is a record, written before it is tried, with one of `asked`, `done`, `refused` or `unknown`. A coordinator that takes over looks for the effect first: a comment by its marker, a label, a run's next attempt, a session's prompt count. It never repeats an action it cannot check. That one is `unknown` and the thread says so |
-| DA10 | Results reach the Director | The next turn's files hold each action and its result. When every action of a reply has a result and one was refused or unknown, the Director gets one more turn, so it can report or ask. That turn can take no action, unless it carries a council's decision (DA18) |
+| DA10 | Results reach the Director | The next turn's files hold each action and its result. When every action of a reply has a result and one was refused or unknown, the Director gets one more turn, so it can report or ask. That turn can take no action, also when the results are those of a council's decision. Only the separate turn that comes first after a decision can act (DA18) |
 
 ### The actions
 
