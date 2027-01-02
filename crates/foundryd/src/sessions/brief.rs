@@ -7,9 +7,11 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use foundry_proto::factory::Provider;
 use serde::Serialize;
 
 use super::state::Hook;
+use super::turns::hide_each;
 use crate::secrets::{Hider, Secrets, hide_with, redact};
 use crate::tail::plain;
 
@@ -46,6 +48,8 @@ pub struct Brief {
     /// the briefs of a busy fleet stay small.
     #[serde(skip)]
     pub trail: VecDeque<Mark>,
+    #[serde(skip)]
+    turn_goes_on: bool,
 }
 
 /// One step on a session's trail, and when its hook arrived, in milliseconds since the Unix
@@ -126,7 +130,7 @@ impl Known {
     }
 
     fn hide_or_say_why(&self, text: &str) -> String {
-        let text = live_hidden(&plain(&newlines(text)), &self.live);
+        let text = hide_each(&plain(&newlines(text)), &self.live, HIDDEN);
         tokens_hidden(&hide_with(self.stored.as_deref(), &text))
     }
 
@@ -144,19 +148,13 @@ impl Mark {
     }
 
     pub(super) fn hidden_again(mut self, live: &[String]) -> Self {
-        let hide = |text: &mut String| *text = tokens_hidden(&live_hidden(text, live));
+        let hide = |text: &mut String| *text = tokens_hidden(&hide_each(text, live, HIDDEN));
         hide(&mut self.text);
         for text in [&mut self.tool, &mut self.error, &mut self.said] {
             text.iter_mut().for_each(hide);
         }
         self
     }
-}
-
-fn live_hidden(text: &str, live: &[String]) -> String {
-    live.iter()
-        .filter(|secret| !secret.is_empty())
-        .fold(text.to_owned(), |text, secret| text.replace(secret, HIDDEN))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -194,10 +192,17 @@ impl Brief {
             now: self.now.clone(),
             said: self.said.clone(),
             trail: VecDeque::new(),
+            turn_goes_on: false,
         }
     }
 
-    pub fn note(&mut self, payload: &serde_json::Value, known: &Known, at: u64) -> Noted {
+    pub fn note(
+        &mut self,
+        provider: Provider,
+        payload: &serde_json::Value,
+        known: &Known,
+        at: u64,
+    ) -> Noted {
         if is_a_failure(payload) {
             return self.failed(payload, known);
         }
@@ -219,6 +224,7 @@ impl Brief {
                 self.title = None;
                 self.now = None;
                 self.said = None;
+                self.turn_goes_on = false;
                 None
             }
             Hook::UserPromptSubmit => {
@@ -264,11 +270,11 @@ impl Brief {
             _ => None,
         };
         if let Some(Step { kind, text, tool }) = taken {
-            let turn_goes_on = match kind {
-                StepKind::Done => Hook::from_payload(payload) == Some(Hook::StopAwaitingBackground),
-                StepKind::Prompt => self.waits_for_a_background_agent(),
-                _ => false,
-            };
+            if kind == StepKind::Done {
+                self.turn_goes_on = provider.is_claude()
+                    && Hook::from_payload(payload) == Some(Hook::StopAwaitingBackground);
+            }
+            let turn_goes_on = self.turn_goes_on;
             if self.trail.len() == TRAIL_LONGEST {
                 self.trail.pop_front();
             }
@@ -289,11 +295,6 @@ impl Brief {
             });
         }
         Noted::Counts
-    }
-
-    fn waits_for_a_background_agent(&self) -> bool {
-        let newest = self.trail.iter().rev().find(|mark| mark.bounds_a_turn());
-        newest.is_some_and(|mark| mark.turn_goes_on)
     }
 
     fn failed(&mut self, payload: &serde_json::Value, known: &Known) -> Noted {
@@ -400,7 +401,7 @@ fn tool(payload: &serde_json::Value) -> String {
         .get("tool_input")
         .and_then(|input| acts_on(name, input))
         .map(|on| match name {
-            "Bash" | "run_terminal_command" => format!("$ {on}"),
+            name if runs_a_command(name) => format!("$ {on}"),
             "Grep" | "Glob" => format!("{name} {on}"),
             "WebFetch" => format!("Fetch {on}"),
             "WebSearch" => format!("Search {on}"),
@@ -416,7 +417,7 @@ fn tool(payload: &serde_json::Value) -> String {
 pub(super) fn acts_on<'a>(name: &str, input: &'a serde_json::Value) -> Option<&'a str> {
     let field = |key: &str| input.get(key).and_then(|v| v.as_str());
     match name {
-        "Bash" | "run_terminal_command" => field("command"),
+        name if runs_a_command(name) => field("command"),
         "Grep" | "Glob" => field("pattern"),
         "WebFetch" => field("url"),
         "WebSearch" => field("query"),
@@ -507,7 +508,7 @@ mod tests {
     fn noted(payloads: &[serde_json::Value]) -> Brief {
         let mut brief = Brief::default();
         for p in payloads {
-            brief.note(p, &Known::of(&["sk-gateway"]), 0);
+            brief.note(Provider::Claude, p, &Known::of(&["sk-gateway"]), 0);
         }
         brief
     }
@@ -763,7 +764,7 @@ mod tests {
             prompt("thanks"),
         ];
         for (at, p) in payloads.iter().enumerate() {
-            brief.note(p, &Known::of(&[]), 1000 + at as u64);
+            brief.note(Provider::Claude, p, &Known::of(&[]), 1000 + at as u64);
         }
         assert_eq!(
             trail(&brief),
@@ -783,10 +784,16 @@ mod tests {
     #[test]
     fn the_trail_hides_secrets_and_keeps_only_the_newest_steps() {
         let mut brief = Brief::default();
-        brief.note(&prompt("use sk-gateway"), &Known::of(&["sk-gateway"]), 0);
+        brief.note(
+            Provider::Claude,
+            &prompt("use sk-gateway"),
+            &Known::of(&["sk-gateway"]),
+            0,
+        );
         assert_eq!(trail(&brief), [(StepKind::Prompt, "use •••")]);
         for n in 0..TRAIL_LONGEST {
             brief.note(
+                Provider::Claude,
                 &tool_use("Bash", json!({"command": format!("echo {n}")})),
                 &Known::of(&[]),
                 0,
@@ -925,7 +932,7 @@ mod tests {
         }
 
         fn note(brief: &mut Brief, payload: &Value) -> Noted {
-            brief.note(payload, &Known::of(&["sk-gateway"]), 0)
+            brief.note(Provider::Claude, payload, &Known::of(&["sk-gateway"]), 0)
         }
 
         #[test]
@@ -1096,6 +1103,7 @@ mod tests {
             let paused = || ends("Stop", "running");
             let ended = || ends("Stop", "completed");
             let one = || starts("one", "x");
+            let cleared = || json!({"hook_event_name": "SessionStart", "source": "clear"});
             for (hooks, noted_as) in [
                 (vec![one(), paused()], Noted::Counts),
                 (vec![one(), ended()], Noted::OnlyMarks),
@@ -1104,12 +1112,39 @@ mod tests {
                 (vec![paused(), one(), notice(), notice()], Noted::Counts),
                 (vec![paused(), one(), notice(), ended()], Noted::OnlyMarks),
                 (vec![ended(), one(), prompt("next")], Noted::OnlyMarks),
+                (
+                    vec![paused(), cleared(), one(), prompt("next")],
+                    Noted::OnlyMarks,
+                ),
             ] {
                 let mut brief = noted(&[vec![prompt("go")], hooks.clone()].concat());
                 let failure = fails("one", "Bash", "Exit code 1");
                 assert_eq!(note(&mut brief, &failure), noted_as, "{hooks:?}");
                 let step = brief.trail.iter().find(|mark| mark.kind == StepKind::Tool);
                 assert_eq!(step.unwrap().outcome, Some(StepOutcome::Failed));
+            }
+        }
+
+        #[test]
+        fn a_turn_still_goes_on_when_its_pause_left_the_trail() {
+            let mut hooks = vec![prompt("go"), ends("Stop", "running")];
+            hooks.extend((0..TRAIL_LONGEST).map(|at| starts(&format!("call {at}"), "y")));
+            hooks.extend([starts("one", "x"), prompt("<task-notification>")]);
+            let mut brief = noted(&hooks);
+            assert!(brief.trail.iter().all(|mark| mark.kind != StepKind::Done));
+            let failure = fails("one", "Bash", "Exit code 1");
+            assert_eq!(note(&mut brief, &failure), Noted::Counts);
+        }
+
+        #[test]
+        fn only_claude_pauses_a_turn_for_a_background_agent() {
+            for provider in [Provider::Grok, Provider::Codex, Provider::Antigravity] {
+                let mut brief = noted(&[prompt("go"), starts("one", "x")]);
+                let known = Known::of(&[]);
+                brief.note(provider, &ends("StopFailure", "running"), &known, 0);
+                assert_eq!(brief.trail[2].outcome, Some(StepOutcome::Failed));
+                let late = brief.note(provider, &fails("one", "Bash", ""), &known, 0);
+                assert_eq!(late, Noted::OnlyMarks, "{provider:?}");
             }
         }
 
@@ -1216,7 +1251,7 @@ mod tests {
                 json!({"hook_event_name": "Notification", "message": text}),
                 stop(text),
             ] {
-                brief.note(&payload, &known, 0);
+                brief.note(Provider::Claude, &payload, &known, 0);
             }
             let hidden = "a *** b ••• c";
             assert_eq!(brief.title.as_deref(), Some(hidden));
@@ -1241,9 +1276,10 @@ mod tests {
             };
             let error = format!("stored pass word{}", "x ".repeat(495));
             let mut brief = Brief::default();
-            brief.note(&starts("one", "x"), &known, 0);
-            brief.note(&fails("one", "Bash", &error), &known, 0);
+            brief.note(Provider::Claude, &starts("one", "x"), &known, 0);
+            brief.note(Provider::Claude, &fails("one", "Bash", &error), &known, 0);
             brief.note(
+                Provider::Claude,
                 &stop(&format!("{}stored pass word", "x ".repeat(1995))),
                 &known,
                 0,
@@ -1265,7 +1301,7 @@ mod tests {
                 fails("one", "Bash", "Exit code 4\nstored-pass"),
                 stop("stored-pass"),
             ] {
-                brief.note(&payload, &known, 0);
+                brief.note(Provider::Claude, &payload, &known, 0);
             }
             let placeholder = "[hidden: the secret store could not be read]";
             assert_eq!(
@@ -1279,7 +1315,12 @@ mod tests {
             );
             assert!(!format!("{brief:?}").contains("stored-pass"));
             assert_eq!(brief.title, None);
-            brief.note(&prompt("fix the build"), &Known::of(&[]), 0);
+            brief.note(
+                Provider::Claude,
+                &prompt("fix the build"),
+                &Known::of(&[]),
+                0,
+            );
             assert_eq!(brief.title.as_deref(), Some("fix the build"));
         }
 

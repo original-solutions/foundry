@@ -2120,7 +2120,7 @@ fn note_for(
         && Hook::from_codex_payload(payload) == Some(Hook::Stop)
         && payload["last_assistant_message"].is_null();
     let kept = silent_stop.then(|| brief.said.take());
-    let noted = brief.note(payload, known, at);
+    let noted = brief.note(provider, payload, known, at);
     if let Some(said) = kept {
         brief.said = said;
     }

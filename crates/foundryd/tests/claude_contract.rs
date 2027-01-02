@@ -8027,7 +8027,13 @@ mod readable_steps {
             let empty = FileSecrets::new(self.folder.join("no-secrets.json"));
             let mut brief = Brief::default();
             for (at, payload) in self.posted.all()[from..].iter().enumerate() {
-                brief.note(payload, &Known::read(Vec::new(), Some(&empty)), at as u64);
+                let known = Known::read(Vec::new(), Some(&empty));
+                brief.note(
+                    foundry_proto::factory::Provider::Claude,
+                    payload,
+                    &known,
+                    at as u64,
+                );
             }
             brief
         }

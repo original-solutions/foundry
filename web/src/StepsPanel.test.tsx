@@ -373,6 +373,24 @@ describe("StepsPanel reading again", () => {
     }
   });
 
+  it("leaves a reader who scrolled up where they are when the newest step gains its error", async () => {
+    const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(500);
+    try {
+      const command: Mark = { kind: "tool", tool: "Bash", text: "$ npm test", at };
+      answer = () => json(200, { steps: [command] });
+      await watch(working);
+      const scroller = (await screen.findByText("npm test")).closest(".overflow-y-auto")!;
+      scroller.scrollTop = 100;
+      fireEvent.scroll(scroller);
+      answer = () => json(200, { steps: [{ ...command, outcome: "failed", code: 1, error: "1 failing" }] });
+      await wait(STEPS_EVERY + 100);
+      await screen.findByText("1 failing");
+      expect(scroller.scrollTop).toBe(100);
+    } finally {
+      height.mockRestore();
+    }
+  });
+
   it("does not read a waiting or stuck session on a timer, only when its state changes, under one entry", async () => {
     answer = () => json(200, { steps: trail });
     const stuck: StepsOf = { ...session, glyph: "stuck", label: "Stuck" };

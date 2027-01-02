@@ -2036,6 +2036,67 @@ async fn a_hook_waits_for_a_stalled_secret_store_off_the_runtime_and_holds_up_no
     assert_eq!(f.state(waiting), Some(SessionState::Working));
 }
 
+#[tokio::test]
+async fn a_seats_read_is_answered_while_the_secret_store_is_stalled() {
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let gate = Arc::new(GatedStore {
+        inner: Mutex::new(None),
+        closed: std::sync::atomic::AtomicBool::new(false),
+        release: Mutex::new(release_rx),
+    });
+    let script = "- hook: {event: SessionStart}\n- wait_input\n";
+    let f = Fixture::build_gated(script, "fs", true, Some(gate.clone())).await;
+    let id = f.start().await;
+    f.until_state(id, SessionState::Idle).await;
+    {
+        let mut factory = lock(&f.sessions.inner.factory);
+        let owner = factory::MarkOwner::Director;
+        factory
+            .marks
+            .insert(id, factory::Mark { owner, kind: None });
+        let seat = factory::Seat::new(f.worktree.path().to_owned());
+        factory.seats.insert(id, seat);
+    }
+    let file = f.worktree.path().canonicalize().unwrap().join("notes.txt");
+    std::fs::write(&file, "notes").unwrap();
+    let read = serde_json::json!({
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Read",
+        "tool_use_id": "one",
+        "tool_input": {"file_path": file},
+        "cwd": f.worktree.path(),
+    });
+    let bearer = format!("Bearer {}", f.token(id));
+    let headers =
+        HeaderMap::from_iter([(axum::http::header::AUTHORIZATION, bearer.parse().unwrap())]);
+
+    gate.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let answer = hooks::hook(
+        State(f.sessions.inner.clone()),
+        ConnectInfo("127.0.0.1:40000".parse::<SocketAddr>().unwrap()),
+        UrlPath(id.to_string()),
+        headers,
+        Bytes::from(read.to_string()),
+    );
+    let answer = tokio::time::timeout(Duration::from_secs(20), answer).await;
+    let before = f.sessions.trail(id).unwrap().len();
+    gate.closed
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let _ = release_tx.send(());
+
+    let answer = answer.expect("the answer waited on the secret store");
+    assert_eq!(answer.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+    let body = String::from_utf8(body.unwrap().to_vec()).unwrap();
+    assert!(body.contains(r#""permissionDecision":"allow""#), "{body}");
+    assert_eq!(f.sessions.seat_reads_refused(id), 0);
+    assert_eq!(before, 0);
+    until("the read to be a step", || {
+        f.sessions.trail(id).unwrap().len() == 1
+    })
+    .await;
+}
+
 mod codex_hooks;
 
 pub(super) mod compile_queue;

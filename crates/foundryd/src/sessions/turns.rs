@@ -187,11 +187,12 @@ pub(super) fn question_file(folder: &Path) -> PathBuf {
 }
 
 /// `text` with each non-empty one of `secrets` hidden.
-pub(super) fn hide_each(text: &str, secrets: &[&str]) -> String {
+pub(super) fn hide_each(text: &str, secrets: &[impl AsRef<str>], hidden: &str) -> String {
     secrets
         .iter()
+        .map(AsRef::as_ref)
         .filter(|secret| !secret.is_empty())
-        .fold(text.to_owned(), |text, secret| text.replace(secret, HIDDEN))
+        .fold(text.to_owned(), |text, secret| text.replace(secret, hidden))
 }
 
 /// Writes `text` to `path`, whole or not at all: to `<path>.new` first, readable by this user
@@ -245,8 +246,7 @@ impl Hider {
         let Some(secrets) = &self.secrets else {
             return crate::secrets::HIDDEN_UNREADABLE.to_owned();
         };
-        let known: Vec<&str> = self.memory.iter().map(String::as_str).collect();
-        crate::secrets::hide_known(&hide_each(text, &known), secrets.as_ref())
+        crate::secrets::hide_known(&hide_each(text, &self.memory, HIDDEN), secrets.as_ref())
     }
 }
 
@@ -803,10 +803,10 @@ mod tests {
     fn hide_each_replaces_every_secret_and_skips_empty_ones() {
         let text = "key K1 and K2 and K1 again";
         assert_eq!(
-            hide_each(text, &["K1", "", "K2"]),
+            hide_each(text, &["K1", "", "K2"], HIDDEN),
             "key *** and *** and *** again"
         );
-        assert_eq!(hide_each(text, &[]), text);
+        assert_eq!(hide_each(text, &[""; 0], HIDDEN), text);
     }
 
     #[test]
