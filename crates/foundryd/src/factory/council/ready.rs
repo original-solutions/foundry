@@ -13,6 +13,7 @@ use crate::factory::placing::{
 };
 use crate::factory::worker::{CouncilSeatStart, FleetView, Target};
 use crate::sessions::account_choice;
+use crate::sessions::factory::CouncilStart;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wanted {
@@ -33,6 +34,15 @@ impl From<&CouncilSeat> for Wanted {
 
 impl From<&CouncilSeatStart> for Wanted {
     fn from(seat: &CouncilSeatStart) -> Self {
+        Self {
+            provider: seat.provider,
+            account: seat.account.clone(),
+        }
+    }
+}
+
+impl From<&CouncilStart> for Wanted {
+    fn from(seat: &CouncilStart) -> Self {
         Self {
             provider: seat.provider,
             account: seat.account.clone(),
@@ -72,11 +82,8 @@ pub fn told(absent: &CouncilAbsent) -> String {
 
 pub fn agent_name(provider: Provider) -> &'static str {
     match provider {
-        Provider::Claude => "Claude",
-        Provider::Codex => "Codex",
-        Provider::Grok => "Grok",
-        Provider::Antigravity => "Antigravity",
         Provider::Unknown => "An agent this version does not know",
+        known => crate::coordinator::agent_name(known),
     }
 }
 
@@ -146,6 +153,7 @@ pub fn can_run_now(
         .machines
         .iter()
         .filter(|listed| !paused.contains(&listed.id))
+        .filter(|listed| view.online(Target::Machine(listed.id)))
         .map(|listed| (listed.id, split_on(list, settings, view, listed.id)))
         .collect();
     let most = splits.iter().map(|(_, split)| split.ran.len()).max()?;
@@ -154,9 +162,15 @@ pub fn can_run_now(
         return None;
     }
     let signed_in_nowhere = |absent: &CouncilAbsent| {
-        splits
-            .iter()
-            .all(|(_, split)| split.absent.contains(absent))
+        let any = Wanted {
+            provider: absent.provider,
+            account: None,
+        };
+        splits.iter().all(|(id, _)| {
+            On::of(settings, view, *id).is_some_and(|on| {
+                on.missing(&any).is_some() && on.usable(absent.provider).next().is_none()
+            })
+        })
     };
     let reasons = distinct(best.absent.iter().map(|absent| {
         if absent.reason != NOT_SIGNED_IN {
@@ -206,6 +220,27 @@ pub fn not_ready(
     settings: &SharedSettings,
     view: &dyn FleetView,
 ) -> Option<String> {
+    no_machine(list, settings, view, |missing| {
+        missing.iter().any(Option::is_none)
+    })
+}
+
+pub fn not_all_ready(
+    list: &[Wanted],
+    settings: &SharedSettings,
+    view: &dyn FleetView,
+) -> Option<String> {
+    no_machine(list, settings, view, |missing| {
+        missing.iter().all(Option::is_none)
+    })
+}
+
+fn no_machine(
+    list: &[Wanted],
+    settings: &SharedSettings,
+    view: &dyn FleetView,
+    can_run: impl Fn(&[Option<String>]) -> bool,
+) -> Option<String> {
     let missing: Vec<(String, Vec<Option<String>>)> = settings
         .machines
         .iter()
@@ -221,10 +256,7 @@ pub fn not_ready(
             (settings.machine_name(listed.id), missing)
         })
         .collect();
-    if missing
-        .iter()
-        .any(|(_, missing)| missing.iter().any(Option::is_none))
-    {
+    if missing.iter().any(|(_, missing)| can_run(missing)) {
         return None;
     }
     let Some((_, first)) = missing.first() else {

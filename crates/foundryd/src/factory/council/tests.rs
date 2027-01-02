@@ -1607,6 +1607,7 @@ mod shadow_did_not_pass {
                     })
                     .to_vec(),
             ),
+            every_seat_ran: true,
             ci_attempt: Some(true),
             built_on_vims: Some(false),
             checks: Some(Vec::new()),

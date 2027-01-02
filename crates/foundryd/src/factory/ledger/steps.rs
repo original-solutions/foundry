@@ -9,7 +9,6 @@ use foundry_proto::director_thread::CouncilAbsent;
 use foundry_proto::factory::{Provider, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, SessionId};
 use foundry_proto::settings::{CouncilLens, skill_name_ok};
-use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::factory::council::{Risk, Win};
@@ -442,26 +441,6 @@ const COUNCIL_REVIEWER: &str = "council";
 
 const GATE_REVIEWER: &str = "review-gate";
 
-#[derive(Serialize)]
-struct SomeSeats<'a> {
-    seats: &'a [CouncilSeatStart],
-    missing: &'a [CouncilAbsent],
-}
-
-fn seats_of(json: &str) -> Option<(Vec<CouncilSeatStart>, Vec<CouncilAbsent>)> {
-    #[derive(Deserialize)]
-    struct Held {
-        seats: Vec<CouncilSeatStart>,
-        missing: Vec<CouncilAbsent>,
-    }
-
-    if let Ok(seats) = serde_json::from_str(json) {
-        return Some((seats, Vec::new()));
-    }
-    let held: Held = serde_json::from_str(json).ok()?;
-    (!held.missing.is_empty()).then_some((held.seats, held.missing))
-}
-
 fn canonical_machine(text: &str) -> Option<MachineId> {
     let machine = MachineId(Uuid::parse_str(text).ok()?);
     (machine.to_string() == text).then_some(machine)
@@ -779,6 +758,10 @@ pub enum Step {
         kind: CouncilKind,
         k: u32,
         seats: Vec<CouncilSeatStart>,
+    },
+    CouncilMissing {
+        kind: CouncilKind,
+        k: u32,
         missing: Vec<CouncilAbsent>,
     },
     CouncilBase {
@@ -2114,7 +2097,7 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("council-seats", Some(rest)) => {
             let (kind, rest) = rest.split_once(' ')?;
             let (k, json) = rest.split_once(' ')?;
-            let (seats, missing) = seats_of(json)?;
+            let seats: Vec<CouncilSeatStart> = serde_json::from_str(json).ok()?;
             if seats.is_empty() || !seats.iter().all(CouncilSeatStart::knows_its_lens) {
                 return None;
             }
@@ -2122,7 +2105,15 @@ fn parse_gate(text: &str) -> Option<Step> {
                 kind: CouncilKind::parse(kind)?,
                 k: canonical(k)?,
                 seats,
-                missing,
+            })
+        }
+        ("council-missing", Some(rest)) => {
+            let (kind, rest) = rest.split_once(' ')?;
+            let (k, json) = rest.split_once(' ')?;
+            Some(Step::CouncilMissing {
+                kind: CouncilKind::parse(kind)?,
+                k: canonical(k)?,
+                missing: serde_json::from_str(json).ok()?,
             })
         }
         ("council-base", Some(rest)) => {
@@ -2969,18 +2960,13 @@ impl fmt::Display for Step {
                 f,
                 "council-requested {attempt} {k} {head} {target} {workspace} {review}"
             ),
-            Step::CouncilSeats {
-                kind,
-                k,
-                seats,
-                missing,
-            } => {
-                let json = match missing.is_empty() {
-                    true => serde_json::to_string(seats),
-                    false => serde_json::to_string(&SomeSeats { seats, missing }),
-                }
-                .map_err(|_| fmt::Error)?;
+            Step::CouncilSeats { kind, k, seats } => {
+                let json = serde_json::to_string(seats).map_err(|_| fmt::Error)?;
                 write!(f, "council-seats {kind} {k} {json}")
+            }
+            Step::CouncilMissing { kind, k, missing } => {
+                let json = serde_json::to_string(missing).map_err(|_| fmt::Error)?;
+                write!(f, "council-missing {kind} {k} {json}")
             }
             Step::CouncilBase { k, base } => write!(f, "council-base {k} {base}"),
             Step::CouncilStarted { k } => write!(f, "council-started {k}"),
@@ -3178,6 +3164,8 @@ impl RoundKind {
 #[cfg(not(macos_check))]
 mod tests {
     mod typed {
+        use foundry_proto::director_thread::CouncilAbsent;
+
         use super::super::{
             CouncilEnd, CouncilKind, CouncilSeatEnd, CouncilSettle, CouncilSite, MergeHeld,
             QueuedKind, ReadResult, RoundKind, Step,
@@ -3334,6 +3322,7 @@ mod tests {
                 Step::CouncilSaved { .. } => "CouncilSaved",
                 Step::CouncilRequested { .. } => "CouncilRequested",
                 Step::CouncilSeats { .. } => "CouncilSeats",
+                Step::CouncilMissing { .. } => "CouncilMissing",
                 Step::CouncilBase { .. } => "CouncilBase",
                 Step::CouncilStarted { .. } => "CouncilStarted",
                 Step::CouncilEnded { .. } => "CouncilEnded",
@@ -3373,7 +3362,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 143);
+            assert_eq!(distinct.len(), 144);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -3522,7 +3511,14 @@ mod tests {
                             added: None,
                         },
                     ],
-                    missing: Vec::new(),
+                },
+                Step::CouncilMissing {
+                    kind: CouncilKind::Review,
+                    k: 2,
+                    missing: vec![CouncilAbsent {
+                        provider: Provider::Grok,
+                        reason: "not signed in".into(),
+                    }],
                 },
                 Step::CouncilBase {
                     k: 3,
@@ -4111,7 +4107,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 143);
+            assert_eq!(named.len(), 144);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -5162,6 +5158,7 @@ mod tests {
                             | Step::CouncilSaved { .. }
                             | Step::CouncilRequested { .. }
                             | Step::CouncilSeats { .. }
+                            | Step::CouncilMissing { .. }
                             | Step::CouncilBase { .. }
                             | Step::CouncilStarted { .. }
                             | Step::CouncilEnded { .. }
@@ -7030,6 +7027,7 @@ pub(crate) mod council_forms {
         "CouncilSaved",
         "CouncilRequested",
         "CouncilSeats",
+        "CouncilMissing",
         "CouncilBase",
         "CouncilStarted",
         "CouncilEnded",
@@ -7072,8 +7070,13 @@ pub(crate) mod council_forms {
             r#"council-seats shadow 1 [{"lens":"intent","model":"opus","effort":"high"}]"#,
         ),
         (
-            "CouncilSeats",
-            r#"council-seats review 2 {"seats":[{"lens":"intent","model":"opus","effort":"high"}],"missing":[{"provider":"grok","reason":"not signed in"}]}"#,
+            "CouncilMissing",
+            r#"council-missing review 2 [{"provider":"grok","reason":"not signed in"}]"#,
+        ),
+        ("CouncilMissing", r#"council-missing shadow 1 []"#),
+        (
+            "CouncilMissing",
+            r#"council-missing review 2 [{"provider":"codex","reason":"At limit"},{"provider":"grok","reason":"not signed in"}]"#,
         ),
         (
             "CouncilBase",
@@ -7254,11 +7257,15 @@ pub(crate) mod council_forms {
         ("CouncilSeats", r#"council-seats review 2 []"#),
         (
             "CouncilSeats",
-            r#"council-seats review 2 {"seats":[],"missing":[{"provider":"grok","reason":"not signed in"}]}"#,
+            r#"council-seats review 2 {"seats":[{"lens":"intent","model":"opus","effort":"high"}],"missing":[{"provider":"grok","reason":"not signed in"}]}"#,
         ),
+        ("CouncilMissing", r#"council-missing 2 []"#),
+        ("CouncilMissing", r#"council-missing other 2 []"#),
+        ("CouncilMissing", r#"council-missing review 02 []"#),
+        ("CouncilMissing", r#"council-missing review 2"#),
         (
-            "CouncilSeats",
-            r#"council-seats review 2 {"seats":[{"lens":"intent","model":"opus","effort":"high"}],"missing":[]}"#,
+            "CouncilMissing",
+            r#"council-missing review 2 [{"provider":"grok"}]"#,
         ),
         (
             "CouncilSeats",

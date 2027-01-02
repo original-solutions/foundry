@@ -141,6 +141,7 @@ pub(crate) fn not_heard(machine: &str) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub struct For<'a> {
     login: &'a str,
+    other_logins: &'a [String],
     tokenless: bool,
     allowed: Option<BTreeSet<MachineId>>,
     heard: Option<ProjectId>,
@@ -149,6 +150,7 @@ pub struct For<'a> {
     grok_seats: Option<&'a SharedSettings>,
     antigravity_seats: Option<&'a SharedSettings>,
     council: Option<(&'a SharedSettings, Vec<Wanted>)>,
+    every_seat: bool,
     codex_build: Option<&'a SharedSettings>,
     builder: &'a str,
     floor: Floor,
@@ -158,6 +160,7 @@ impl<'a> For<'a> {
     pub fn any(login: &'a str) -> Self {
         For {
             login,
+            other_logins: &[],
             tokenless: false,
             allowed: None,
             heard: None,
@@ -166,6 +169,7 @@ impl<'a> For<'a> {
             grok_seats: None,
             antigravity_seats: None,
             council: None,
+            every_seat: false,
             codex_build: None,
             builder: "",
             floor: Floor::Any,
@@ -208,6 +212,20 @@ impl<'a> For<'a> {
         For {
             council: Some((settings, seats)),
             ..self.seats_on(settings, &providers)
+        }
+    }
+
+    pub fn with_every_seat(self) -> Self {
+        For {
+            every_seat: true,
+            ..self
+        }
+    }
+
+    pub fn or_logins(self, other_logins: &'a [String]) -> Self {
+        For {
+            other_logins,
+            ..self
         }
     }
 
@@ -265,10 +283,18 @@ impl<'a> For<'a> {
         }
         if let Some((settings, seats)) = &self.council {
             let split = ready::split_on(seats, settings, view, machine);
-            if seats.is_empty() || !split.ran.is_empty() {
+            let enough = match self.every_seat {
+                true => split.absent.is_empty(),
+                false => seats.is_empty() || !split.ran.is_empty(),
+            };
+            if enough {
                 return NotHeld::default();
             }
             let missing = ready::missing_on(seats, settings, view, machine);
+            if self.every_seat {
+                let at_limit = ready::at_limit_on(seats, settings, view, machine);
+                return NotHeld { missing, at_limit };
+            }
             if !split.waits {
                 return missing.into();
             }
@@ -1175,6 +1201,12 @@ fn no_token(held: &MachineHeld, speaks: Option<u16>, login: &str) -> Option<Stri
         .map(|why| format!("no token for {login} in that letter case: {why}"))
 }
 
+fn no_token_of(held: &MachineHeld, speaks: Option<u16>, who: &For<'_>) -> Vec<String> {
+    let logins = std::iter::once(who.login).chain(who.other_logins.iter().map(String::as_str));
+    let reasons: Option<Vec<String>> = logins.map(|login| no_token(held, speaks, login)).collect();
+    distinct(reasons.unwrap_or_default())
+}
+
 fn cannot_build_with(held: &MachineHeld, speaks: Option<u16>, builder: &str) -> Option<String> {
     if builder.is_empty() {
         return (!held.skill).then(|| NO_FACTORY_BUILD.to_owned());
@@ -1236,7 +1268,7 @@ fn not_held(
     need: Need,
 ) -> Option<NotHeld> {
     let target = Target::Machine(machine);
-    let (held, speaks, login) = (view.held(target), view.protocol(target), who.login);
+    let (held, speaks) = (view.held(target), view.protocol(target));
     if let Need::Thread { .. } = need {
         let why: Vec<String> = [
             below(speaks, SANDBOX_SINCE, "SANDBOX_SINCE"),
@@ -1254,7 +1286,7 @@ fn not_held(
     };
     let mut why = Vec::new();
     if !who.tokenless {
-        why.extend(no_token(held, speaks, login));
+        why.extend(no_token_of(held, speaks, who));
     }
     if need != Need::Gate {
         why.extend(below(speaks, SANDBOX_SINCE, "SANDBOX_SINCE"));
@@ -4648,6 +4680,26 @@ mod tests {
                             .any(|said| said == "a: can run 3 of 4, and a busy machine can run 4"),
                         "{refused:?}"
                     );
+                }
+            }
+
+            #[test]
+            fn recorded_seats_wait_for_the_machine_that_runs_them_all() {
+                let offline = Worker {
+                    online: false,
+                    ..runs(4)
+                };
+                let seats = FOUR.map(seat_on);
+                for (all, chosen) in [(offline, None), (runs(4), Some(1))] {
+                    let (ids, settings, view) = fleet(&[runs(3), all]);
+                    for need in [Need::Council, Need::Shadow] {
+                        let who = For::project(LOGIN, &settings, ProjectId::random())
+                            .ready_for(&settings, ready::wanted(&seats))
+                            .with_every_seat();
+                        let placed =
+                            place_check(&view, &settings, who, need, &|_| 0, &ForGates::default());
+                        assert_eq!(placed.ok(), chosen.map(|at: usize| ids[at]), "{need:?}");
+                    }
                 }
             }
 

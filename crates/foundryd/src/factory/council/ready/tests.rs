@@ -933,6 +933,47 @@ mod available_entries {
             Some("1 of 3 members can run now. Grok: no machine is signed in.")
         );
     }
+
+    #[test]
+    fn the_notice_does_not_count_an_offline_machine() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", behind_a_gateway(vec![can(Provider::Grok)]));
+        fleet.account(mac, Provider::Grok, "grok@b.dev", AccountStatus::Ready);
+        fleet.machine("vps", behind_a_gateway(vec![can(Provider::Grok)]));
+        let list = [claude("opus"), grok()];
+        assert_eq!(fleet.notice(&list), None);
+        fleet.machines[0].2 = false;
+        assert_eq!(
+            fleet.notice(&list).as_deref(),
+            Some("1 of 2 members can run now. Grok: no machine is signed in.")
+        );
+    }
+
+    #[test]
+    fn a_machine_without_the_agent_does_not_hide_that_none_is_signed_in() {
+        let mut fleet = Fleet::new();
+        fleet.machine("mac", behind_a_gateway(vec![can(Provider::Grok)]));
+        fleet.machine("vps", runs(Vec::new()));
+        assert_eq!(
+            fleet.notice(&[claude("opus"), grok()]).as_deref(),
+            Some("1 of 2 members can run now. Grok: no machine is signed in.")
+        );
+    }
+
+    #[test]
+    fn recorded_seats_are_ready_only_where_one_machine_runs_them_all() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", behind_a_gateway(vec![can(Provider::Grok)]));
+        let list = wanted(&[claude("opus"), grok()]);
+        assert_eq!(not_ready(&list, &fleet.settings, &fleet.view()), None);
+        let why = not_all_ready(&list, &fleet.settings, &fleet.view());
+        assert!(
+            why.as_deref().is_some_and(|why| why.contains("Grok")),
+            "{why:?}"
+        );
+        fleet.account(mac, Provider::Grok, "grok@b.dev", AccountStatus::Ready);
+        assert_eq!(not_all_ready(&list, &fleet.settings, &fleet.view()), None);
+    }
 }
 
 mod a_plan_needs_a_worker_that_takes_it {

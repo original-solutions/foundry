@@ -528,6 +528,7 @@ pub(super) struct CouncilPass {
     pub(super) in_ci: bool,
     pub(super) needs_person: Option<u32>,
     pub(super) end: CouncilEnd,
+    pub(super) every_seat_ran: bool,
     pub(super) posted_ms: u64,
 }
 
@@ -561,6 +562,7 @@ pub(super) fn council_pass(events: &[RunEvent]) -> Option<CouncilPass> {
         in_ci: log.is_ci(pass.attempt),
         needs_person: log.needing_a_person(pass.attempt, &pass.sha),
         end: council.end.clone()?,
+        every_seat_ran: council.missing.is_empty(),
         base: base?,
         posted_ms: posted_ms?,
         head: pass.sha,
@@ -1974,6 +1976,10 @@ impl Log {
                 kind: CouncilKind::Shadow,
                 ..
             }
+            | Step::CouncilMissing {
+                kind: CouncilKind::Shadow,
+                ..
+            }
             | Step::CommentsUnreadFrom { .. }
             | Step::CommentRefused { .. }
             | Step::CommentDropped { .. }
@@ -2096,10 +2102,17 @@ impl Log {
                 kind: CouncilKind::Review,
                 k,
                 seats,
-                missing,
             } => {
                 if let Some(council) = self.req(Some(k)).and_then(|req| req.council.as_mut()) {
                     council.seats = Some(seats);
+                }
+            }
+            Step::CouncilMissing {
+                kind: CouncilKind::Review,
+                k,
+                missing,
+            } => {
+                if let Some(council) = self.req(Some(k)).and_then(|req| req.council.as_mut()) {
                     council.missing = missing;
                 }
             }

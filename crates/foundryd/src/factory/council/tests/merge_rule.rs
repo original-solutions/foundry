@@ -101,6 +101,7 @@ fn all_hold() -> MergeFacts {
     MergeFacts {
         clean_pass: Some(true),
         seats: Some(one_per_lens(vec![seat(Win::High, Risk::Low); 3])),
+        every_seat_ran: true,
         ci_attempt: Some(true),
         built_on_vims: Some(false),
         checks: Some(vec![check("build", Some(CheckState::Green), true)]),
@@ -283,7 +284,19 @@ mod council_list {
             (vec![Intent], "No council seat had the correctness lens."),
         ] {
             failing(2, words, |f| f.seats = Some(sure(&lenses)));
+            failing(2, words, |f| {
+                f.seats = Some(sure(&lenses));
+                f.every_seat_ran = false;
+            });
         }
+    }
+
+    #[test]
+    fn a_listed_seat_that_did_not_run_keeps_it_for_a_person() {
+        failing(2, "a council seat did not run.", |f| {
+            f.seats = Some(sure(&CouncilLens::ALL));
+            f.every_seat_ran = false;
+        });
     }
 }
 

@@ -692,9 +692,9 @@ impl Gate<'_, '_> {
         })
     }
 
-    fn seats_on_record(req: &Req) -> Option<(&Vec<CouncilSeatStart>, &[CouncilAbsent])> {
+    fn seats_on_record(req: &Req) -> Option<(&[CouncilSeatStart], &[CouncilAbsent])> {
         let council = req.council.as_ref()?;
-        Some((council.seats.as_ref()?, &council.missing))
+        Some((council.seats.as_deref()?, &council.missing))
     }
 
     pub(super) fn waits_to_hear(&self, machine: MachineId) -> Result<Option<GateStep>, RunError> {
@@ -830,7 +830,7 @@ impl Gate<'_, '_> {
             return could_not(&reason);
         }
         let to_start = match Self::seats_on_record(req) {
-            Some((seats, missing)) => self.seats_settled(req, seats.clone(), missing.to_vec())?,
+            Some((seats, missing)) => self.seats_settled(req, seats.to_vec(), missing.to_vec())?,
             None => self.seats_that_can_run(req, ctx.council_seats(self.shared))?,
         };
         let (seats, missing) = match to_start {
@@ -950,7 +950,19 @@ impl Gate<'_, '_> {
         missing: Vec<CouncilAbsent>,
     ) -> Result<(), RunError> {
         let missing = self.ctx.missing_hidden(missing);
-        if Self::seats_on_record(req) == Some((&start.seats, &missing)) {
+        let council = req.council.as_ref();
+        if council.is_none_or(|council| council.missing != missing) {
+            self.write(
+                &Step::CouncilMissing {
+                    kind: CouncilKind::Review,
+                    k: req.k,
+                    missing,
+                },
+                "council-missing",
+                Some(req.attempt),
+            )?;
+        }
+        if council.and_then(|council| council.seats.as_ref()) == Some(&start.seats) {
             return Ok(());
         }
         self.write(
@@ -958,7 +970,6 @@ impl Gate<'_, '_> {
                 kind: CouncilKind::Review,
                 k: req.k,
                 seats: start.seats.clone(),
-                missing,
             },
             "council-seats",
             Some(req.attempt),
@@ -2323,13 +2334,28 @@ impl RunContext<'_> {
         shared: &SharedSettings,
         seats: &[CouncilSeatStart],
     ) -> Option<String> {
-        let heard = |listed: &foundry_proto::settings::Machine| {
-            self.view.held(Target::Machine(listed.id)).is_some()
-        };
-        if !shared.machines.is_empty() && !shared.machines.iter().any(heard) {
+        if self.fleet_unheard(shared) {
             return None;
         }
         ready::not_ready(&ready::wanted(seats), shared, self.view)
+    }
+
+    pub(in crate::factory::runs) fn recorded_seats_not_ready(
+        &self,
+        shared: &SharedSettings,
+        seats: &[CouncilSeatStart],
+    ) -> Option<String> {
+        if self.fleet_unheard(shared) {
+            return None;
+        }
+        ready::not_all_ready(&ready::wanted(seats), shared, self.view)
+    }
+
+    fn fleet_unheard(&self, shared: &SharedSettings) -> bool {
+        let heard = |listed: &foundry_proto::settings::Machine| {
+            self.view.held(Target::Machine(listed.id)).is_some()
+        };
+        !shared.machines.is_empty() && !shared.machines.iter().any(heard)
     }
 
     pub(in crate::factory::runs) fn council_said(

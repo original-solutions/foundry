@@ -88,13 +88,18 @@ async fn two_of_three_seats_pass_the_review() {
         .filter(|step| step.starts_with("council-seats "))
         .collect();
     assert_eq!(started.len(), 1, "{steps:?}");
-    let seats = started[0].splitn(4, ' ').nth(3).unwrap();
-    let seats: Value = serde_json::from_str(seats).unwrap();
+    let seats: Value = serde_json::from_str(started[0].splitn(4, ' ').nth(3).unwrap()).unwrap();
+    assert_eq!(seats.as_array().unwrap().len(), 2, "{seats}");
+    let missing: Vec<&String> = steps
+        .iter()
+        .filter(|step| step.starts_with("council-missing "))
+        .collect();
+    assert_eq!(missing.len(), 1, "{steps:?}");
+    let missing: Value = serde_json::from_str(missing[0].splitn(4, ' ').nth(3).unwrap()).unwrap();
     assert_eq!(
-        seats["missing"],
+        missing,
         json!([{"provider": "grok", "reason": "not signed in"}])
     );
-    assert_eq!(seats["seats"].as_array().unwrap().len(), 2, "{seats}");
 
     let saved = steps
         .iter()

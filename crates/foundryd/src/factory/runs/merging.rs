@@ -578,6 +578,7 @@ impl<'a> Merging<'a> {
         Ok(Some(MergeFacts {
             clean_pass: Some(pass.end.clean),
             seats: shadow::verdicts_given(&pass.end.seats),
+            every_seat_ran: pass.every_seat_ran,
             ci_attempt: Some(pass.in_ci),
             built_on_vims: Some(Target::claimed_host(machine.as_deref()) == Some(HostKind::Vims)),
             checks: proof.checks,

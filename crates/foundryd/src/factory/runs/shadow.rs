@@ -717,16 +717,25 @@ impl Driver<'_, '_> {
     fn launch(&self, shadow: &Shadow, pr: u64, seen: &Seen) -> Result<(), RunError> {
         let ctx = self.ctx;
         let poster = self.poster()?;
-        let recorded = seats_started(&ctx.ledger.read(&shadow.run)?, shadow.k);
+        let events = ctx.ledger.read(&shadow.run)?;
+        let recorded = seats_started(&events, shadow.k);
         let seats = recorded
             .clone()
             .unwrap_or_else(|| ctx.council_seats(self.shared));
-        if let Some(missing) = ctx.seats_not_ready(self.shared, &seats) {
+        let missing = match recorded.is_some() {
+            true => ctx.recorded_seats_not_ready(self.shared, &seats),
+            false => ctx.seats_not_ready(self.shared, &seats),
+        };
+        if let Some(missing) = missing {
             let reason = format!("no machine can run the council's seats: {missing}");
             return self.could_not_run(shadow, seen, NO_MACHINE_READY, &reason);
         }
         let wanted = placing::For::project(&ctx.project.fleet_login, self.shared, ctx.project.id)
             .ready_for(self.shared, ready::wanted(&seats));
+        let wanted = match recorded.is_some() {
+            true => wanted.with_every_seat(),
+            false => wanted,
+        };
         let Ok(machine) = self.room.place(
             ctx.view,
             self.shared,
@@ -760,18 +769,24 @@ impl Driver<'_, '_> {
             sent: None,
             refused: None,
         };
-        if recorded.is_none()
-            && !self.write(
-                &shadow.run,
-                &Step::CouncilSeats {
-                    kind: CouncilKind::Shadow,
-                    k: shadow.k,
-                    seats: kept.start.seats.clone(),
-                    missing,
-                },
-            )?
-        {
-            return Ok(());
+        if recorded.is_none() {
+            let unsaid = seats_missing(&events, shadow.k) != missing;
+            let absent = Step::CouncilMissing {
+                kind: CouncilKind::Shadow,
+                k: shadow.k,
+                missing,
+            };
+            let ran = Step::CouncilSeats {
+                kind: CouncilKind::Shadow,
+                k: shadow.k,
+                seats: kept.start.seats.clone(),
+            };
+            if unsaid && !self.write(&shadow.run, &absent)? {
+                return Ok(());
+            }
+            if !self.write(&shadow.run, &ran)? {
+                return Ok(());
+            }
         }
         self.keep(&shadow.name, kept.clone());
         let target = Target::Machine(machine);
@@ -1015,8 +1030,8 @@ impl Driver<'_, '_> {
         let Some(said) = ctx.council_said(done.seats)? else {
             return self.incomplete_as_said(shadow, &seen, SEAT_SILENT);
         };
-        let recorded = seats_recorded(events, shadow.k);
-        let (started, missing) = recorded.unzip();
+        let started = seats_started(events, shadow.k);
+        let missing = seats_missing(events, shadow.k);
         if !council::all_answered(started.as_deref(), &said.seats) {
             return self.incomplete_as_said(shadow, &seen, SEAT_SILENT);
         }
@@ -1060,7 +1075,7 @@ impl Driver<'_, '_> {
                 .filter_map(|id| after.get(id))
                 .collect();
             let started = started.as_deref().unwrap_or_default();
-            let missing = missing.as_deref().unwrap_or_default();
+            let missing = missing.as_slice();
             let Some(tip) = &tip else {
                 return Ok(council::shadow_text_while_queued(
                     diff_facts.as_deref(),
@@ -1075,6 +1090,7 @@ impl Driver<'_, '_> {
             let facts = MergeFacts {
                 clean_pass: Some(done.clean_pass),
                 seats: verdicts_given(&said.seats),
+                every_seat_ran: missing.is_empty(),
                 diff_facts,
                 settled_by_person_or_ruling: Some(settled(&after, events)),
                 base_is_tip: given.as_ref().map(|given| given.base == *tip),
@@ -1139,6 +1155,7 @@ impl Driver<'_, '_> {
         Ok(MergeFacts {
             clean_pass: None,
             seats: None,
+            every_seat_ran: true,
             ci_attempt: Some(in_ci),
             built_on_vims: Some(
                 Target::claimed_host(seen.machine.as_deref()) == Some(HostKind::Vims),
@@ -1207,6 +1224,7 @@ impl Driver<'_, '_> {
             Step::CouncilFinding { .. } => "council-finding",
             Step::CouncilSaved { .. } => "council-saved",
             Step::CouncilSeats { .. } => "council-seats",
+            Step::CouncilMissing { .. } => "council-missing",
             Step::CouncilShadowChosen { .. } => "council-shadow-chosen",
             Step::CouncilShadowAsked { .. } => "council-shadow-asked",
             Step::CouncilShadowStarted { .. } => "council-shadow-started",
@@ -1249,13 +1267,6 @@ fn ids_kept(seats: usize) -> u64 {
 }
 
 fn seats_started(events: &[RunEvent], review: u32) -> Option<Vec<CouncilSeatStart>> {
-    seats_recorded(events, review).map(|(seats, _)| seats)
-}
-
-fn seats_recorded(
-    events: &[RunEvent],
-    review: u32,
-) -> Option<(Vec<CouncilSeatStart>, Vec<CouncilAbsent>)> {
     events
         .iter()
         .filter_map(step_text)
@@ -1264,10 +1275,25 @@ fn seats_recorded(
                 kind: CouncilKind::Shadow,
                 k,
                 seats,
-                missing,
-            } if k == review => Some((seats, missing)),
+            } if k == review => Some(seats),
             _ => None,
         })
+}
+
+fn seats_missing(events: &[RunEvent], review: u32) -> Vec<CouncilAbsent> {
+    events
+        .iter()
+        .rev()
+        .filter_map(step_text)
+        .find_map(|text| match Step::parse(&text) {
+            Step::CouncilMissing {
+                kind: CouncilKind::Shadow,
+                k,
+                missing,
+            } if k == review => Some(missing),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 pub(super) fn verdicts_given(seats: &[CouncilSeatEnd]) -> Option<Vec<SeatVerdict>> {

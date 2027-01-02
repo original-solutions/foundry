@@ -1,8 +1,10 @@
 use foundry_proto::factory::{
-    ClaudeCode, FactorySettings, GatewayKeys, GatewayUrlSource, MachineHeld, Provider,
+    AccountKind, AccountRecord, AccountStatus, ClaudeCode, FactorySettings, GatewayKeys,
+    GatewayUrlSource, MachineHeld, Plan, Provider,
 };
+use foundry_proto::ids::AccountId;
 use foundry_proto::record::{MachineSample, Record};
-use foundry_proto::settings::{CouncilSeat, Machine};
+use foundry_proto::settings::{CouncilLens, CouncilSeat, Limits, Machine};
 
 use super::*;
 use crate::factory::worker::StoreView;
@@ -41,30 +43,35 @@ fn view(mac: MachineId, online: bool) -> StoreView {
     holding(mac, online, &[])
 }
 
+fn sample(owner: MachineId) -> Record<MachineSample> {
+    Record {
+        owner,
+        version: 1,
+        deleted: false,
+        body: MachineSample::fixture(),
+    }
+}
+
+fn held(logins: &[&str]) -> MachineHeld {
+    MachineHeld {
+        claude: Some(ClaudeCode {
+            version: Some("9.0.0".into()),
+        }),
+        sandbox: Some(true),
+        logins: logins.iter().map(|login| (*login).to_owned()).collect(),
+        gateway: Some(GatewayKeys {
+            key: true,
+            management: false,
+            url: GatewayUrlSource::Stored,
+        }),
+        ..MachineHeld::default()
+    }
+}
+
 fn holding(mac: MachineId, online: bool, logins: &[&str]) -> StoreView {
     let view = StoreView::builder()
-        .sample(Record {
-            owner: mac,
-            version: 1,
-            deleted: false,
-            body: MachineSample::fixture(),
-        })
-        .held(
-            mac,
-            MachineHeld {
-                claude: Some(ClaudeCode {
-                    version: Some("9.0.0".into()),
-                }),
-                sandbox: Some(true),
-                logins: logins.iter().map(|login| (*login).to_owned()).collect(),
-                gateway: Some(GatewayKeys {
-                    key: true,
-                    management: false,
-                    url: GatewayUrlSource::Stored,
-                }),
-                ..MachineHeld::default()
-            },
-        );
+        .sample(sample(mac))
+        .held(mac, held(logins));
     if online { view.online(mac) } else { view }.build()
 }
 
@@ -226,4 +233,89 @@ mod the_projects_token {
             QuestionPlace::On(mac)
         );
     }
+
+    fn two_machines() -> (MachineId, MachineId, SharedSettings, ProjectId, StoreView) {
+        let (few, mut settings) = fleet(&["fable", "opus", "sonnet"]);
+        settings.council.members[2].account = Some(ann());
+        let most = MachineId::random();
+        settings.machines.push(Machine {
+            id: most,
+            name: "vps".to_owned(),
+            address: String::new(),
+            key: Default::default(),
+        });
+        let project = needs(&mut settings, &["tom", "ann"]);
+        let mut view = StoreView::builder().account(AccountRecord {
+            id: AccountId::random(),
+            owner: most,
+            provider: Provider::Claude,
+            kind: AccountKind::Subscription,
+            identity: ann(),
+            email: "ann@example.com".to_owned(),
+            plan: Plan::default(),
+            directory: String::new(),
+            default_login: false,
+            status: AccountStatus::Ready,
+            at_limit: None,
+            removed: false,
+        });
+        for (id, login) in [(few, "tom"), (most, "ann")] {
+            let mut loaded = sample(id);
+            loaded.body.load_per_core = 0.6;
+            view = view.sample(loaded).held(id, held(&[login])).online(id);
+        }
+        (few, most, settings, project, view.build())
+    }
+
+    #[test]
+    fn the_machine_with_the_most_members_takes_it_whichever_login_it_holds() {
+        let (_, most, settings, project, seen) = two_machines();
+        assert_eq!(
+            Book::default().place_question(&seen, &settings, project),
+            QuestionPlace::On(most)
+        );
+    }
+
+    #[test]
+    fn a_busy_machine_with_the_most_members_is_waited_for_whichever_login_it_holds() {
+        let (_, most, mut settings, project, seen) = two_machines();
+        settings.limits.insert(
+            most,
+            Limits {
+                max_load_per_core: 0.5,
+                ..Limits::NONE
+            },
+        );
+        let placed = Book::default().place_question(&seen, &settings, project);
+        assert!(matches!(placed, QuestionPlace::Waits(_)), "{placed:?}");
+    }
+}
+
+#[test]
+fn a_council_that_waits_keeps_a_machine_that_runs_only_some_of_its_seats() {
+    let (mac, mut settings) = fleet(&["fable", "opus"]);
+    settings.council = settings.council.clone().with(
+        CouncilLens::Intent,
+        CouncilSeat {
+            account: Some(ann()),
+            ..CouncilSeat::default()
+        },
+    );
+    let book = Book::default();
+    gate_waits(&book);
+    {
+        let mut state = book.lock();
+        state.queue[0].need = placing::Need::Council;
+        state.queue[0].room = true;
+    }
+    let seen = holding(mac, true, &["tom"]);
+    let kept = book.lock().for_gates(
+        &seen,
+        &settings,
+        &BTreeSet::new(),
+        None,
+        None,
+        placing::Need::Council,
+    );
+    assert_eq!(kept.machines, [mac].into());
 }

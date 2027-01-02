@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -742,7 +743,10 @@ pub(super) async fn refuse_until_ready(
     field: &'static str,
 ) -> Result<(), ApiError> {
     let read = settings.clone();
-    let view = on_store(store, move |store| StoreView::read_ready(store, me, &read)).await?;
+    let view = on_store(store, move |store| {
+        StoreView::read_ready(store, me, &read, BTreeSet::from([me]))
+    })
+    .await?;
     match cannot_advise(council, settings, &view) {
         Some(missing) => Err(unprocessable_field(missing, field)),
         None => Ok(()),
@@ -750,10 +754,10 @@ pub(super) async fn refuse_until_ready(
 }
 
 async fn members(State(held): State<Arc<Held>>) -> Result<Json<CouncilMembers>, ApiError> {
-    let me = held.coordinator.me();
+    let (me, online) = (held.coordinator.me(), held.coordinator.online());
     let answer = on_store(&held.store, move |store| {
         let settings = store.settings()?;
-        let view = StoreView::read_ready(store, me, &settings)?;
+        let view = StoreView::read_ready(store, me, &settings, online)?;
         let results = Results::of(store.director_actions()?);
         let members = &settings.council.members;
         let missing = members_lack(members, &settings, &view);
@@ -781,10 +785,10 @@ async fn votes(State(held): State<Arc<Held>>) -> Result<Json<CouncilVotes>, ApiE
 }
 
 async fn seats(State(held): State<Arc<Held>>) -> Result<Json<CouncilReviewSeats>, ApiError> {
-    let me = held.coordinator.me();
+    let (me, online) = (held.coordinator.me(), held.coordinator.online());
     let answer = on_store(&held.store, move |store| {
         let settings = store.settings()?;
-        let view = StoreView::read_ready(store, me, &settings)?;
+        let view = StoreView::read_ready(store, me, &settings, online)?;
         let missing = seats_lack(&settings.council, &settings, &view);
         let notice = match missing {
             None => {

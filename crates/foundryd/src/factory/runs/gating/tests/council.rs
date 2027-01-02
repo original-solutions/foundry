@@ -3855,7 +3855,6 @@ pub(super) mod council_list {
             kind: CouncilKind::Review,
             k: 2,
             seats: start.seats,
-            missing: Vec::new(),
         }
         .to_string();
         assert_eq!(flow.count(&recorded), 1);
@@ -3972,7 +3971,7 @@ pub(super) mod council_list {
         }
     }
 
-    fn waits_again(flow: &mut Flow) -> GateStep {
+    pub(super) fn waits_again(flow: &mut Flow) -> GateStep {
         flow.rig
             .worker
             .on_council_state(Ok(CouncilReviewRead::Waits {
@@ -4144,8 +4143,10 @@ mod seats_not_available {
     use foundry_proto::factory::{AccountRecord, AccountStatus, AgentHeld, Provider};
     use foundry_proto::settings::{CouncilSeat, SeatAgent};
 
-    use super::council_list::{all_ready, seated};
-    use super::start::{its_machine_has, openai_key, put_a_seat_on_codex, with_a_codex_seat};
+    use super::council_list::{all_ready, seated, waits_again};
+    use super::start::{
+        could_not_for, its_machine_has, openai_key, put_a_seat_on_codex, with_a_codex_seat,
+    };
     use super::*;
 
     const LATER: &str = "0000000000000000000000000000000000000004";
@@ -4175,15 +4176,25 @@ mod seats_not_available {
     }
 
     fn recorded(flow: &Flow) -> Vec<(u32, Vec<CouncilLens>, Vec<CouncilAbsent>)> {
-        flow.steps()
-            .iter()
-            .filter_map(|step| match Step::parse(step) {
-                Step::CouncilSeats {
-                    k, seats, missing, ..
-                } => Some((k, seats.iter().map(|seat| seat.lens).collect(), missing)),
-                _ => None,
-            })
-            .collect()
+        let mut missing = (0, Vec::new());
+        let mut told = Vec::new();
+        for step in flow.steps() {
+            match Step::parse(&step) {
+                Step::CouncilMissing {
+                    k, missing: now, ..
+                } => missing = (k, now),
+                Step::CouncilSeats { k, seats, .. } => {
+                    let lenses = seats.iter().map(|seat| seat.lens).collect();
+                    let missing = match missing.0 == k {
+                        true => missing.1.clone(),
+                        false => Vec::new(),
+                    };
+                    told.push((k, lenses, missing));
+                }
+                _ => {}
+            }
+        }
+        told
     }
 
     fn lenses(start: &CouncilReviewStart) -> Vec<CouncilLens> {
@@ -4381,6 +4392,54 @@ mod seats_not_available {
         );
         assert_eq!(flow.starts().len(), 1);
         assert_eq!(recorded(&flow), first);
+    }
+
+    #[test]
+    fn a_start_sent_again_could_not_run_once_a_recorded_seat_s_account_is_signed_out() {
+        let mut flow = one_seat_on_codex(vec![openai_key()]);
+        flow.rig
+            .worker
+            .on_start_council(Err(WorkerError::Unreachable("no route".into())));
+        flow.go();
+        let first = recorded(&flow);
+        assert_eq!(first[0].1, LISTED);
+
+        its_machine_has(
+            &mut flow,
+            with_a_codex_seat(),
+            vec![codex_key(AccountStatus::SignedOut)],
+        );
+        assert!(matches!(flow.go(), GateStep::BackingOff { .. }));
+        could_not_for(&flow, "council is Signed out");
+        assert_eq!(flow.starts().len(), 1);
+        assert_eq!(recorded(&flow), first);
+    }
+
+    #[test]
+    fn a_council_that_waited_looks_at_every_seat_again_before_its_next_start() {
+        for (before, after) in [(true, false), (false, true)] {
+            let keys = |ready: bool| match ready {
+                true => vec![openai_key()],
+                false => vec![codex_key(AccountStatus::SignedOut)],
+            };
+            let ran = |ready: bool| match ready {
+                true => LISTED.to_vec(),
+                false => RAN.to_vec(),
+            };
+            let mut flow = one_seat_on_codex(keys(before));
+            flow.go();
+            its_machine_has(&mut flow, with_a_codex_seat(), keys(after));
+            waits_again(&mut flow);
+            let starts = flow.starts();
+            assert_eq!(starts.len(), 2, "{:#?}", flow.steps());
+            assert_eq!(lenses(&starts[0]), ran(before));
+            assert_eq!(lenses(&starts[1]), ran(after));
+            let recorded = recorded(&flow);
+            let last = recorded.last().unwrap();
+            assert_eq!(last.1, ran(after));
+            let missing: Vec<_> = last.2.iter().map(|absent| absent.provider).collect();
+            assert_eq!(missing, vec![Provider::Codex; usize::from(!after)]);
+        }
     }
 
     #[test]

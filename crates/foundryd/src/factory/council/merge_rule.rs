@@ -9,6 +9,7 @@ pub const WILL_MERGE: &str = "The factory will merge this once <wait> clears.";
 pub const COULD_NOT_READ: &str = "<what> could not be read.";
 pub const PASS_SECOND_TURN: &str = "the council passed on its second turn, not its first.";
 pub const NO_LENS: &str = "No council seat had the <lens> lens.";
+pub const SEAT_NOT_RUN: &str = "a council seat did not run.";
 pub const RISK_MEDIUM: &str = "a seat rated the risk medium.";
 pub const RISK_HIGH: &str = "a seat rated the risk high.";
 pub const WIN_MEDIUM: &str = "a seat rated the win medium.";
@@ -126,6 +127,7 @@ pub struct Standing {
 pub struct MergeFacts {
     pub clean_pass: Option<bool>,
     pub seats: Option<Vec<SeatVerdict>>,
+    pub every_seat_ran: bool,
     pub ci_attempt: Option<bool>,
     pub built_on_vims: Option<bool>,
     pub checks: Option<Vec<RequiredCheck>>,
@@ -236,6 +238,8 @@ fn condition_2(facts: &MergeFacts) -> Condition {
         .find(|lens| seats.iter().all(|seat| seat.lens != *lens));
     if let Some(lens) = missing {
         fail(&NO_LENS.replace("<lens>", &lens.as_str().replace('_', " ")))
+    } else if !facts.every_seat_ran {
+        fail(SEAT_NOT_RUN)
     } else if seats.iter().any(|seat| seat.risk == Risk::High) {
         fail(RISK_HIGH)
     } else if seats.iter().any(|seat| seat.risk == Risk::Medium) {

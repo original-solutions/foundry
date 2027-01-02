@@ -389,7 +389,6 @@ mod asked {
                     kind: CouncilKind::Shadow,
                     k: 2,
                     seats: start.seats,
-                    missing: Vec::new(),
                 }
                 .to_string(),
                 format!(
@@ -921,6 +920,8 @@ mod placed {
     }
 
     const NOT_READY: &str = "no machine has every account and agent the council's seats need";
+    const NO_MACHINE_READY: &str =
+        "no machine has every account and agent the council's seats need";
     const NO_LONGER_READY: &str =
         "its machine no longer has every account and agent the council's seats need";
 
@@ -956,7 +957,7 @@ mod placed {
             .steps()
             .iter()
             .filter_map(|step| match Step::parse(step) {
-                Step::CouncilSeats { missing, .. } => Some(missing),
+                Step::CouncilMissing { missing, .. } => Some(missing),
                 _ => None,
             })
             .collect();
@@ -990,7 +991,7 @@ mod placed {
         side.accounts.clear();
         side.flow.rig.worker.on_create(Ok(shadow_ws(2)));
         side.drives();
-        side.incomplete(NO_LONGER_READY);
+        side.incomplete(NO_MACHINE_READY);
         assert!(side.flow.starts().is_empty());
         assert_eq!(side.flow.count("council-seats "), 1);
     }

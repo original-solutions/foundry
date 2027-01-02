@@ -315,6 +315,10 @@ impl Coordinator {
         self.me
     }
 
+    pub(crate) fn online(&self) -> BTreeSet<MachineId> {
+        self.peers.online()
+    }
+
     pub fn new(me: MachineId, store: Arc<Mutex<Store>>, peers: Peers) -> Self {
         let speaks = kept(&store);
         Self {
