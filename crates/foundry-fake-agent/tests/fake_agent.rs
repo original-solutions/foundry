@@ -98,6 +98,22 @@ fn hooks_are_posted_in_order_with_their_extra_fields_then_the_script_exit_code_i
 }
 
 #[test]
+fn a_script_that_names_its_conversation_sends_it_with_every_hook() {
+    let dir = Scratch::new("conversation");
+    let log = dir.path().join("log");
+    let settings = settings(dir.path(), &["SessionStart", "Stop"], &log);
+    let script = "conversation: /kept/one.jsonl\nsteps:\n- hook: {event: SessionStart}\n- stop: {last_assistant_message: done}\n";
+    let output = run(&dir, script, &settings, &[]);
+    assert!(output.status.success(), "{output:?}");
+    let sent = payloads(&log);
+    assert_eq!(sent.len(), 2);
+    for payload in sent {
+        assert_eq!(payload["session_id"], "one");
+        assert_eq!(payload["transcript_path"], "/kept/one.jsonl");
+    }
+}
+
+#[test]
 fn an_event_with_no_registered_hook_posts_nothing_and_the_end_of_the_script_exits_zero() {
     let dir = Scratch::new("none");
     let log = dir.path().join("log");

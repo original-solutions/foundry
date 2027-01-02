@@ -31,6 +31,8 @@ export interface Turn {
   tools: string | null;
   turn: number;
   prompt: string;
+  args: string[];
+  github: boolean;
 }
 
 export interface Reviewed {
@@ -50,6 +52,7 @@ export interface ReviewStep {
 export interface Played {
   agent: (turn: Turn, git: GitHere) => Promise<string | null>;
   review: (step: ReviewStep, git: GitHere) => Promise<Reviewed>;
+  transcripts?: boolean;
 }
 
 export interface FactoryDaemon {
@@ -114,11 +117,11 @@ ask("/gh", { args: process.argv.slice(2), token: process.env.GH_TOKEN ?? "" }).t
 });
 `;
 
-const claudeProgram = (url: string, agent: string, steps: string) => `#!${process.execPath}
+const claudeProgram = (url: string, agent: string, steps: string, transcripts: boolean) => `#!${process.execPath}
 ${ask(url)}
 const { spawn, spawnSync } = require("node:child_process");
-const { mkdtempSync, writeFileSync } = require("node:fs");
-const { join } = require("node:path");
+const { mkdirSync, mkdtempSync, writeFileSync } = require("node:fs");
+const { basename, join } = require("node:path");
 const args = process.argv.slice(2);
 const agent = ${JSON.stringify(agent)};
 if (args[0] === "--version") {
@@ -128,8 +131,17 @@ if (args[0] === "--version") {
 if (args[0] === "auth") process.exit(spawnSync(agent, args, { stdio: "inherit" }).status ?? 1);
 const folder = mkdtempSync(${JSON.stringify(`${steps}/s`)});
 const script = join(folder, "steps.json");
+const after = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : null);
+const resumed = after("--resume");
+const kept = join(process.env.HOME ?? "", ".claude/projects/e2e");
+const id = resumed ?? basename(after("--settings") ?? "", ".json");
+const conversation = ${transcripts} ? { conversation: join(kept, id + ".jsonl") } : {};
+if (${transcripts} && resumed === null) {
+  mkdirSync(kept, { recursive: true });
+  writeFileSync(conversation.conversation, JSON.stringify({ sessionId: id }) + "\\n");
+}
 const play = (list) => new Promise((resolve) => {
-  writeFileSync(script, JSON.stringify(list));
+  writeFileSync(script, JSON.stringify({ ...conversation, steps: list }));
   const child = spawn(agent, ["--script", script, ...args], { stdio: ["inherit", "pipe", "inherit"] });
   const chunks = [];
   child.stdout.on("data", (chunk) => {
@@ -143,13 +155,15 @@ const play = (list) => new Promise((resolve) => {
 });
 (async () => {
   const branch = (spawnSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8" }).stdout ?? "").trim();
-  const tools = args.includes("--tools") ? args[args.indexOf("--tools") + 1] : null;
+  const tools = after("--tools");
+  const github = ["GH_TOKEN", "GITHUB_TOKEN"].some((name) => process.env[name]);
   let steps = [{ hook: { event: "SessionStart" } }, "wait_prompt"];
   for (let turn = 1; ; turn += 1) {
     const { code, prompt } = await play(steps);
     if (prompt === null) process.exit(code ?? 1);
-    const message = await ask("/agent", { session: folder, cwd: process.cwd(), branch, tools, turn, prompt });
-    steps = message === null ? ["wait_input"] : [{ stop: { last_assistant_message: message } }, "wait_prompt"];
+    const message = await ask("/agent", { session: folder, cwd: process.cwd(), branch, tools, turn, prompt, args, github });
+    const said = resumed === null || message === null ? [] : [{ print: message }];
+    steps = message === null ? ["wait_input"] : [...said, { stop: { last_assistant_message: message } }, "wait_prompt"];
   }
 })();
 `;
@@ -220,7 +234,7 @@ export async function startFactory(repos: string[], files: Record<string, string
     (repo) => path.join(origins, `${repo}.git`),
     (args) => git(home, ...args),
   );
-  const { agent, review } = playing(github);
+  const { agent, review, transcripts = false } = playing(github);
   const { url, server } = await serve({
     "/gh": ({ args, token }) => github.answer(args as string[], token as string),
     "/agent": (sent) => agent(sent as unknown as Turn, (...args) => git(sent.cwd as string, ...args)),
@@ -244,7 +258,7 @@ export async function startFactory(repos: string[], files: Record<string, string
 
   try {
     program("gh", ghProgram(url));
-    program("claude", claudeProgram(url, bin("foundry-fake-agent"), steps));
+    program("claude", claudeProgram(url, bin("foundry-fake-agent"), steps, transcripts));
     for (const name of ["bwrap", "socat"]) program(name, "#!/bin/sh\nexit 0\n");
     program(
       "tailscale",
