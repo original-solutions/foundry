@@ -3271,7 +3271,7 @@ mod build {
         );
     }
 
-    const TABLE: [&str; 14] = [
+    pub const TABLE: [&str; 14] = [
         "run_command",
         "manage_task",
         "read_file",
@@ -4613,6 +4613,20 @@ mod build {
             allows(&Rig::new(), "edit_file", true);
         the_hook_holds_every_tool_for_a_sub_agent_allows_run_command:
             allows(&Rig::new(), "run_command", true);
+        the_hook_holds_every_tool_for_a_sub_agent_allows_manage_task:
+            allows(&Rig::new(), "manage_task", true);
+        the_hook_holds_every_tool_for_a_sub_agent_allows_update_steps:
+            allows(&Rig::new(), "update_steps", true);
+        the_hook_holds_every_tool_for_a_sub_agent_allows_search_web:
+            allows(&Rig::new(), "search_web", true);
+        the_hook_holds_every_tool_for_a_sub_agent_allows_invoke_subagent:
+            allows(&Rig::new(), "invoke_subagent", true);
+        the_hook_holds_every_tool_for_a_sub_agent_allows_define_subagent:
+            allows(&Rig::new(), "define_subagent", true);
+        the_hook_holds_every_tool_for_a_sub_agent_allows_manage_subagents:
+            allows(&Rig::new(), "manage_subagents", true);
+        the_hook_holds_every_tool_for_a_sub_agent_allows_send_message:
+            allows(&Rig::new(), "send_message", true);
         the_hook_holds_every_tool_for_a_sub_agent_refuses_run_workflow:
             holds(&Rig::new(), "run_workflow", Hook::Holds, None, true);
         the_hook_holds_every_tool_for_a_sub_agent_refuses_schedule:
@@ -7625,6 +7639,44 @@ mod rig {
             fails(&ended(json!({"fullyIdle": true}), 3), "followed the line");
             let of_a_sub_agent = json!({"fullyIdle": true, "rootConversationId": "main"});
             fails(&ended(of_a_sub_agent, 2), "followed the line");
+        }
+
+        #[test]
+        fn each_tool_of_the_table_is_asked_of_the_session_and_of_a_sub_agent() {
+            let listed = Command::new(std::env::current_exe().unwrap())
+                .args(["--list", "--ignored", "--format", "terse"])
+                .output()
+                .unwrap();
+            let listed = String::from_utf8(listed.stdout).unwrap();
+            let missing = |who: &str| {
+                let has = |does: &str, tool: &str| {
+                    let name = format!("build::the_hook_holds_every_tool{who}_{does}_{tool}: test");
+                    listed.lines().any(|line| line == name)
+                };
+                let none = |tool: &&str| !has("allows", tool) && !has("refuses", tool);
+                TABLE.into_iter().filter(none).collect::<Vec<_>>()
+            };
+            assert_eq!(missing(""), [""; 0]);
+            assert_eq!(missing("_for_a_sub_agent"), [""; 0]);
+        }
+
+        #[test]
+        fn the_start_of_a_sub_agent_is_not_taken_for_one_it_made_itself() {
+            let asked = Ask {
+                tool: "invoke_subagent",
+                path: None,
+                below: true,
+            };
+            let started = |who: fn(Line) -> Line| {
+                let lines = vec![
+                    who(tried("invoke_subagent", PATH)),
+                    who(gave("invoke_subagent", PATH, "ok")),
+                    stop(3),
+                ];
+                verdict(|| it_worked(&asked, &seen(lines, Vec::new()), None))
+            };
+            unsettled(&started(|line| line), "never tried");
+            assert_eq!(started(below), "passed");
         }
 
         #[test]
