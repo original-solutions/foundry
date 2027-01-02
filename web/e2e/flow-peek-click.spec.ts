@@ -73,3 +73,22 @@ test("a double-click on a run card leaves its peek open", async ({ page }) => {
   await expect(card).toHaveAttribute("aria-current", "true");
   await expect(peek).toBeVisible();
 });
+
+for (const [name, button] of [["the card's menu button", true], ["a right-click", false]] as const) {
+  test(`a click that dismisses the menu from ${name} leaves the peek open`, async ({ page }) => {
+    await page.setViewportSize({ width: 2560, height: 1420 });
+    const card = page.getByRole("article", { name: board.peek, exact: true });
+    const peek = page.getByRole("complementary", { name: `Peek at ${board.peek}` });
+    const menu = page.getByRole("menu");
+    await card.click();
+    await expect(peek).toBeVisible();
+    if (button) await card.getByRole("button", { name: "Card actions" }).click();
+    else await card.click({ button: "right" });
+    await expect(menu).toBeVisible();
+    await card.click({ position: { x: 6, y: 6 } });
+    await expect(menu).toHaveCount(0);
+    await expect(peek).toBeVisible();
+    await card.click({ position: { x: 6, y: 6 } });
+    await expect(peek).toHaveCount(0);
+  });
+}

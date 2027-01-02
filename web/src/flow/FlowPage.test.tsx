@@ -1821,6 +1821,66 @@ describe("clicking a card whose peek is open", () => {
     expect(peeks()).toEqual(["Peek at one"]);
   });
 
+  describe("a press on a card that dismisses an open card menu", () => {
+    const byButton = (name: string) => fireEvent.pointerDown(within(card(name)).getByRole("button", { name: "Card actions" }), { button: 0, pointerType: "mouse" });
+    const byRightClick = (name: string) => fireEvent.contextMenu(card(name));
+    const press = (target: Element, init: MouseEventInit = {}) => {
+      fireEvent.pointerDown(target, { button: 0, pointerType: "mouse" });
+      fireEvent.pointerUp(target, { button: 0, pointerType: "mouse" });
+      click(target, init);
+    };
+    const settle = () => act(() => new Promise((done) => setTimeout(done, 0)));
+    const openMenu = async (open: (name: string) => void, name: string) => {
+      open(name);
+      expect(screen.getByRole("menu")).toBeDefined();
+      await settle();
+    };
+
+    it.each([
+      ["button", byButton],
+      ["right-click", byRightClick],
+    ])("leaves the open peek open after the %s menu, and the next click closes it", async (_, open) => {
+      await showBoard();
+      press(card("one"));
+      expect(peeks()).toEqual(["Peek at one"]);
+      await openMenu(open, "one");
+      press(card("one"));
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(peeks()).toEqual(["Peek at one"]);
+      press(card("one"));
+      expect(peeks()).toEqual([]);
+    });
+
+    it.each([
+      ["button", byButton],
+      ["right-click", byRightClick],
+    ])("leaves a closed peek closed after the %s menu, and the next click opens it", async (_, open) => {
+      await showBoard();
+      await openMenu(open, "one");
+      press(card("one"));
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(peeks()).toEqual([]);
+      press(card("one"));
+      expect(peeks()).toEqual(["Peek at one"]);
+    });
+
+    it("leaves the open peek open when the menu is another card's", async () => {
+      await showBoard();
+      press(card("one"));
+      await openMenu(byButton, "two");
+      press(card("one"));
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(peeks()).toEqual(["Peek at one"]);
+    });
+
+    it("still opens the peek from Whole reason", async () => {
+      await showBoard();
+      await openMenu(byButton, "five");
+      press(within(card("five")).getByRole("button", { name: "Whole reason" }));
+      expect(peeks()).toEqual(["Peek at five"]);
+    });
+  });
+
   it("leaves the peek open from Whole reason, whether it was open or not", async () => {
     await showBoard();
     const whole = () => within(card("five")).getByRole("button", { name: "Whole reason" });
@@ -3887,6 +3947,17 @@ describe("the recently viewed strip on Flow", () => {
     fireEvent.click(within(peek()!).getByRole("button", { name: "Close peek" }));
     expect(document.activeElement).toBe(card("one"));
     expect(pills()).toEqual(["#1 one Need you", TWO]);
+  });
+
+  it("closes the peek from a click on its card after the card's key changed", async () => {
+    const setView = await showLive(board());
+    fireEvent.click(card("one"));
+    act(() => setView(board({ factory: { p1: status("p1", { runs: runs.slice(1), held_up: [heldUp({ run: "o__r__1__2", title: "one", reason: "why" })] }) } })));
+    expect(peeked()).toBe("o__r__1__2");
+    fireEvent.click(card("one"));
+    expect(peek()).toBeNull();
+    expect(card("one").getAttribute("aria-current")).toBe("true");
+    expect(document.activeElement).toBe(card("one"));
   });
 
   it("closes the peek and keeps the selection when the card goes back to Up next, and leaves it closed on the next claim", async () => {
