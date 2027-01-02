@@ -609,7 +609,7 @@ Leaving or reloading the page stops the machines not yet reached. A machine that
 
 ### Tokens for other services
 
-A token stored under **GitLab**, **Bitbucket** or **Other services** is for cloning and fetching projects on that host. A machine that holds one uses it for a project there only when the project's repo address starts with `https://`, has no port and no password in it, and its factory is off. Every other project on that host keeps using the machine's own git credentials. [Projects](getting-started.md#projects) says which token is used when there are several. Nothing else uses it: the factory, issues and pull requests work with GitHub only.
+A token stored under **GitLab**, **Bitbucket** or **Other services** is for cloning and fetching projects on that host. A machine that holds one uses it for a project there only when the project's repo address starts with `https://`, has no port and no password in it, and its factory is off. Every other project on that host does not use this token. [Projects](getting-started.md#projects) says which token is used when there are several. Nothing else uses it: the factory, issues and pull requests work with GitHub only.
 
 | Service | What to type | The token |
 |---------|--------------|-----------|
@@ -625,7 +625,7 @@ Adding an account, giving its token to more machines, **Retry** and the status l
 - There is no project default among these accounts.
 - A machine whose Foundry is too old to hold these tokens reads `Update needed` and has a lock, even when it can take a GitHub token.
 
-To remove a token, click **Remove token** in the machine's row, then **Remove**. The row reads `Removing…`, then `No token`. If it reads `Remove failed`, the reason is under it and the token still counts as held: click **Remove token** to try again. An account that no machine holds any more leaves the list. Its machines stay on the page, reading `No token`, until you choose something else. A GitHub token cannot be removed from this page.
+To remove a token, click **Remove token** in the machine's row, then **Remove**. The row reads `Removing…`, then `No token`. If it reads `Remove failed`, the reason is under it. If it reads `Not confirmed`, the machine did not answer, so the token may already be gone: the row corrects itself when the machine next reports without it. In both cases the token still counts as held, and you can click **Remove token** to try again. An account that no machine holds any more leaves the list. Its machines stay on the page, reading `No token`, until you choose something else. A GitHub token cannot be removed from this page.
 
 ## Vims
 
