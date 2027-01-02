@@ -66,7 +66,7 @@ Every piece of text from the pull request, the issue or the repo sits between ta
 
 - Every finding it was given comes back exactly once. It adds none.
 - A drop quotes the code that prevents the defect, or the sentence of the issue that asks for exactly this. Only a drop as settled needs no quote: it names a finding that Foundry still lists as settled in this review, and that has a site at the lines the settled one names. A lowered severity and a `fixed` have a quote too. Foundry looks each one up, word for word: code in that file at the head, the issue's words in its body or in an instructor's comment, never in the pull request's own text. A quote is at least one whole line with more than brackets in it. A `fixed` may quote lines the change removed instead: Foundry checks that they were at the last reviewed head and are gone from that file. When the quote is not there, the finding stays as it was.
-- It may raise a severity, and lower a blocker to an action. It may not lower anything to a nit. Joined findings take the highest severity among them, and keep every site and each one's title and scenario, in the comment and in what the builder gets.
+- It may raise a severity, and lower a blocker to an action. It may not lower anything to a nit. Joined findings take the highest severity among them, and keep every site and each one's title and scenario, in the comment and in what the builder gets. A fixed finding whose detail was left out so the comment fits ("The comment", below) keeps only its title. When a new finding is joined to it, it takes that one's sites, scenario and fix.
 - A finding is `fixed` only when all that was joined into it is, with a quote for each. One that any other finding, new or open, was joined to in this review is open, whatever the checker says.
 
 **The score** comes from the open findings of a complete review, the first row that fits. A nit never changes it, and never goes to the builder.
@@ -145,7 +145,9 @@ The comment, its hidden blocks included, is never longer than 65,536 characters,
 
 A comment that lost detail says so under its verdict line: "Older detail was left out so this comment fits."
 
-These are never cut: the marker, the verdict line, the head, the round, the score, the status, every open and every settled finding in the text and in the state block, who settled it and why, and the id, title, severity and status of every fixed finding. So an id that was used is never given to a new finding.
+These are never cut to make the comment fit: the marker, the verdict line, the head, the round, the score, the status, every open and every settled finding in the text and in the state block, who settled it and why, and the id, title, severity and status of every fixed finding. So an id that was used is never given to a new finding. The names of the personas and of the binary files no one read, up to 200, stay too.
+
+Two rules hold at any length. The text shows at most 4,000 characters of each title, scenario, fix and reason, and the state block has the whole of it. A settled finding whose lines changed is listed in the state block only.
 
 When the comment is still too long after the last step, the post answers that it does not fit, and a person takes over. An earlier review's comment is left as it is. Without an earlier one, a short comment says that a person takes over ([ADR 216](../adr/0216-a-review-comment-that-is-too-long-loses-old-detail-only.md)).
 
