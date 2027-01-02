@@ -4141,7 +4141,8 @@ pub(super) mod council_list {
 
 mod seats_not_available {
     use foundry_proto::director_thread::CouncilAbsent;
-    use foundry_proto::factory::{AccountRecord, AccountStatus, Provider};
+    use foundry_proto::factory::{AccountRecord, AccountStatus, AgentHeld, Provider};
+    use foundry_proto::settings::{CouncilSeat, SeatAgent};
 
     use super::council_list::{all_ready, seated};
     use super::start::{its_machine_has, openai_key, put_a_seat_on_codex, with_a_codex_seat};
@@ -4212,6 +4213,63 @@ mod seats_not_available {
             );
             assert!(flow.at("council-seats review ") < flow.at("council-started "));
         }
+    }
+
+    fn grok_is_signed_in_nowhere() -> Flow {
+        let mut flow = begin(Review::Council);
+        seated(&mut flow, &LISTED);
+        put_a_seat_on_codex(&mut flow);
+        flow.settings.council = flow.settings.council.clone().with(
+            CouncilLens::Correctness,
+            CouncilSeat {
+                agent: Some(SeatAgent {
+                    provider: Provider::Grok,
+                    model: "grok-4.5".into(),
+                    effort: Some("high".into()),
+                }),
+                ..CouncilSeat::default()
+            },
+        );
+        flow.requested();
+        let mut held = with_a_codex_seat();
+        let grok = AgentHeld {
+            provider: Provider::Grok,
+            ..held.agents[0].clone()
+        };
+        held.agents.push(grok);
+        its_machine_has(&mut flow, held, vec![openai_key()]);
+        flow
+    }
+
+    #[test]
+    fn a_claude_and_a_codex_seat_pass_the_review_while_grok_is_signed_in_nowhere() {
+        let flow = grok_is_signed_in_nowhere();
+        flow.go();
+        let ran = [CouncilLens::ShippingRisk, CouncilLens::Intent];
+        flow.rig.worker.on_council_state(Ok(all_ready(&ran)));
+        assert_eq!(
+            flow.go(),
+            GateStep::Passed { pr: 12 },
+            "{:#?}",
+            flow.steps()
+        );
+        let starts = flow.starts();
+        let providers: Vec<_> = starts[0].seats.iter().map(|seat| seat.provider).collect();
+        assert_eq!(providers, [Provider::Codex, Provider::Claude]);
+        let recorded = recorded(&flow);
+        assert_eq!(recorded[0].1, ran);
+        assert_eq!(
+            recorded[0].2,
+            [CouncilAbsent {
+                provider: Provider::Grok,
+                reason: "not signed in".into(),
+            }]
+        );
+        let comment = flow.comments().join("\n");
+        assert!(
+            comment.contains("2 of 3 seats ran. Grok: not available."),
+            "{comment}"
+        );
     }
 
     #[test]

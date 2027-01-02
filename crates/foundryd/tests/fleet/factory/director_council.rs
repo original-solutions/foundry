@@ -1,14 +1,16 @@
 use std::sync::{Arc, Mutex};
 
 use foundry_proto::director_thread::{DirectorAct, DirectorAction, DirectorActionState};
-use foundry_proto::factory::{FactoryBody, FactoryRecord, IssueKey, MachineHeld};
-use foundry_proto::settings::CouncilSeat;
+use foundry_proto::factory::{
+    AgentCan, AgentHeld, FactoryBody, FactoryRecord, IssueKey, MachineHeld, Provider,
+};
+use foundry_proto::settings::{CouncilSeat, SeatAgent};
 use foundryd::factory::director_thread::acts::{Cards, Pressed};
 use foundryd::store::Applied;
 use serde_json::{Value, json};
 
 use super::director_message::{Director, first_turn, whole};
-use super::{FakeTracker, Harness, LOGIN, Options, REPO, WAIT, isolated, live};
+use super::{FakeTracker, Harness, LOGIN, Options, REPO, WAIT, codex, isolated, live};
 use crate::{lock, until};
 
 const ISSUE: u64 = 41;
@@ -49,7 +51,19 @@ impl Cards for Buttons {
     }
 }
 
-fn can_run_claude(h: &Harness, machine: usize) {
+fn can_seat(provider: Provider) -> AgentHeld {
+    AgentHeld {
+        provider,
+        seat: AgentCan {
+            can: true,
+            why: None,
+            account_only: false,
+        },
+        ..codex::held()
+    }
+}
+
+fn can_run(h: &Harness, machine: usize, agents: Vec<AgentHeld>) {
     let daemon = &h.fleet.daemons[machine];
     let mut store = lock(&daemon.store);
     let version = store.own_next_factory_version().unwrap();
@@ -61,6 +75,7 @@ fn can_run_claude(h: &Harness, machine: usize) {
             skill: true,
             sandbox: Some(true),
             claude_unnamed: true,
+            agents,
             ..Default::default()
         }),
     };
@@ -71,15 +86,19 @@ fn can_run_claude(h: &Harness, machine: usize) {
 }
 
 fn member(first: u32, last: u32) -> String {
-    let turn = |choice: u32, why: &str| {
+    member_told_by("wait_prompt", first, last)
+}
+
+fn member_told_by(opening: &str, first: u32, last: u32) -> String {
+    let turn = |told_by: &str, choice: u32, why: &str| {
         let said = format!("CHOICE: {choice}\nWHY: {why}");
         let said = serde_json::to_string(&said).unwrap();
-        format!("- wait_prompt\n- stop: {{last_assistant_message: {said}}}\n")
+        format!("- {told_by}\n- stop: {{last_assistant_message: {said}}}\n")
     };
     format!(
         "- hook: {{event: SessionStart}}\n{}{}- wait_input",
-        turn(first, "it touches every user"),
-        turn(last, "it is hard to undo"),
+        turn(opening, first, "it touches every user"),
+        turn("wait_prompt", last, "it is hard to undo"),
     )
 }
 
@@ -130,10 +149,8 @@ struct Asked {
 
 async fn asked(last_choices: [u32; 3], then: &[String]) -> Asked {
     let h = Harness::start(Options::default()).await;
-    h.github
-        .issue(ISSUE, "Export every invoice", "Export them all.");
     for machine in 1..h.fleet.daemons.len() {
-        can_run_claude(&h, machine);
+        can_run(&h, machine, Vec::new());
     }
     h.edit_settings(|settings| {
         settings.council.members = MODELS
@@ -151,6 +168,12 @@ async fn asked(last_choices: [u32; 3], then: &[String]) -> Asked {
             &member(1 + u32::from(at == 0), last),
         );
     }
+    the_director_asks(h, then).await
+}
+
+async fn the_director_asks(h: Harness, then: &[String]) -> Asked {
+    h.github
+        .issue(ISSUE, "Export every invoice", "Export them all.");
     let council = json!([{
         "do": "council",
         "question": QUESTION,
@@ -280,6 +303,96 @@ async fn nothing_runs_when_one_member_disagrees() {
     assert_eq!(question["council"]["votes"].as_array().unwrap().len(), 3);
     assert_eq!(asked.buttons.pressed(), []);
     assert_eq!(asked.h.github.labels(ISSUE), Vec::<String>::new());
+}
+
+fn on(provider: Provider, model: &str) -> CouncilSeat {
+    CouncilSeat {
+        agent: Some(SeatAgent {
+            provider,
+            model: model.into(),
+            effort: Some(codex::EFFORT.into()),
+        }),
+        ..Default::default()
+    }
+}
+
+async fn what_two_of_three_members_agree_on_runs() {
+    let h = Harness::start(Options {
+        codex: true,
+        ..Options::default()
+    })
+    .await;
+    for machine in 1..h.fleet.daemons.len() {
+        can_run(
+            &h,
+            machine,
+            vec![can_seat(Provider::Codex), can_seat(Provider::Grok)],
+        );
+    }
+    h.edit_settings(|settings| {
+        settings
+            .accounts
+            .providers
+            .entry(Provider::Codex)
+            .or_default()
+            .order
+            .push(codex::identity());
+        settings.council.members = vec![
+            CouncilSeat {
+                model: Some("opus".into()),
+                ..Default::default()
+            },
+            on(Provider::Codex, codex::MODEL),
+            on(Provider::Grok, "grok-4.5"),
+        ];
+    })
+    .await;
+    whole(&h.scripts, "HEAD/1.sh", &member(2, 1));
+    whole(
+        &h.scripts,
+        "HEAD/2.sh",
+        &member_told_by("first_prompt", 1, 1),
+    );
+    let label = json!([{"do": "label", "repo": REPO, "issue": ISSUE, "label": PROPOSED}]);
+    let asked = the_director_asks(h, &[with_actions("The council chose to wait.", &label)]).await;
+    assert_eq!(
+        asked.action.state,
+        DirectorActionState::Done,
+        "{:?}",
+        asked.action
+    );
+    let council = asked.action.council.as_ref().unwrap();
+    assert_eq!(council.decided, Some(1));
+    let voted: Vec<_> = council.votes.iter().map(|vote| vote.provider).collect();
+    assert_eq!(voted, [Provider::Claude, Provider::Codex]);
+
+    let thread = the_thread_when(&asked, |thread| {
+        line(thread, "label").is_some_and(|line| line["state"] == "done")
+    })
+    .await;
+    assert_eq!(asked.h.github.labels(ISSUE), [PROPOSED]);
+    let question = line(&thread, "council").expect("the thread shows the question");
+    assert_eq!(question["council"]["votes"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        question["council"]["missing"],
+        json!([{"provider": "grok", "reason": "not signed in"}])
+    );
+
+    let pressed = asked.buttons.pressed();
+    let comment = pressed[1].1["text"].as_str().unwrap();
+    assert!(
+        comment.contains("2 of 3 members ran. Grok: not available."),
+        "{comment}"
+    );
+}
+
+#[test]
+fn what_two_of_three_members_agree_on_runs_while_grok_is_signed_in_nowhere() {
+    isolated(
+        module_path!(),
+        "what_two_of_three_members_agree_on_runs_while_grok_is_signed_in_nowhere",
+        what_two_of_three_members_agree_on_runs,
+    );
 }
 
 #[test]
