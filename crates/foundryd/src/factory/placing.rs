@@ -4652,6 +4652,29 @@ mod tests {
             }
 
             #[test]
+            fn a_paused_or_offline_machine_with_fewer_entries_keeps_its_own_reason() {
+                let paused = Worker {
+                    paused: true,
+                    ..runs(3)
+                };
+                let offline = Worker {
+                    online: false,
+                    ..runs(3)
+                };
+                for (fewer, because) in [(paused, "a: paused"), (offline, "a: offline")] {
+                    let (_, settings, view) = fleet(&[fewer, busy(4)]);
+                    for need in NEEDS {
+                        let refused = place(&settings, &view, need).unwrap_err();
+                        assert!(refused.busy, "{refused:?}");
+                        assert!(
+                            refused.reasons.iter().any(|said| said == because),
+                            "{refused:?}"
+                        );
+                    }
+                }
+            }
+
+            #[test]
             fn a_machine_kept_for_a_waiting_gate_is_waited_for() {
                 let (ids, settings, view) = fleet(&[runs(3), runs(4)]);
                 let seats = FOUR.map(seat_on);

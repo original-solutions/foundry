@@ -4360,6 +4360,61 @@ mod seats_not_available {
     }
 
     #[test]
+    fn a_start_sent_again_waits_while_a_recorded_seat_s_account_is_at_its_limit() {
+        let mut flow = one_seat_on_codex(vec![openai_key()]);
+        flow.rig
+            .worker
+            .on_start_council(Err(WorkerError::Unreachable("no route".into())));
+        flow.go();
+        let first = recorded(&flow);
+        assert_eq!(first[0].1, LISTED);
+
+        its_machine_has(
+            &mut flow,
+            with_a_codex_seat(),
+            vec![codex_key(AccountStatus::AtLimit)],
+        );
+        let step = flow.go();
+        assert!(
+            matches!(&step, GateStep::Waiting { reason } if reason.contains("waiting for its machine")),
+            "{step:?}"
+        );
+        assert_eq!(flow.starts().len(), 1);
+        assert_eq!(recorded(&flow), first);
+    }
+
+    #[test]
+    fn a_secret_in_a_missing_seats_reason_never_reaches_the_ledger() {
+        let mut flow = begin(Review::Council);
+        seated(&mut flow, &LISTED);
+        let gone = AccountRecord {
+            provider: Provider::Claude,
+            status: AccountStatus::SignedOut,
+            identity: foundry_proto::factory::IdentityKey::new("key", "hunter2"),
+            email: "hunter2".into(),
+            ..openai_key()
+        };
+        flow.settings.council = flow.settings.council.clone().with(
+            CouncilLens::ShippingRisk,
+            CouncilSeat {
+                account: Some(gone.identity.clone()),
+                ..CouncilSeat::default()
+            },
+        );
+        flow.requested();
+        its_machine_has(&mut flow, gate_machine(), vec![gone]);
+        super::shadow::hides_hunter2_in(&mut flow);
+        flow.go();
+        let (_, _, missing) = recorded(&flow).remove(0);
+        assert!(missing[0].reason.contains("[hidden]"), "{missing:?}");
+        let steps = flow.steps();
+        assert!(
+            !steps.iter().any(|step| step.contains("hunter2")),
+            "{steps:?}"
+        );
+    }
+
+    #[test]
     fn the_next_review_looks_at_every_seat_again() {
         let mut flow = one_seat_on_codex(Vec::new());
         flow.go();

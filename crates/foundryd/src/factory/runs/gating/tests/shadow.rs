@@ -326,6 +326,16 @@ impl Side {
     }
 }
 
+pub(super) fn hides_hunter2_in(flow: &mut Flow) {
+    let fake = flow.rig.fake.clone();
+    flow.rig.tracker = Hiding::new(
+        fake.clone(),
+        Arc::new(|text: &str| text.replace("hunter2", "[hidden]")),
+    )
+    .with_poster(poster())
+    .with_council_poster(fake.council_posting());
+}
+
 fn unreachable<T>() -> Result<T, WorkerError> {
     Err(WorkerError::Unreachable("no route".into()))
 }
@@ -968,6 +978,21 @@ mod placed {
             "{comment}"
         );
         assert!(!comment.contains(&machine().to_string()), "{comment}");
+    }
+
+    #[test]
+    fn a_shadow_asked_for_again_never_starts_without_a_recorded_seat_that_signed_out() {
+        let mut side = Side::asked();
+        side.seat_names_an_account();
+        side.flow.rig.worker.on_create(unreachable());
+        side.drives();
+        assert_eq!(side.flow.count("council-seats "), 1);
+        side.accounts.clear();
+        side.flow.rig.worker.on_create(Ok(shadow_ws(2)));
+        side.drives();
+        side.incomplete(NO_LONGER_READY);
+        assert!(side.flow.starts().is_empty());
+        assert_eq!(side.flow.count("council-seats "), 1);
     }
 
     #[test]
@@ -1792,13 +1817,7 @@ mod told {
     }
 
     pub(super) fn hides_hunter2(side: &mut Side) {
-        let fake = side.flow.rig.fake.clone();
-        side.flow.rig.tracker = Hiding::new(
-            fake.clone(),
-            Arc::new(|text: &str| text.replace("hunter2", "[hidden]")),
-        )
-        .with_poster(poster())
-        .with_council_poster(fake.council_posting());
+        hides_hunter2_in(&mut side.flow);
     }
 
     #[test]
