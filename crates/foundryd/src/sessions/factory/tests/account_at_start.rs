@@ -530,7 +530,7 @@ mod named_by_a_council_seat {
         let seat = CouncilStart {
             provider: Provider::Claude,
             project: ProjectId::random(),
-            lens: foundry_proto::settings::CouncilLens::Correctness,
+            lens: Some(foundry_proto::settings::CouncilLens::Correctness),
             label: "correctness".into(),
             model: MODEL.into(),
             effort: EFFORT.into(),

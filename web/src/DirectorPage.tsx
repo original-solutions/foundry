@@ -2,11 +2,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Fragment, useId, useState, type ReactNode } from "react";
 import { ApiError, directorThread, directorWork, isNotCarried, isOffline, sendDirectorMessage, type DirectorThreadEntry, type IssueKey } from "./api";
+import { choiceOf, voterOf } from "./councilVote";
 import { DirectorProposals } from "./DirectorProposals";
 import { inRepo, issueShown, issueUrl, parseRun } from "./factory";
 import { DIRECTOR_MESSAGE_LIMIT, DIRECTOR_MOST_ACTIONS } from "./generated/limits";
 import type { DirectorActionLine, DirectorEventEntry, DirectorReplyEntry, DirectorThreadList } from "./generated/rest";
-import type { DirectorAct, RulingEnd } from "./generated/wire";
+import type { CouncilPlace, DirectorAct, RulingEnd } from "./generated/wire";
 import { couldNot } from "./labels";
 import { button, field, primaryButton } from "./Modal";
 import { BOARD_BUSY_EVERY, pollEvery } from "./poll";
@@ -65,7 +66,7 @@ export function DirectorPage({ machines, connected }: Props) {
               const key = keyOf(entry);
               return (
                 <li key={key} className="py-4 first:pt-0">
-                  <ThreadEntry entry={entry} machines={machines} open={open === key} onToggle={() => setOpen(open === key ? undefined : key)}>
+                  <ThreadEntry entry={entry} entries={entries} machines={machines} open={open === key} onToggle={() => setOpen(open === key ? undefined : key)}>
                     {entry.kind === "message" && waiting.has(entry.id) && <Waiting list={thread.data} id={entry.id} />}
                     {entry === newest && <DirectorProposals summary={newest} />}
                   </ThreadEntry>
@@ -91,6 +92,8 @@ function moves(entries: Entry[] | undefined): boolean {
   if (waitingIn(entries).size > 0) return true;
   const replies = (entries ?? []).filter((entry) => entry.kind === "reply");
   const told = new Set(replies.filter((reply) => reply.follow_up).map((reply) => reply.message));
+  const acted = new Set(replies.flatMap(({ decision }) => (decision ? [placeOf(decision.reply, decision.index)] : [])));
+  if (replies.some(({ stamp, actions = [] }) => actions.some(({ council }, index) => council?.decided !== undefined && !acted.has(placeOf(stamp, index))))) return true;
   return replies.some(({ message, follow_up, actions = [] }) => actions.some(({ state }) => state === "asked" || (state !== "done" && !follow_up && !told.has(message))));
 }
 
@@ -186,13 +189,21 @@ function SendAgain({ text }: { text: string }) {
 
 const keyOf = ({ stamp }: Entry) => `${stamp.seq}:${stamp.by}`;
 
-function ThreadEntry({ entry, machines, open, onToggle, children }: { entry: Entry; machines: Props["machines"]; open: boolean; onToggle: () => void; children?: ReactNode }) {
+const placeOf = ({ seq, by }: Entry["stamp"], index: number) => `${seq}:${by}:${index}`;
+
+function questionOf({ reply: { seq, by }, index }: CouncilPlace, entries: Entry[]): string | undefined {
+  const reply = entries.find(({ kind, stamp }) => kind === "reply" && stamp.seq === seq && stamp.by === by);
+  const act = reply?.kind === "reply" ? reply.actions?.[index]?.act : undefined;
+  return act?.do === "council" ? act.question : undefined;
+}
+
+function ThreadEntry({ entry, entries, machines, open, onToggle, children }: { entry: Entry; entries: Entry[]; machines: Props["machines"]; open: boolean; onToggle: () => void; children?: ReactNode }) {
   const title = useId();
   return (
     <article aria-labelledby={title} className="flex flex-col gap-2">
       <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-neutral-400">
         <h2 id={title} className="text-sm font-medium text-neutral-100">
-          {titleOf(entry)}
+          {titleOf(entry, entries)}
         </h2>
         {entry.kind === "event" && <About entry={entry} />}
         <time dateTime={entry.at} className="tabular-nums sm:ml-auto">
@@ -246,7 +257,7 @@ function Action({ line, machines }: { line: DirectorActionLine; machines: Props[
   const { act } = line;
   const says = wordsOf(act);
   return (
-    <li className="flex flex-col gap-0.5">
+    <li aria-label={act.do === "council" ? deedOf(act) : undefined} className="flex flex-col gap-0.5">
       <p className="flex flex-wrap items-baseline gap-x-2 break-words text-neutral-300">
         <span className="min-w-0 break-words">{deedOf(act)}</span>
         <Target act={act} machines={machines} />
@@ -275,8 +286,51 @@ function Action({ line, machines }: { line: DirectorActionLine; machines: Props[
           <ReplyText text={line.result} />
         </blockquote>
       )}
-      {act.do !== "message" && line.result && <p className="whitespace-pre-line break-words text-neutral-300">{`Release Manager: ${line.result}`}</p>}
+      {act.do === "council" && <Council act={act} asked={line.council} />}
+      {act.do !== "message" && line.result && <p className="whitespace-pre-line break-words text-neutral-300">{act.do === "queue_note" ? `Release Manager: ${line.result}` : line.result}</p>}
     </li>
+  );
+}
+
+function Council({ act, asked }: { act: Extract<DirectorAct, { do: "council" }>; asked: DirectorActionLine["council"] }) {
+  const { question, choices, leaning, why, issues = [], runs = [] } = act;
+  const votes = asked?.votes ?? [];
+  return (
+    <div className="flex flex-col gap-1 break-words text-neutral-400">
+      <p className="whitespace-pre-line text-neutral-200">{question}</p>
+      <ul aria-label="Choices">
+        {choices.map((_, at) => (
+          <li key={at}>{choiceOf(choices, at + 1)}</li>
+        ))}
+      </ul>
+      <p className="whitespace-pre-line">{`The Director leans to: ${choices[leaning - 1] ?? choiceOf(choices, leaning)}. ${why}`}</p>
+      {issues.length + runs.length > 0 && (
+        <p className="flex flex-wrap gap-x-2">
+          About
+          {issues.map(({ repo, issue }) => (
+            <IssueAt key={`${repo}#${issue}`} repo={repo} issue={issue} />
+          ))}
+          {runs.map((run) => (
+            <RunAt key={run} run={run} />
+          ))}
+        </p>
+      )}
+      {votes.length > 0 && (
+        <ul aria-label="Votes" className="flex flex-col gap-1 border-l-2 border-neutral-800 pl-3">
+          {votes.map((vote) => (
+            <li key={vote.member}>
+              <p className="flex flex-wrap gap-x-2">
+                <span>{vote.member}</span>
+                <span className="min-w-0 break-words">{voterOf(vote)}</span>
+                <span className="min-w-0 break-words text-neutral-200">{choiceOf(choices, vote.choice)}</span>
+              </p>
+              <p className="whitespace-pre-line">{vote.why}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+      {asked?.decided !== undefined && <p className="text-neutral-200">{`The council decided: ${choiceOf(choices, asked.decided)}`}</p>}
+    </div>
   );
 }
 
@@ -315,15 +369,19 @@ function Target({ act, machines }: { act: DirectorAct; machines: Props["machines
   }
   if (act.do === "queue_note") return <span className="min-w-0 break-all text-neutral-300">{act.repo}</span>;
   if (!("run" in act)) return null;
-  const run = parseRun(act.run);
+  return <RunAt run={act.run} />;
+}
+
+function RunAt({ run: id }: { run: string }) {
+  const run = parseRun(id);
   return (
-    <Link to="/" search={{ card: act.run }} className={linkLook}>
-      {run ? `${inRepo(`${run.owner}/${run.repo}`, run.issue)}, run ${run.attempt}` : act.run}
+    <Link to="/" search={{ card: id }} className={linkLook}>
+      {run ? `${inRepo(`${run.owner}/${run.repo}`, run.issue)}, run ${run.attempt}` : id}
     </Link>
   );
 }
 
-const deeds = { retry: "Retry", resume: "Resume", answer: "Send answer", stop: "Stop", comment: "Comment on", close: "Close", message: "Message a session", queue_note: "Note to the merge queue" };
+const deeds = { retry: "Retry", resume: "Resume", answer: "Send answer", stop: "Stop", comment: "Comment on", close: "Close", message: "Message a session", queue_note: "Note to the merge queue", council: "Ask the council" };
 
 function deedOf(act: DirectorAct): string {
   if (act.do === "label") return `Label ${act.label}`;
@@ -424,9 +482,16 @@ const ends: Record<RulingEnd, string> = {
   unknown: "Ruling ended",
 };
 
-function titleOf(entry: Entry): string {
+function replyTitle({ follow_up, decision }: DirectorReplyEntry, entries: Entry[]): string {
+  if (follow_up) return "What the Director's actions did";
+  if (!decision) return "The Director's reply";
+  const question = questionOf(decision, entries);
+  return `What the Director did with the council's decision${question === undefined ? "" : ` on: ${question}`}`;
+}
+
+function titleOf(entry: Entry, entries: Entry[]): string {
   if (entry.kind === "message") return "Message to the Director";
-  if (entry.kind === "reply") return entry.follow_up ? "What the Director's actions did" : "The Director's reply";
+  if (entry.kind === "reply") return replyTitle(entry, entries);
   if (entry.kind === "summary") return "Summary";
   const { event } = entry;
   if (event.kind === "ruling_ended") return ends[event.answer ?? "unknown"];

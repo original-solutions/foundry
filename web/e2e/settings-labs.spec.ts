@@ -21,6 +21,7 @@ const url = (at: string) => `${process.env.FOUNDRY_E2E_URL}${at}`;
 const BLOCKER = "Rates come from one table";
 const FREED = "Invoices read the new rates";
 const HELD = "The rates page prints";
+const BUILDING = "A clearance's number and state live on its document";
 const OTHER = "Old rates can be exported";
 const SAMPLES = ["API reference access rules", "Publish the API reference", "Test guest access"];
 
@@ -89,6 +90,63 @@ for (const { name, viewport, colorScheme } of LOOKS) {
     test.use({ viewport, colorScheme });
     const phone = viewport.width < 768;
 
+    if (!phone) {
+      test("Click away to close turns on with no reload, and then a click on empty space closes the peek", async ({ page }) => {
+        await serve(page, rates());
+        await page.goto(url("/settings/labs"));
+        const clickAway = page.getByRole("switch", { name: "Click away to close" });
+        await expect(clickAway).not.toBeChecked();
+        await clickAway.scrollIntoViewIfNeeded();
+        await picture(page, "1-off");
+        const loads: string[] = [];
+        page.on("load", () => loads.push(page.url()));
+
+        await page.getByRole("link", { name: "Open the board" }).click();
+        const peek = page.getByRole("complementary", { name: `Peek at ${BUILDING}` });
+        const card = page.getByRole("article", { name: BUILDING, exact: true });
+        await card.click();
+        await expect(peek).toBeVisible();
+        const column = (await upNext(page).boundingBox())!;
+        const space = { x: column.x + column.width / 2, y: 900 };
+        await page.mouse.click(space.x, space.y);
+        await expect(peek).toBeVisible();
+
+        await page.keyboard.press("ControlOrMeta+k");
+        await page.getByRole("combobox").fill("click away");
+        await page.getByRole("option", { name: /Click away to close/ }).click();
+        await expect(page).toHaveURL(url("/settings/labs#clickAway"));
+        await expect(clickAway).toBeFocused();
+        await page.keyboard.press("Space");
+        await expect(clickAway).toBeChecked();
+        await expect(page.getByText("1 of 2 enabled")).toBeVisible();
+        await picture(page, "2-on");
+        await page.getByRole("link", { name: "Open the board" }).click();
+
+        await card.click();
+        await expect(peek).toBeVisible();
+        const words = (await peek.getByText(BUILDING).first().boundingBox())!;
+        await page.mouse.move(words.x + words.width - 4, words.y + words.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(words.x + 10, words.y + words.height / 2, { steps: 4 });
+        await page.mouse.move(space.x, space.y, { steps: 8 });
+        await page.mouse.up();
+        expect(await page.evaluate(() => getSelection()?.toString().length)).toBeGreaterThan(3);
+        await expect(peek).toBeVisible();
+        await picture(page, "3-selected");
+
+        await page.mouse.click(space.x, space.y, { button: "right" });
+        await expect(peek).toBeVisible();
+        await page.mouse.click(space.x, space.y);
+        await expect(peek).toHaveCount(0);
+        await expect(card).toHaveAttribute("aria-current", "true");
+        await expect(card).not.toBeFocused();
+        await picture(page, "4-closed");
+        await page.keyboard.press("Space");
+        await expect(peek).toBeVisible();
+        expect(loads).toEqual([]);
+      });
+    }
+
     test("the switch in Labs names what each blocker unlocks in Up next, in this browser only", async ({ page, browser }) => {
       await serve(page, rates());
       await page.goto(url("/"));
@@ -99,14 +157,14 @@ for (const { name, viewport, colorScheme } of LOOKS) {
       await expect(page.getByRole("link", { name: "Labs settings" })).toHaveCount(0);
 
       await page.goto(url("/settings/labs"));
-      await expect(page.getByText("0 of 1 enabled")).toBeVisible();
+      await expect(page.getByText("0 of 2 enabled")).toBeVisible();
       await expect(page.getByText("After #2411", { exact: true })).toBeVisible({ visible: !phone });
       await expect(page.getByText("When #2411 finishes", { exact: true })).toBeVisible({ visible: phone });
       expect(await sideways(page)).toEqual([]);
       await picture(page, "1-off");
 
       await experiment(page).check();
-      await expect(page.getByText("1 of 1 enabled")).toBeVisible();
+      await expect(page.getByText("1 of 2 enabled")).toBeVisible();
       expect(await page.evaluate(() => localStorage.getItem("foundry.labs"))).toBe('{"unlocks":true}');
       await picture(page, "2-on");
       await page.getByRole("link", { name: "Open Up next" }).click();
