@@ -1,4 +1,4 @@
-import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, onlineManager, QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
@@ -6,10 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Launch } from "../Composer";
 import { machineQuery, type FactoryStatus, type FactoryWaiting, type HeldUp, type HostSession, type LiveRun, type Shipping, type UiMessage } from "../api";
 import { routeTree } from "../App";
+import { archiveOf } from "../Archive";
 import { emptyState, type FleetState, type MachineView, type WorkspaceView } from "../fleet";
 import type { FleetViewValue } from "../FleetView";
 import type { FactoryOverview } from "../generated/rest";
-import type { ManualWorkspace, MachineHeld, PoolMode } from "../generated/wire";
+import type { AnyRecord, ManualWorkspace, MachineHeld, PoolMode } from "../generated/wire";
 import type { AttentionItem } from "../attention/attention";
 import { Shell, type ShellValue } from "../pages";
 import { heldUp, liveRun, ME, OTHER, sample, session, settings, terminal, workspace } from "../test-fixtures";
@@ -50,6 +51,7 @@ vi.mock("@xterm/xterm", async () => (await import("../test-xterm")).xtermMock(0)
 vi.mock("@xterm/addon-fit", () => ({
   FitAddon: class {
     fit() {}
+    proposeDimensions() {}
   },
 }));
 
@@ -1661,6 +1663,79 @@ describe("selecting a card and the peek", () => {
     expect(peeked()).toBeNull();
     press(" ");
     expect(peeked()).toBeNull();
+  });
+});
+
+describe("the peek of a card that leaves the board as its session ends", () => {
+  beforeEach(() => {
+    peekMode.real = true;
+  });
+  afterEach(() => {
+    peekMode.real = false;
+  });
+
+  const gone = (id: string) => terminal(ME, `t-${id}`, id, "exited", { deleted: true, version: 2 });
+  const held = (id: string, name: string) => [workspace(ME, id, name), terminal(ME, `t-${id}`, id), session(ME, `s-${id}`, id, `t-${id}`, "working")];
+  const both = (first: WorkspaceView[], records: AnyRecord[]) => fleet({ records: [...records, ...held("w2", "second")] }, { machines: [machine(ME, "studio", { workspaces: [...first, manualView("w2", "second", "working")] })] });
+  const working = both([manualView("w1", "first", "working")], held("w1", "first"));
+  const ended = both([{ ...manualView("w1", "first"), sessions: [] }], [workspace(ME, "w1", "first"), gone("w1"), session(ME, "s-w1", "w1", "t-w1", "finished", { version: 2 })]);
+  const archived = both([], [workspace(ME, "w1", "first", { deleted: true, version: 2 }), gone("w1")]);
+  const ending = both([{ ...manualView("w1", "first"), sessions: [{ ...manualView("w1", "first").sessions[0], state: "finished" }] }], held("w1", "first"));
+  let swap: (next: Partial<FleetViewValue>) => void = () => {};
+  let client: QueryClient;
+  function Moving() {
+    const mine = useQueryClient();
+    const [now, set] = useState(working);
+    useEffect(() => {
+      client = mine;
+      swap = (next) => act(() => set(() => next));
+    }, [mine]);
+    return flowTree(now);
+  }
+  const open = async () => {
+    fakeDaemon({ "GET /api/factory": () => json(200, overview()) });
+    await renderApp(<Moving />, "/");
+    fireEvent.click(screen.getByRole("article", { name: "first" }));
+    await screen.findByRole("complementary", { name: "Peek at first" });
+  };
+  const peek = () => screen.queryByRole("complementary", { name: "Peek at first" });
+
+  it("keeps the peek open on the session's last screen, without the card's stage, until the person closes it", async () => {
+    await open();
+    expect(peek()!.querySelector("[data-stage-pill]")).not.toBeNull();
+    swap(ending);
+    swap(ended);
+    expect(screen.queryByRole("article", { name: "first" })).toBeNull();
+    expect(within(peek()!).getByTestId("kept-bar").textContent).toContain("Ended.");
+    expect(peek()!.querySelector("[data-stage-pill]")).toBeNull();
+    swap(archived);
+    expect(within(peek()!).getByTestId("kept-bar")).toBeDefined();
+    fireEvent.click(within(peek()!).getByRole("button", { name: "Close peek" }));
+    expect(peek()).toBeNull();
+  });
+
+  it("goes to another card the person clicks", async () => {
+    await open();
+    swap(ended);
+    expect(peek()).not.toBeNull();
+    fireEvent.click(screen.getByRole("article", { name: "second" }));
+    expect(await screen.findByRole("complementary", { name: "Peek at second" })).toBeDefined();
+    expect(peek()).toBeNull();
+  });
+
+  it("follows the card when it comes back", async () => {
+    await open();
+    swap(ended);
+    swap(both([{ ...manualView("w1", "first"), sessions: [{ ...manualView("w1", "first", "working").sessions[0], terminal: "t-again" }] }], [workspace(ME, "w1", "first"), terminal(ME, "t-again", "w1"), session(ME, "s-w1", "w1", "t-again", "working", { version: 3 })]));
+    expect(within(peek()!).queryByTestId("kept-bar")).toBeNull();
+    expect(peek()!.querySelector("[data-stage-pill]")).not.toBeNull();
+  });
+
+  it("closes when the person archived the workspace from this page", async () => {
+    await open();
+    act(() => void client.getMutationCache().build(client, { ...archiveOf("w1"), mutationFn: () => new Promise<null>(() => {}) }).execute(false));
+    swap(archived);
+    expect(peek()).toBeNull();
   });
 });
 

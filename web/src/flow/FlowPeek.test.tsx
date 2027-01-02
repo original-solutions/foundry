@@ -197,6 +197,37 @@ describe("the last screen of a session that ends while its row is open in the pe
     expect(pane()).toBe("t5");
   });
 
+  it("still reads Failed once the terminal of a session that failed is gone", async () => {
+    await show(gating());
+    openRow("t5");
+    swap(gating({ terminals: [builder, sessionRow("failed", { terminal: "t5", session: "s5", workspace: "w2" }), setup] }));
+    expect(within(rows()[1]).getByText("Failed")).toBeDefined();
+    swap(after());
+    expect(pane()).toBe("t5");
+    expect(within(rows()[1]).getByText("Failed")).toBeDefined();
+  });
+
+  it("goes to the lead once a settled row it kept is forgotten or expires", async () => {
+    await show(gating());
+    openRow("t5");
+    swap(after({ terminals: [builder, sessionRow("finished", { terminal: "t5", session: "s5", workspace: "w2", settled: true })] }));
+    expect(pane()).toBe("t5");
+    swap(after());
+    expect(pane()).toBe("t1");
+    expect(kept()).toBeUndefined();
+    expect(rows()).toHaveLength(1);
+  });
+
+  it("hands the kept terminal the same screen on every render", async () => {
+    await show(gating());
+    openRow("t5");
+    swap(after());
+    const first = kept();
+    expect(first).toBeDefined();
+    swap(after());
+    expect(kept()).toBe(first);
+  });
+
   it("lets the row go once the person opens another", async () => {
     await show(gating());
     openRow("t5");

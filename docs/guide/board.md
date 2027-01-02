@@ -152,7 +152,7 @@ Click the card again, press `Esc` or use the close button to close the peek. The
 
 The peek follows its card as the card moves. It closes when the card goes back to **Up next**.
 
-When the session you are watching in the peek ends, its row stays open with its last screen, with **Resume** under it when the session can be resumed. It stays until you open another row, close the peek or go to another card, even when Foundry has archived its workspace.
+When the session you are watching in the peek ends, its row stays open with its last screen, with **Resume** under it when the session can be resumed. It stays until you open another row, close the peek or go to another card, even when Foundry has archived its workspace or the card has left the board. Archiving the workspace yourself from this page lets the row of a session that got no prompt go.
 
 ### Cards you viewed recently
 

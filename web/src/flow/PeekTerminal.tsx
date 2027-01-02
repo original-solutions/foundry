@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import type { MachineView } from "../fleet";
 import { TerminalPane, type KeptScreen } from "../TerminalPane";
 import type { FlowTerminal } from "./place";
@@ -6,6 +7,9 @@ export const onThis = (machine: MachineView | undefined, here: string | undefine
 
 export function PeekTerminal({ terminal, name, here, readOnly, kept }: { terminal: FlowTerminal; name: string; here: string | undefined; readOnly: boolean; kept?: KeptScreen }) {
   const local = terminal.kind !== "session" || terminal.relay !== true;
+  const shown = kept?.name;
+  const workspace = kept?.workspace;
+  const still = useMemo(() => (shown === undefined || workspace === undefined ? undefined : { name: shown, workspace }), [shown, workspace]);
   return (
     <TerminalPane
       id={terminal.terminal}
@@ -17,7 +21,7 @@ export function PeekTerminal({ terminal, name, here, readOnly, kept }: { termina
       changesOf={local ? terminal.workspace : undefined}
       look="flow"
       readOnly={readOnly}
-      kept={kept}
+      kept={still}
     />
   );
 }

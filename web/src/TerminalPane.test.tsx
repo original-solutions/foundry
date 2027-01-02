@@ -34,6 +34,7 @@ const screenOps = vi.hoisted(() => ({
   key: null as ((event: KeyboardEvent) => boolean) | null,
   wheel: null as ((event: WheelEvent) => boolean) | null,
   disposed: 0,
+  proposed: { cols: 72, rows: 40 },
 }));
 
 vi.mock("@xterm/xterm", () => ({
@@ -119,7 +120,7 @@ vi.mock("@xterm/addon-fit", () => ({
       screenOps.sized.push("fit");
     }
     proposeDimensions() {
-      return { cols: 72, rows: 40 };
+      return screenOps.proposed;
     }
   },
 }));
@@ -165,6 +166,7 @@ beforeEach(() => {
   screenOps.ops = [];
   screenOps.typed = null;
   screenOps.resized = null;
+  screenOps.proposed = { cols: 72, rows: 40 };
   screenOps.term = null;
   screenOps.focused = false;
   screenOps.provider = null;
@@ -1422,7 +1424,31 @@ describe("the last screen of a session that ends while it is watched", () => {
     expect(screenOps.disposed).toBe(1);
   });
 
-  it("keeps its size, so its lines do not wrap again, when the page is resized", () => {
+  it("takes input on a new socket when its terminal turns out to be live", () => {
+    const { socket, show } = watch();
+    show(ended);
+    act(() => socket.end(1000));
+    show({ records: [space(), live, talked("idle")] });
+    expect(FakeSocket.all).toHaveLength(2);
+    expect(screen.queryByTestId("kept-bar")).toBeNull();
+    expect((screenOps.term as unknown as { options: Record<string, unknown> }).options.disableStdin).toBe(false);
+    expect(screenOps.key!(new KeyboardEvent("keydown", { key: "a" }))).toBe(true);
+    const again = FakeSocket.last();
+    act(() => again.open());
+    const sent = again.sent.length;
+    act(() => screenOps.typed?.("ls"));
+    expect(again.sent).toHaveLength(sent + 1);
+  });
+
+  it("opens no socket when what it kept is let go and its terminal is still gone", () => {
+    const { socket, show } = watch();
+    show(ended);
+    act(() => socket.end(1000));
+    show({ records: [space(), closed] });
+    expect(FakeSocket.all).toHaveLength(1);
+  });
+
+  it.each([undefined, "flow"] as const)("keeps its size, so its lines do not wrap again, when the page is resized (look %s)", (look) => {
     let resize = () => {};
     vi.stubGlobal(
       "ResizeObserver",
@@ -1434,11 +1460,14 @@ describe("the last screen of a session that ends while it is watched", () => {
         disconnect() {}
       },
     );
-    const { show } = watch();
+    const { show } = watch({ look });
     show(ended);
     const sized = screenOps.sized.length;
+    const resized = vi.spyOn(screenOps.term as unknown as { resize: () => void }, "resize");
+    screenOps.proposed = { cols: 41, rows: 9 };
     act(() => resize());
     expect(screenOps.sized).toHaveLength(sized);
+    expect(resized).not.toHaveBeenCalled();
   });
 
   it("keeps Resume off until its state is ended, and while its machine is unreachable", () => {

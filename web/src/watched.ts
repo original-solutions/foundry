@@ -12,6 +12,8 @@ export interface Watched {
 export const keepsScreen = (workspace: WorkspaceView, terminal: string, session: string | undefined): boolean =>
   session !== undefined || (workspace.setup === terminal && (workspace.factory ?? gateWorkspace(workspace.name)) !== undefined);
 
+export const stillKept = ({ settled, was, archived }: { settled: boolean; was: boolean; archived: boolean }): boolean => settled || !(was || archived);
+
 interface Now {
   located: Located | undefined;
   closed: boolean;
@@ -30,10 +32,10 @@ export function watch(terminal: string, had: Watched | undefined, { located, clo
     return had && !had.ended && had.workspaceId === next.workspaceId && had.name === next.name && had.workspace === next.workspace ? had : next;
   }
   if (!had) return undefined;
+  if (!stillKept({ settled: settled !== undefined, was: had.ended === "settled", archived: archiving.includes(had.workspaceId) })) return undefined;
   if (settled) {
     if (settled.run && stuckBuild(records, factory, terminal)) return undefined;
     return had.ended === "settled" ? had : { ...had, ended: "settled" };
   }
-  if (had.ended === "settled" || archiving.includes(had.workspaceId)) return undefined;
   return had.ended === "gone" ? had : { ...had, ended: "gone" };
 }

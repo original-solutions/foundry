@@ -3,7 +3,7 @@ import { useArchiving } from "../Archive";
 import { locate, settledSessions, type WorkspaceView } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { sessionEnded } from "../labels";
-import { keepsScreen } from "../watched";
+import { keepsScreen, stillKept } from "../watched";
 import { leadOf, rowLook } from "./cardText";
 import type { FlowCard as Placed, FlowShadow, FlowTerminal } from "./place";
 
@@ -55,18 +55,24 @@ export function useOpenRow(card: Placed, own: FlowTerminal[]) {
   const resumed = session === undefined ? undefined : all.find((t) => t.kind === "session" && t.session === session && t.terminal !== watched?.row.terminal && !over(t));
   const settled = watched !== undefined && ((found?.kind === "session" && found.settled === true) || settledSessions(state.records, now).some((s) => s.terminal === watched.row.terminal));
   const gone = watched !== undefined && found === undefined;
+  const at = watched && locate(machines, watched.row.terminal)?.workspace;
+  const ran = at?.sessions.find((s) => s.terminal === watched?.row.terminal);
+  const live = at !== undefined && !(ran ? sessionEnded(ran.state) : at.shells.find((s) => s.id === watched?.row.terminal)?.state === "exited");
   const stays =
     watched !== undefined &&
     !resumed &&
-    (found ? over(found) : settled || locate(machines, watched.row.terminal) === undefined) &&
-    (settled || !(watched.settled || (gone && archiving.includes(watched.row.workspace))));
+    (found ? over(found) : settled || !live) &&
+    stillKept({ settled, was: watched.settled === true, archived: gone && archiving.includes(watched.row.workspace) });
 
   const pick = [resumed?.terminal, chosen, watched?.row.terminal].find((terminal) => all.some((t) => t.terminal === terminal));
   const open = stays ? watched.row.terminal : (pick ?? leadOf(card));
   const openRow = all.find((t) => t.terminal === open);
 
   let next: Watched | undefined;
-  if (stays) next = settled && !watched.settled ? { ...watched, settled } : watched;
+  if (stays) {
+    const row: FlowTerminal = found ?? (ran?.state === "failed" && watched.row.kind === "session" && watched.row.state !== "failed" ? { ...watched.row, state: "failed" } : watched.row);
+    next = row === watched.row && (!settled || watched.settled) ? watched : { ...watched, row, settled: settled || watched.settled };
+  }
   else if (openRow && watched?.row === openRow) next = watched;
   else if (openRow && !(openRow.kind === "session" && openRow.settled)) {
     const workspace = card.workspaces.find((w) => w.workspace.id === openRow.workspace)?.workspace;
@@ -93,6 +99,7 @@ export function useOpenRow(card: Placed, own: FlowTerminal[]) {
   const sections: Pick<FlowShadow, "workspace" | "number" | "seats">[] = home && !shadows.some((s) => s.workspace === home.workspace) ? [...shadows, { ...home, seats: [] }].sort((a, b) => a.number - b.number) : shadows;
   return {
     open,
+    holds: next !== undefined,
     kept,
     rows: missing && !home ? fill(own) : own,
     shadows: sections.map((s) => (home?.workspace === s.workspace ? { ...s, seats: fill(s.seats) } : s)),

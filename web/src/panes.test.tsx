@@ -475,6 +475,7 @@ describe("usePanes and the last screen of a session that ends while it is open",
     records: AnyRecord[];
     archiving?: string[];
     factory?: Record<string, FactoryStatus>;
+    current?: boolean;
   }
   let send: (next: Sent) => void;
   let watched: ReturnType<typeof usePanes>["watched"];
@@ -483,14 +484,14 @@ describe("usePanes and the last screen of a session that ends while it is open",
     const { terminalId } = useParams({ strict: false });
     const pathname = useRouterState({ select: (s) => s.location.pathname });
     const navigate = useNavigate();
-    const [{ records, archiving, factory }, setSent] = useState(initial);
+    const [{ records, archiving, factory, current }, setSent] = useState(initial);
     useEffect(() => {
       send = (next) => act(() => setSent(next));
     }, []);
     const now = useSettledNow(records);
     const machines = useMemo(() => fleet(records, settings(), {}, [ME], ME, { now }), [records, now]);
     const located = terminalId ? locate(machines, terminalId, undefined, undefined, records) : undefined;
-    const panes = usePanes({ terminalId, machines, records, located, now, factory, archiving });
+    const panes = usePanes({ terminalId, machines, records, located, now, factory, archiving, current });
     useEffect(() => {
       watched = panes.watched;
     });
@@ -533,6 +534,20 @@ describe("usePanes and the last screen of a session that ends while it is open",
     await settle();
     expect(read()).toMatchObject({ pathname: "/terminals/t1", attached: ["t1"] });
     expect(watched.t1).toMatchObject({ name: "opus", workspace: "fix login", ended: "gone" });
+  });
+
+  it("keeps the page of a session with no conversation whose records all went while the page was out of contact", async () => {
+    await renderApp(<WatchedProbe initial={{ records: here(space(), terminal(ME, "t1", "w1"), talk("s1", "t1", "idle")), current: true }} />, "/terminals/t1");
+    vi.useFakeTimers();
+    try {
+      send({ records: here(), current: true });
+      expect(watched.t1.ended).toBeUndefined();
+      await act(() => vi.advanceTimersByTimeAsync(ABSENT_AFTER * 2));
+      expect(read().pathname).toBe("/terminals/t1");
+      expect(watched.t1).toMatchObject({ name: "opus", workspace: "fix login", ended: "gone" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps either side of a split", async () => {

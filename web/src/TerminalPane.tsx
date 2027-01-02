@@ -384,6 +384,10 @@ const LivePane = memo(function LivePane({
     const term = shown.current?.term;
     if (term) term.options.disableStdin = mute;
   }, [mute]);
+  const runningNow = useRef(running);
+  useEffect(() => {
+    runningNow.current = running;
+  }, [running]);
   const stillNow = useRef(still);
   useEffect(() => {
     if (stillNow.current === still) return;
@@ -392,10 +396,6 @@ const LivePane = memo(function LivePane({
   }, [still]);
   const termNow = useCallback(() => shown.current?.term, []);
   const [status, setStatus] = useState<{ text: string; ended?: true } | null>(null);
-  const runningNow = useRef(running);
-  useEffect(() => {
-    runningNow.current = running;
-  }, [running]);
   const client = useQueryClient();
   const [peek, setPeek] = useState<Peeked | null>(null);
   const ended = useEffectEvent(() => onEnded?.());
@@ -535,7 +535,7 @@ const LivePane = memo(function LivePane({
         term.attachCustomKeyEventHandler(() => true);
         term.attachCustomWheelEventHandler(() => true);
         size();
-        if (socket?.readyState !== WebSocket.OPEN) attach();
+        if (runningNow.current !== false && socket?.readyState !== WebSocket.OPEN) attach();
         return;
       }
       if (socket?.readyState === WebSocket.CONNECTING) socket.close();
