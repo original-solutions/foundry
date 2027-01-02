@@ -36,22 +36,24 @@ const OWN_SETTINGS = "This account has its own Antigravity settings and skills."
 interface Facts {
   agent: AgentHeld;
   accounts: AccountRecord[];
+  away?: boolean;
 }
 let refresh: (facts: Facts) => void;
 
 function Page(start: Facts) {
-  const [{ agent, accounts }, set] = useState(start);
+  const [{ agent, accounts, away }, set] = useState(start);
   useEffect(() => {
     refresh = (facts) => act(() => set(facts));
   }, []);
   return withFleet(<NewSession workspace="w1" project="acme-web" branch="main" machine={{ id: "m1", name: "foundry-w4" }} />, {
-    here: "m1",
+    here: away ? "m0" : "m1",
     state: {
       ...emptyState,
       synced: true,
       protocol: ANTIGRAVITY_ACCOUNTS_SINCE,
+      protocols: { m1: ANTIGRAVITY_ACCOUNTS_SINCE },
       capabilities: { m1: { machine_settings: true, hosts: true, start_choices: true } },
-      accounts: [claude, ...accounts],
+      accounts: away ? accounts : [claude, ...accounts],
       held: { m1: { logins: [], skill: false, default: null, gateway: null, vims: null, agents: [agent] } },
     },
   });
@@ -133,6 +135,25 @@ describe("New Session with Antigravity accounts", () => {
     await pick(dialog, /^Work/);
     await pick(dialog, /^Machine login/);
     expect(account(dialog).textContent).toBe("AccountMachine login");
+    refresh({ agent: signedOut, accounts: [work] });
+    expect(account(dialog).textContent).toBe("AccountMachine login");
+    expect(startButton(dialog).disabled).toBe(true);
+  });
+
+  it("keeps the account it showed when only the model was picked", async () => {
+    await renderApp(<Page agent={agy} accounts={[work]} away />);
+    fireEvent.click(await screen.findByRole("button", { name: "New session" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Antigravity · / }));
+    fireEvent.click(within(await screen.findByTestId("model-picker-popover")).getByRole("button", { name: "gemini-4-neon-high" }));
+    expect(account(dialog).textContent).toBe("AccountMachine login");
+    refresh({ agent: signedOut, accounts: [work], away: true });
+    expect(account(dialog).textContent).toBe("AccountMachine login");
+    expect(startButton(dialog).disabled).toBe(true);
+  });
+
+  it("keeps the account it showed when Antigravity was picked", async () => {
+    const dialog = await opened({ agent: agy, accounts: [work] });
     refresh({ agent: signedOut, accounts: [work] });
     expect(account(dialog).textContent).toBe("AccountMachine login");
     expect(startButton(dialog).disabled).toBe(true);

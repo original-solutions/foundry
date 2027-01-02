@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { antigravityLogin, antigravityLogins, antigravityRefusal, defaultProvider, MACHINE_LOGIN } from "./accounts";
+import { antigravityLogin, antigravityLogins, antigravityRefusal, defaultProvider, MACHINE_LOGIN, machineLoginTaken } from "./accounts";
 import type { AccountRecord, AgentHeld } from "./generated/wire";
 
 vi.mock("./generated/limits", async (original) => ({ ...(await original<object>()), ANTIGRAVITY_ACCOUNTS_OPEN: true }));
@@ -31,5 +31,9 @@ describe("Antigravity accounts", () => {
   it("leave the machine login picked while Foundry has not read whether it is signed in", () => {
     const logins = antigravityLogins([added("Work")], { ...agy, signed_in: undefined }, "m2");
     expect(antigravityLogin(logins, undefined)?.identity).toBe(MACHINE_LOGIN);
+  });
+
+  it("cannot have the machine login's name, however it is written", () => {
+    expect(["Machine login", " machine LOGIN ", "Machine login 2"].map(machineLoginTaken).map(Boolean)).toEqual([true, true, false]);
   });
 });

@@ -5,6 +5,7 @@ import { ANTIGRAVITY_ACCOUNTS_SINCE } from "./generated/limits";
 import type { AccountRecord, AgentHeld } from "./generated/wire";
 import { SettingsAccountAccess } from "./SettingsAccountAccess";
 import { SettingsAccounts } from "./SettingsAccounts";
+import { problemLines } from "./test-accounts";
 import { settings } from "./test-fixtures";
 import {
   accountOption,
@@ -162,6 +163,15 @@ describe("the Antigravity rows of Settings → AI accounts", () => {
   });
 });
 
+describe("a signed out Antigravity account under the table", () => {
+  it("has a line that says where, and the machine login has none", async () => {
+    show({ accounts: [added("w5", "Work", { status: "signed_out" })], w5: agy({ signed_in: false }) });
+    await section();
+    expect(problemLines()).toHaveLength(1);
+    expect(problemLines()[0]).toContain("Signed out on name-w5.");
+  });
+});
+
 describe("the Antigravity card of Account access", () => {
   const access = (accounts: AccountRecord[], routes: Routes = {}) =>
     show({ accounts, Shown: SettingsAccountAccess }, routes);
@@ -207,7 +217,7 @@ describe("Add account for Antigravity", () => {
     expect(call?.body).toEqual({ provider: "antigravity", label: "Work" });
   });
 
-  it.each(["Machine login", "  machine LOGIN "])("refuses the label %j", async (label) => {
+  it.each(["Machine login", "  machine LOGIN ", "Machine login "])("refuses the label %j", async (label) => {
     show({ accounts: [] });
     const modal = await pick(label);
     const open = within(modal).getByRole<HTMLButtonElement>("button", { name: "Open terminal" });

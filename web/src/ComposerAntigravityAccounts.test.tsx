@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Composer, useCreateWorkspace } from "./Composer";
 import { emptyState } from "./fleet";
@@ -45,7 +45,9 @@ let refresh: (facts: Facts) => void;
 
 function Box(first: Facts) {
   const [{ here = agy, there = agy, accounts }, set] = useState(first);
-  refresh = (facts) => act(() => set(facts));
+  useEffect(() => {
+    refresh = (facts) => act(() => set(facts));
+  }, []);
   const launch = useCreateWorkspace();
   const given = settings({ accounts: { defaults: { provider: "claude", model: "opus", effort: "medium" } } });
   return withFleet(<Composer id="task" projects={[demo]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" settings={given} held={holds(here)} />, {
@@ -133,6 +135,17 @@ describe("the composer with Antigravity accounts", () => {
     refresh({ here: signedOut, accounts: [added("m1", "Work")] });
     expect(shown()).toBe("Machine login");
     expect(screen.getByText("Antigravity is not signed in on studio.")).toBeDefined();
+    expect(start().disabled).toBe(true);
+  });
+
+  it("keeps the account it showed when only the model was picked", async () => {
+    await show({ accounts: [added("m2", "Work")] });
+    on("m2");
+    fireEvent.click(screen.getByRole("button", { name: /^Model/ }));
+    fireEvent.click(within(await screen.findByTestId("model-picker-popover")).getByRole("button", { name: "gemini-4-neon-high" }));
+    expect(shown()).toBe("Machine login");
+    refresh({ there: signedOut, accounts: [added("m2", "Work")] });
+    expect(shown()).toBe("Machine login");
     expect(start().disabled).toBe(true);
   });
 
