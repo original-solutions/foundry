@@ -1,5 +1,5 @@
 import { linkOptions } from "@tanstack/react-router";
-import { accountsAtLimit, accountsSummary, providerLabel } from "./accounts";
+import { accountsAtLimit, accountsSummary } from "./accounts";
 import { directorDefaults } from "./directorApi";
 import type { FactorySettings, MachineHeld, Project, Schedule, SharedSettings } from "./api";
 import { settingsLine } from "./factory";
@@ -8,13 +8,13 @@ import type { AccountRecord, AccountSettings, AwaySettings } from "./generated/w
 import { BrainCircuitIcon, LayersIcon, PlugIcon, ShieldCheckIcon, UserRoundIcon } from "./icons";
 import { integrationOf, vimsLimits, vimsSettings } from "./integrations";
 import { plural } from "./labels";
-import { councilSeats, FACTORYS, seatNamed } from "./settingSpots";
+import { councilLenses, councilSeats } from "./settingSpots";
 import { isPaused } from "./machineApi";
 import type { Notify } from "./notify";
 import { nextRunText, type NextRun } from "./scheduleApi";
 import type { ThemeChoice } from "./theme";
 
-export type Category = "factory" | "director" | "council" | "projects" | "schedules" | "skills" | "machines" | "accounts" | "credentials" | "vims" | "browser" | "labs";
+export type Category = "factory" | "director" | "council" | "council-gate" | "projects" | "schedules" | "skills" | "machines" | "accounts" | "credentials" | "vims" | "browser" | "labs";
 
 export interface NavInput {
   factory?: FactorySettings;
@@ -73,6 +73,7 @@ export const categories: { category: Category; label: string }[] = [
   { category: "skills", label: "Skills" },
   { category: "director", label: "Director" },
   { category: "council", label: "Council" },
+  { category: "council-gate", label: "Council Review Gate" },
   { category: "credentials", label: "Credentials" },
   { category: "vims", label: "Vims" },
   { category: "browser", label: "This browser" },
@@ -151,13 +152,14 @@ function webhookSummary(machines: MachineView[], held: NavInput["held"]): string
 
 export function councilSummary(council: SharedSettings["council"]): string {
   const members = council?.members?.length ?? 0;
-  if (members > 0) return plural(members, "voting member");
-  const seats = councilSeats(council).map(({ seat }) => {
-    const agent = seatNamed(seat);
-    return agent ? `${providerLabel(agent.provider)} ${agent.model}` : seat?.model;
-  });
-  if (seats.every((seat) => !seat)) return `${FACTORYS} model`;
-  return seats.map((seat) => seat || FACTORYS).join(" · ");
+  return members > 0 ? plural(members, "voting member") : "Setup required";
+}
+
+export function councilGateSummary(council: SharedSettings["council"]): string {
+  const gate = council?.gate ?? "off";
+  if (gate === "off") return council?.members?.length ? "Off · optional" : "Off · requires Council";
+  const lenses = councilLenses.length + (council?.lenses?.length ?? 0);
+  return `${gate === "advises" ? "Shadow" : "Decides"} · ${plural(councilSeats(council).length, "seat")} · ${lenses} lenses`;
 }
 
 export function navEntries(input: NavInput): NavGroup[] {
@@ -192,6 +194,10 @@ export function navEntries(input: NavInput): NavGroup[] {
         entry("director", (input.director ?? directorDefaults).paused ? "off" : "running"),
         entry("council", councilSummary(input.council)),
       ],
+    },
+    {
+      title: "Review Gates",
+      entries: [entry("council-gate", councilGateSummary(input.council))],
     },
     {
       title: "Integrations",

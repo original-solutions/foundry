@@ -14,9 +14,9 @@ const HTTPS: &str = "https://";
 const TOKEN_USER: &str = "oauth2";
 const BITBUCKET_USER: &str = "x-bitbucket-api-token-auth";
 
-const ACCOUNT_MAX: usize = 255;
-const HOST_MAX: usize = 253;
-const LABEL_MAX: usize = 63;
+pub(crate) const ACCOUNT_MAX: usize = 255;
+pub(crate) const HOST_MAX: usize = 253;
+pub(crate) const LABEL_MAX: usize = 63;
 
 fn is_account(account: &str) -> bool {
     (1..=ACCOUNT_MAX).contains(&account.len())

@@ -230,6 +230,7 @@ pub struct Owner {
     background: bool,
     need: Need,
     pub(super) schedule: Schedule,
+    stuck_heard: bool,
     gate: Gate,
     halted: bool,
     pub(super) waiting: Option<String>,
@@ -286,6 +287,7 @@ impl Owner {
             background: false,
             need: Need::None,
             schedule: Schedule::new(),
+            stuck_heard: false,
             gate: Gate::Building,
             halted: false,
             waiting: None,
@@ -315,6 +317,17 @@ impl Owner {
             Standing::Elsewhere | Standing::Overtaken => false,
         };
         (shown && !self.unwritten).then_some(&self.session)
+    }
+
+    pub fn heard(&self) -> bool {
+        self.schedule.heard()
+    }
+
+    pub fn quiet_since(&self) -> Option<u64> {
+        let record = self.record()?;
+        record
+            .since
+            .filter(|_| record.state != SessionState::Stuck || self.stuck_heard)
     }
 
     pub fn waiting(&self) -> Option<&str> {
@@ -451,7 +464,7 @@ impl Owner {
 
     #[cfg(test)]
     #[cfg(not(macos_check))]
-    pub(super) fn set_state(&mut self, state: SessionState) {
+    pub(in crate::factory::vims) fn set_state(&mut self, state: SessionState) {
         self.session.state = state;
     }
 
@@ -535,6 +548,7 @@ impl Owner {
             Action::Wake => self.wake(ctx),
             Action::Capture => self.capture(ctx),
             Action::Stuck if self.session.state != SessionState::Stuck => {
+                self.stuck_heard = self.schedule.heard();
                 self.write(ctx, |session| session.state = SessionState::Stuck);
             }
             Action::Failed => {

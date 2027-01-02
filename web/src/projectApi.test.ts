@@ -422,6 +422,32 @@ describe("saveProjectFactory and the project's build workflow", () => {
   });
 });
 
+describe("saveProjectFactory and the project's council review", () => {
+  const answer = (extra: object = {}) => json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false, ...extra } });
+  const edit = { on: true, logins: ["bot"], paused: false };
+
+  it("sends the value only when given, empty meaning the default", async () => {
+    const calls = mockFetch(answer({ council_gate: "advises" }), answer(), answer({ council_gate: "advises" }));
+    await saveProjectFactory("p1", { ...edit, council_gate: "advises" });
+    await saveProjectFactory("p1", { ...edit, council_gate: "" });
+    await saveProjectFactory("p1", edit);
+    expect(calls.map((c) => (c.body as { council_gate?: string }).council_gate)).toEqual(["advises", "", undefined]);
+  });
+
+  it("keeps the value sent, or the one held, when the answer is unreadable", async () => {
+    const unreadable = () => json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false } });
+    mockFetch(unreadable(), unreadable());
+    const sent = await saveProjectFactory("p1", { ...edit, council_gate: "off" });
+    expect(sent.council_gate ?? "").toBe("off");
+    const held = await saveProjectFactory("p1", edit, undefined, { council_gate: "advises" });
+    expect(held.council_gate ?? "").toBe("advises");
+  });
+
+  it("maps a refusal naming the value to that field", () => {
+    expect(factoryRefusalField("council_gate")).toBe("council_gate");
+  });
+});
+
 describe("saveProjectFactory and the project's model and effort", () => {
   const answer = (extra: object = {}) => json(200, { factory: { on: true, logins: ["bot"], login: "bot", paused: false, ...extra } });
   const unreadable = () => json(200, { unreadable: true, factory: { on: true, logins: ["•••"], login: "•••", paused: false } });

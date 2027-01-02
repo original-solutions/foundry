@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { moved } from "./accounts";
-import { rankedMachines, type MachineView } from "./fleet";
+import { inCoordinatorOrder, rankedMachines, type MachineView } from "./fleet";
 import { movePriority } from "./machineApi";
 
 export interface Reorder {
@@ -57,5 +57,5 @@ export function useMachineOrder(machines: MachineView[]) {
       if (to !== undefined) place(machine, to);
     },
   };
-  return { listed: [...ranked, ...machines.filter((m) => m.rank === undefined)], count: ranked.length, reorder, error: move.error };
+  return { listed: inCoordinatorOrder(machines), count: ranked.length, reorder, error: move.error };
 }

@@ -6,7 +6,7 @@ export interface GripReorder<Id> {
   step: (id: Id, by: -1 | 1) => void;
 }
 
-export function ReorderGrip<Id>({ id, name, label, reorder, pending, className, children }: { id: Id; name: string; label: string; reorder: GripReorder<Id>; pending: boolean; className: string; children: ReactNode }) {
+export function ReorderGrip<Id>({ id, name, label, reorder, pending, className, children }: { id: Id; name: string; label: string; reorder: GripReorder<Id>; pending: boolean; className: string; children?: ReactNode }) {
   return (
     <button
       type="button"

@@ -145,14 +145,14 @@ test("a repo git cannot read is added by address only on Add anyway, then that s
   }
 });
 
-test("signing in a Claude account from AI accounts lists it as Ready with its plan", async ({ page, request }) => {
+test("signing in a Claude account from AI accounts makes it the first choice, with its plan", async ({ page, request }) => {
   try {
     await signIn(page);
 
     const row = page.getByRole("listitem").filter({ has: page.getByTestId("account-email").getByText("first-run@example.com", { exact: true }) });
     await expect(row).toHaveCount(1);
     await expect(row.getByTestId("account-plan")).toHaveText("Pro");
-    await expect(row.getByTestId("machine-chip")).toContainText("Ready");
+    await expect(row.getByTestId("account-cell")).toHaveAccessibleName(/: First choice$/);
   } finally {
     await signOut(request);
   }
