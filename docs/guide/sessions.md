@@ -1,6 +1,6 @@
 # Working in a terminal
 
-A terminal is where you talk to Claude Code, Codex, Antigravity or Grok, watch what it does, read its changes and answer it. Open one from a card on the Flow board or from the jump palette. See [The Flow board](board.md#peek-at-a-card).
+A terminal is where you talk to Claude Code, Codex, Antigravity or Grok, watch what it does, read its changes and answer it. Open one from a card on the Flow board or from the jump palette. See [The Flow board](board.md).
 
 ## The header
 
