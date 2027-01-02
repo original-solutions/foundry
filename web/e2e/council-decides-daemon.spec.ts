@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { BUILDER, DIRECTOR, type FactoryDaemon, type GitHere, OWNER, type Played, type Reviewed, type ReviewStep, startFactory, type Turn } from "./factory-daemon";
@@ -33,8 +33,13 @@ const ofPull = (github: FakeGithub, { pr }: Asked, holds: string) => github.comm
 const verdict = (finds: boolean) =>
   [`COUNCIL-READY: ${finds ? "no" : "yes"}`, "WIN: high", "RISK: low", ...(finds ? [`FINDING: new | issue-2.md:1 | ${FOUND}`] : []), "STILL-OPEN: none"].join("\n");
 
+const given = (prompt: string) => {
+  const message = /(\/\S+\/messages\/[^/\s]+\.md)/.exec(prompt)?.[1];
+  return message ? readFileSync(message, "utf8") : prompt;
+};
+
 async function build(github: FakeGithub, run: Asked, { cwd, branch, prompt }: Turn, git: GitHere) {
-  run.prompts.push(prompt);
+  run.prompts.push(given(prompt));
   appendFileSync(path.join(cwd, file(run)), `${subject(run)}\n`);
   await git("add", "--", file(run));
   await git("commit", "-q", "-m", subject(run));
@@ -44,8 +49,8 @@ async function build(github: FakeGithub, run: Asked, { cwd, branch, prompt }: Tu
 }
 
 async function review(github: FakeGithub, { args, state }: ReviewStep, git: GitHere): Promise<Reviewed> {
-  const given = (flag: string) => args[args.indexOf(flag) + 1];
-  const run = all.find(({ pr }) => String(pr) === given("--pr"))!;
+  const option = (flag: string) => args[args.indexOf(flag) + 1];
+  const run = all.find(({ pr }) => String(pr) === option("--pr"))!;
   const [posted] = ofPull(github, run, REVIEW);
   if (args[0] === "pr-state") {
     const kept = STATE.exec(posted?.body ?? "");
@@ -59,7 +64,7 @@ async function review(github: FakeGithub, { args, state }: ReviewStep, git: GitH
     return { code: 0, files: { "verdict.json": JSON.stringify(passed) } };
   }
   const body = `${REVIEW}\n<!-- review-gate-v2:state ${Buffer.from(state).toString("base64")} -->`;
-  return { out: `${github.commentUrl(github.comment(REPO, run.pr, given("--poster"), body))}\n` };
+  return { out: `${github.commentUrl(github.comment(REPO, run.pr, option("--poster"), body))}\n` };
 }
 
 const played = (github: FakeGithub): Played => {
