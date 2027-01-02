@@ -11,7 +11,7 @@ import { accountsOf, copies, heldBack, holds, storing, targetsOf, type Account, 
 import { listed, plural } from "./labels";
 import { clearSecret, failure, storeSecret } from "./machineSecrets";
 import { MD, SETTINGS_MENU, useMediaQuery } from "./media";
-import { largeFilledLinkButton, largeLinkButton, lostFocus } from "./Modal";
+import { largeDangerLinkButton, largeFilledLinkButton, largeLinkButton, lostFocus } from "./Modal";
 import { loginKey } from "./projectApi";
 import { SettingInput } from "./SettingSelect";
 import { BackTo, backLook } from "./SettingsMap";
@@ -289,7 +289,7 @@ function ServiceMenu({ service, counts, disabled, onChoose }: { service: Service
         </button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content align="start" alignOffset={-1} sideOffset={5} collisionPadding={8} style={{ outline: undefined }} aria-labelledby={undefined} aria-label="Choose a service" className={`z-50 flex w-[317px] font-flow max-w-[calc(100vw-16px)] flex-col gap-px rounded-[10px] bg-(--set-card) p-1.5 pb-[7px] shadow-[0_6px_18px_#00000025] ${edge}`}>
+        <DropdownMenu.Content align="start" alignOffset={-1} sideOffset={5} collisionPadding={8} style={{ outline: undefined }} aria-labelledby={undefined} aria-label="Choose a service" className={`z-50 flex w-[317px] font-flow max-w-[calc(100vw-16px)] flex-col gap-px rounded-[10px] bg-(--set-card) p-1.5 pb-[7px] shadow-[0_6px_18px_var(--set-shadow)] ${edge}`}>
           <DropdownMenu.RadioGroup value={service.id} onValueChange={(id) => onChoose(SERVICES.find((one) => one.id === id) ?? service)} className="contents">
             {SERVICES.map((one, at) => (
               <DropdownMenu.RadioItem
@@ -547,7 +547,7 @@ function AccessRow({ row, onRetry, onRemove }: { row: StatusRow; onRetry: () => 
           <span className="flex gap-2.5">
             <button
               type="button"
-              className={`${largeLinkButton} text-(--set-err)!`}
+              className={largeDangerLinkButton}
               onClick={() => {
                 cancel();
                 onRemove?.();

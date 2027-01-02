@@ -398,6 +398,21 @@ test("the filled buttons brighten under the pointer", async ({ page, guard }) =>
 });
 
 for (const theme of themes) {
+  test(`${theme}: the button that removes a token has a red border, text and hover, unlike Cancel`, async ({ page, guard }) => {
+    const pane = await openService(page, guard, theme, "GitLab");
+    await pane.locator("[data-remove-token]").first().click();
+    const remove = pane.getByRole("button", { name: "Remove", exact: true });
+    const cancel = pane.getByRole("button", { name: "Cancel", exact: true });
+    const css = (button: Locator, property: string) => button.evaluate((el, name) => getComputedStyle(el).getPropertyValue(name), property);
+    for (const property of ["color", "border-top-color"]) expect(await css(remove, property), property).not.toBe(await css(cancel, property));
+    await cancel.hover();
+    const neutral = await css(cancel, "background-color");
+    await remove.hover();
+    expect(await css(remove, "background-color")).not.toBe(neutral);
+  });
+}
+
+for (const theme of themes) {
   test(`${theme}: every icon on the page is drawn in its own text colour`, async ({ page, guard }) => {
     const drawnIn = (icon: Locator) => icon.evaluateAll((all) => all.map((svg) => [getComputedStyle(svg.querySelector("path")!).fill, getComputedStyle(svg).color]));
     const matching = async (icons: Locator) => {
