@@ -109,7 +109,7 @@ for (const theme of themes) {
         return menu;
       },
       reference: {
-        remove: ["REVIEW GATES group", "Review Gate navigation", "Council gate link", "Workflow integrations navigation"],
+        remove: ["Review Gate navigation", "Workflow integrations navigation"],
         blank: ["Director Nav Item/Nav Sub"],
       },
       app: (menu) => ({ remove: [menu.getByText("2 to do", { exact: true })], blank: [caption(menu, "Director")] }),

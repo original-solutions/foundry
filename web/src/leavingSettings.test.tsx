@@ -1,10 +1,9 @@
 import { Link } from "@tanstack/react-router";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryOverview } from "./api";
 import { emptyState } from "./fleet";
-import { SettingsCouncil } from "./SettingsCouncil";
 import { SettingsDirector } from "./SettingsDirector";
 import { SettingsFactory } from "./SettingsFactory";
 import { SettingsIntegrations } from "./SettingsIntegrations";
@@ -24,7 +23,6 @@ type Field = HTMLInputElement | HTMLSelectElement;
 
 const forms: { form: string; page: () => ReactElement; field: () => Promise<Field>; value: string }[] = [
   { form: "Director", page: () => <SettingsDirector {...props()} />, field: () => screen.findByRole<Field>("spinbutton", { name: "Answers per issue" }), value: "3" },
-  { form: "Council", page: () => <SettingsCouncil {...props()} />, field: async () => within(await screen.findByRole("region", { name: "Correctness" })).getByLabelText<Field>("Effort"), value: "low" },
   { form: "Integrations", page: () => <SettingsIntegrations {...props()} integration="vims" />, field: () => screen.findByLabelText<Field>("Login"), value: "bot" },
   { form: "Factory", page: () => <SettingsFactory {...props()} />, field: () => screen.findByRole<Field>("spinbutton", { name: "Runs at once" }), value: "5" },
 ];

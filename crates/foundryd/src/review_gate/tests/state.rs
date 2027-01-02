@@ -2,13 +2,17 @@ use super::super::finding::{Earlier, Severity, Site, State, Told};
 use super::super::prompts::Prompts;
 use super::super::rules::{Did, Held, How, Left};
 use super::super::run::{Raised, Reviewed};
-use super::super::state::{Past, RoundLine, Unread, blocks, read};
+use super::super::state::{Past, RoundLine, Unread, blocks_without, read};
 use super::{earlier, finding, site};
 use crate::factory::review::{POSTED_HANDED_OFF, POSTED_MARKER, POSTED_STATE, POSTED_STATE_END};
 use crate::factory::review::{last_state_block, posted_pass};
 use crate::review_gate::tests::posted::{comments, pr_2659, pr_2735};
 
 const HEAD: &str = "4f1c2d3e5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d";
+
+pub(super) fn blocks(past: &Past) -> String {
+    blocks_without(past, 0)
+}
 
 pub(super) fn review(before: &Past) -> Reviewed {
     Reviewed {
