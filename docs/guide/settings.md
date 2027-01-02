@@ -132,9 +132,11 @@ Each member is a row you can change in place, and the trash can at the end of th
 
 On a phone, tap a member to open **Edit member**. What you change there is saved only when you press **Save member**; **Cancel**, or closing the dialog, drops it. **Remove member** removes the member at once.
 
-The council can answer once it has at least two members on different models, and one machine can run all of them. Until then the page says what is missing and names the agent or account, such as `The council cannot answer questions: it needs at least two members on different models.` or `The council cannot answer questions: one@example.com is not signed in.` You can save a list that is not ready yet.
+The council can answer once it has at least two members on different models, and one machine can run at least one of them. Until then the page says what is missing and names the agent or account, such as `The council cannot answer questions: it needs at least two members on different models.` or `The council cannot answer questions: one@example.com is not signed in.` You can save a list that is not ready yet.
 
-**Newest decision** shows the last question the council decided: the question, each member's model, choice and reason, and the result. If it has decided none, the last question it was asked stands there. Before the first question, **Example vote** shows what an answer will look like. It is not a real question. After you add or change a member, `Claude will vote on the next question sent to Council.` stands in its place until you remove a member or open the page again.
+When a machine can run some of the members and not others, the council still answers, with the ones it can run. The page shows a notice such as `3 of 4 members can run now. Grok: no machine is signed in.` A question goes to the machine that can run the most members. When only members on one model can run, you get their answers, but they decide nothing and the question is yours.
+
+**Newest decision** shows the last question the council decided: the question, each member's model, choice and reason, and the result. When some members did not run, it also says how many did and why the others did not, such as `3 of 4 members ran. Grok: not signed in.` If it has decided none, the last question it was asked stands there. Before the first question, **Example vote** shows what an answer will look like. It is not a real question. After you add or change a member, `Claude will vote on the next question sent to Council.` stands in its place until you remove a member or open the page again.
 
 **Past votes** lists every question the members voted on, the newest first: the date and time it was asked, in your time zone, the question, and what each member chose. A member that left the choice to you shows `The person`. Each member keeps the agent and model it had when it voted, also after you change or remove it. The section shows once there is a vote.
 
@@ -170,12 +172,14 @@ The council can review each pull request beside Review Gate. This page turns tha
 
 The gate starts off. Its switch moves it between off and advising, and saves at once.
 
-It can be turned on only while the council can answer and one of your machines can run every seat. Until then the page says what is missing. With no voting members it reads **Set up Council first**, and **Set up Council** opens [Council](#council). You can always turn the gate off.
+It can be turned on only while the council can answer and one of your machines can run at least one seat. Until then the page says what is missing. With no voting members it reads **Set up Council first**, and **Set up Council** opens [Council](#council). You can always turn the gate off.
 
 A gate that is on stays on when something it needs goes missing. The page then says so, with the account or agent that is missing:
 
 - `Council cannot answer questions. This gate stays on until you turn it off.`
 - `No machine can run these seats, so no review can start.`
+
+When a machine can run some of the seats, reviews run with those, and a notice says what is missing, such as `2 of 3 seats can run now. Grok: no machine is signed in.`
 
 The switch sets the default. It reaches each project that reviews its pull requests with `review_gate: true`. Where a project's own value differs from the default, the page names the project, such as `On shop it is off.`, and **Projects** beside it opens **Settings → Projects**, where you open that project. To give one project its own value, use **Council review** in [Projects](#override-a-default-for-one-project).
 
@@ -205,11 +209,11 @@ Keep a seat on each built-in lens if the factory [merges on its own](factory.md#
 
 - A seat on **Claude** with no model or effort of its own uses the **Model** and **Effort** on [Factory](#factory).
 - A seat on **Codex** needs a model and an effort: a save without one is refused with `Choose a Codex model and an effort for this seat.` With no account named, it runs on your first Codex account under [AI accounts](#ai-accounts). A named account or the first one can be a ChatGPT plan, an OpenAI API key or an endpoint.
-- A seat on **Grok** needs both too: `Choose a Grok model and an effort for this seat.` It runs on a Grok plan. One machine runs every seat of a review, and for a Grok seat that machine needs `grok` 1.0.116 or later, a **Ready** [Grok account](#grok) and, on Linux, `bwrap`. When no machine in the fleet has them, the review could not run: it is tried again after longer and longer waits, and then the run is [stuck with `gate-could-not-run`](factory.md#how-the-council-reviews). When only a machine outside a project's **Allowed machines** has them, the run [waits until an allowed one can take it](#projects). When the machine already chosen for a review loses one of them before its seats start, the review could not run and is tried again in the same way.
+- A seat on **Grok** needs both too: `Choose a Grok model and an effort for this seat.` It runs on a Grok plan. One machine runs every seat of a review, and for a Grok seat that machine needs `grok` 1.0.116 or later, a **Ready** [Grok account](#grok) and, on Linux, `bwrap`. When the machine chosen for a review lacks one of them, the other seats review without the Grok seat, and the review [says so](factory.md#how-the-council-reviews).
 
 Update every machine in the fleet before you set a seat to Codex or Grok. Until then Foundry refuses the save and names the machine that is in the way, such as `studio runs an older Foundry, which cannot run Codex. Update it, or remove it from the fleet, then try again.` You can always set a seat back to Claude.
 
-A ChatGPT plan needs one thing more. It pays for a seat only on a machine whose Foundry supports that, and Foundry does not refuse the save for it. While a plan is the account that would pay, an older machine is passed over for the review, and the review could not run and is tried again when no other machine can take it. An older machine still takes work that an API key or an endpoint pays for.
+A ChatGPT plan needs one thing more. It pays for a seat only on a machine whose Foundry supports that, and Foundry does not refuse the save for it. On an older machine, a seat that the plan would pay for does not run, and the other seats review without it. The review could not run, and is tried again, only when no machine can run any seat. An older machine still takes work that an API key or an endpoint pays for.
 
 The same goes for a list that is not one seat per lens: Foundry refuses the save while a machine is too old for it, such as `studio runs an older Foundry, which cannot run a council that is not one seat per lens. Update it, or remove it from the fleet, then try again.` You can always go back to one seat per lens.
 

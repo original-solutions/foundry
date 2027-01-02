@@ -16,6 +16,7 @@ use crate::factory::placing;
 use crate::factory::runs::progress::is_a_persons;
 use crate::factory::worker::FleetView;
 use crate::lock::lock;
+use crate::sessions::factory::CouncilStart;
 
 #[derive(Debug, Default)]
 pub struct Book {
@@ -550,7 +551,18 @@ impl BookState {
                 .heard_in(entry.project)
                 .run_on(settings, entry.provider)
                 .above(entry.floor);
-            machines.extend(placing::could_take(view, paused, who, entry.need));
+            let could_take = |who| placing::could_take(view, paused, who, entry.need);
+            let with_a_seat = match entry.need {
+                placing::Need::Council => {
+                    let seats = CouncilStart::for_seats(entry.project, settings);
+                    could_take(who.clone().ready_for(settings, ready::wanted(&seats)))
+                }
+                _ => Vec::new(),
+            };
+            machines.extend(match with_a_seat.is_empty() {
+                true => could_take(who),
+                false => with_a_seat,
+            });
         }
         placing::ForGates { machines, gates }
     }
@@ -968,24 +980,11 @@ impl Book {
             .get(&project)
             .filter(|factory| factory.on)
             .map_or(&[][..], |factory| factory.logins.as_slice());
-        let placed = if logins.is_empty() {
-            place(placing::For::project("", settings, project).tokenless())
-        } else {
-            let mut reasons: Vec<String> = Vec::new();
-            logins
-                .iter()
-                .find_map(|login| {
-                    place(placing::For::project(login, settings, project))
-                        .map_err(|refused| {
-                            for reason in refused {
-                                if !reasons.contains(&reason) {
-                                    reasons.push(reason);
-                                }
-                            }
-                        })
-                        .ok()
-                })
-                .ok_or(reasons)
+        let placed = match logins {
+            [] => place(placing::For::project("", settings, project).tokenless()),
+            [first, rest @ ..] => {
+                place(placing::For::project(first, settings, project).or_logins(rest))
+            }
         };
         let machine = match placed {
             Ok(machine) => machine,
@@ -1001,7 +1000,15 @@ impl Book {
             return QuestionPlace::Waits("no gate slot is free".to_owned());
         }
         state.question = Some(Hold::picked(machine));
-        QuestionPlace::On(machine)
+        let split = ready::split_on(&ready::wanted(members), settings, view, machine);
+        if split.absent.is_empty() {
+            return QuestionPlace::On(machine);
+        }
+        QuestionPlace::Partly {
+            machine,
+            members: split.pick(members),
+            missing: split.absent,
+        }
     }
 
     pub(crate) fn hold_question(&self, machine: Option<MachineId>) {

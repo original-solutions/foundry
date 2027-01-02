@@ -238,7 +238,7 @@ mod missing {
     }
 
     #[test]
-    fn accounts_on_two_machines_are_named_for_each_machine() {
+    fn accounts_on_two_machines_are_enough_to_start() {
         let mut fleet = Fleet::new();
         let mac = fleet.machine("mac", behind_a_gateway(Vec::new()));
         let vps = fleet.machine("vps", behind_a_gateway(Vec::new()));
@@ -248,15 +248,31 @@ mod missing {
             fleet
                 .lacks(&[with(claude("opus"), &one), with(claude("opus"), &two)])
                 .as_deref(),
-            Some("mac: two@b.dev is not signed in; vps: one@b.dev is not signed in")
+            None
         );
     }
 
     #[test]
-    fn an_agent_no_machine_has_is_named() {
+    fn a_list_no_entry_of_which_can_run_gives_each_reason_for_each_machine() {
+        let mut fleet = Fleet::new();
+        fleet.machine("mac", runs(vec![can(Provider::Grok)]));
+        fleet.machine("vps", runs(vec![cannot(Provider::Grok, "Grok is old")]));
+        let lacks = fleet
+            .lacks(&[claude("opus"), on(Provider::Grok, "grok-5")])
+            .unwrap();
+        assert_eq!(
+            lacks,
+            "mac: no gateway and no Claude account signed in, no Grok account is signed in; \
+             vps: no gateway and no Claude account signed in, Grok is old"
+        );
+    }
+
+    #[test]
+    fn an_agent_no_machine_has_is_named_only_when_no_other_can_run() {
         let mut fleet = Fleet::new();
         fleet.machine("mac", behind_a_gateway(Vec::new()));
-        let lacks = fleet.lacks(&[claude("opus"), codex("gpt-5.5")]).unwrap();
+        assert_eq!(fleet.lacks(&[claude("opus"), codex("gpt-5.5")]), None);
+        let lacks = fleet.lacks(&[codex("gpt-5.5")]).unwrap();
         assert!(lacks.contains("Codex"), "{lacks}");
     }
 
@@ -361,8 +377,9 @@ mod answering {
     }
 
     #[test]
-    fn members_on_different_models_cannot_answer_while_they_are_not_ready() {
-        assert!(!one_machine().answers(&[claude("opus"), codex("gpt-5.5")]));
+    fn members_on_different_models_can_answer_while_one_of_them_is_available() {
+        assert!(one_machine().answers(&[claude("opus"), codex("gpt-5.5")]));
+        assert!(!one_machine().answers(&[codex("gpt-5.5"), codex("gpt-5.4")]));
     }
 }
 
@@ -393,7 +410,7 @@ mod readiness {
         let two = fleet.account(vps, Provider::Claude, "two@a.dev", AccountStatus::Ready);
         let list = [with(claude("opus"), &one), with(claude("fable"), &two)];
         assert_eq!(fleet.ready(&list), []);
-        assert!(!fleet.answers(&list));
+        assert!(fleet.answers(&list));
         fleet.account(vps, Provider::Claude, "one@a.dev", AccountStatus::Ready);
         assert_eq!(fleet.ready(&list), [vps]);
         assert!(fleet.answers(&list));
@@ -772,12 +789,190 @@ mod advising {
                 ..on(Provider::Grok, "grok-4.5")
             },
         );
-        assert_eq!(
-            missing(&fleet, &council).as_deref(),
-            Some("No machine can run the council's seats: two@x.com is not signed in.")
-        );
+        assert_eq!(missing(&fleet, &council), None);
         fleet.accounts[0].status = AccountStatus::AtLimit;
         assert_eq!(missing(&fleet, &council), None);
+    }
+
+    #[test]
+    fn it_names_the_seats_when_none_of_them_is_available() {
+        let mut fleet = Fleet::new();
+        fleet.machine("studio", runs(vec![can(Provider::Codex)]));
+        let council = foundry_proto::settings::CouncilSettings::default();
+        assert_eq!(
+            seats_lack(&council, &fleet.settings, &fleet.view()).as_deref(),
+            Some(
+                "No machine can run the council's seats: no gateway and no Claude account signed in."
+            )
+        );
+    }
+}
+
+mod available_entries {
+    use super::*;
+
+    impl Fleet {
+        fn split(&self, machine: MachineId, list: &[CouncilSeat]) -> Split {
+            split_on(&wanted(list), &self.settings, &self.view(), machine)
+        }
+
+        fn notice(&self, list: &[CouncilSeat]) -> Option<String> {
+            can_run_now(&wanted(list), "members", &self.settings, &self.view())
+        }
+    }
+
+    fn absent(provider: Provider, reason: &str) -> CouncilAbsent {
+        CouncilAbsent {
+            provider,
+            reason: reason.to_owned(),
+        }
+    }
+
+    fn grok() -> CouncilSeat {
+        on(Provider::Grok, "grok-5")
+    }
+
+    #[test]
+    fn an_entry_runs_when_the_machine_has_its_agent_and_an_account_or_gateway_for_it() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", behind_a_gateway(vec![can(Provider::Grok)]));
+        let list = [claude("opus"), grok(), codex("gpt-5.5")];
+        let split = fleet.split(mac, &list);
+        assert_eq!(split.ran, [0]);
+        assert!(!split.waits);
+        assert_eq!(split.absent[0], absent(Provider::Grok, "not signed in"));
+        assert_eq!(split.absent[1].provider, Provider::Codex);
+        fleet.account(mac, Provider::Grok, "grok@b.dev", AccountStatus::Ready);
+        assert_eq!(fleet.split(mac, &list).ran, [0, 1]);
+    }
+
+    #[test]
+    fn an_entry_whose_account_is_at_its_limit_does_not_run_and_is_waited_for() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", behind_a_gateway(vec![can(Provider::Grok)]));
+        fleet.account(mac, Provider::Grok, "grok@b.dev", AccountStatus::AtLimit);
+        let split = fleet.split(mac, &[grok(), claude("opus")]);
+        assert_eq!(split.ran, [1]);
+        assert_eq!(
+            split.absent,
+            [absent(Provider::Grok, "grok@b.dev is At limit")]
+        );
+        assert!(split.waits);
+    }
+
+    #[test]
+    fn a_machine_that_has_not_reported_runs_no_entry() {
+        let fleet = Fleet::new();
+        let split = fleet.split(MachineId::random(), &[claude("opus"), grok()]);
+        assert!(split.ran.is_empty() && !split.waits);
+        assert_eq!(
+            split.absent,
+            [
+                absent(Provider::Claude, "has not reported what it can run"),
+                absent(Provider::Grok, "has not reported what it can run"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reason_ends_without_a_full_stop() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", runs(Vec::new()));
+        for entry in fleet.split(mac, &[codex("gpt-5.5"), grok()]).absent {
+            assert!(!entry.reason.ends_with('.'), "{}", entry.reason);
+        }
+    }
+
+    #[test]
+    fn the_notice_counts_the_entries_of_the_machine_that_has_the_most() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", behind_a_gateway(vec![can(Provider::Grok)]));
+        fleet.machine("vps", runs(vec![can(Provider::Grok)]));
+        let list = [claude("opus"), claude("fable"), claude("sonnet"), grok()];
+        assert_eq!(
+            fleet.notice(&list).as_deref(),
+            Some("3 of 4 members can run now. Grok: no machine is signed in.")
+        );
+        fleet.account(mac, Provider::Grok, "grok@b.dev", AccountStatus::Ready);
+        assert_eq!(fleet.notice(&list), None);
+    }
+
+    #[test]
+    fn the_notice_names_the_machine_when_another_is_signed_in() {
+        let mut fleet = Fleet::new();
+        fleet.machine("mac", behind_a_gateway(vec![can(Provider::Grok)]));
+        let vps = fleet.machine("vps", runs(vec![can(Provider::Grok)]));
+        fleet.account(vps, Provider::Grok, "grok@b.dev", AccountStatus::Ready);
+        assert_eq!(
+            fleet
+                .notice(&[claude("opus"), claude("fable"), grok()])
+                .as_deref(),
+            Some("2 of 3 members can run now. Grok: not signed in on mac.")
+        );
+    }
+
+    #[test]
+    fn the_notice_does_not_count_a_paused_machine() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", behind_a_gateway(vec![can(Provider::Grok)]));
+        fleet.account(mac, Provider::Grok, "grok@b.dev", AccountStatus::Ready);
+        fleet.machine("vps", behind_a_gateway(vec![can(Provider::Grok)]));
+        fleet.settings.paused.insert(mac);
+        assert_eq!(
+            fleet.notice(&[claude("opus"), grok()]).as_deref(),
+            Some("1 of 2 members can run now. Grok: no machine is signed in.")
+        );
+    }
+
+    #[test]
+    fn the_notice_gives_a_reason_two_entries_share_once() {
+        let mut fleet = Fleet::new();
+        fleet.machine("mac", behind_a_gateway(vec![can(Provider::Grok)]));
+        assert_eq!(
+            fleet.notice(&[claude("opus"), grok(), grok()]).as_deref(),
+            Some("1 of 3 members can run now. Grok: no machine is signed in.")
+        );
+    }
+
+    #[test]
+    fn the_notice_does_not_count_an_offline_machine() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", behind_a_gateway(vec![can(Provider::Grok)]));
+        fleet.account(mac, Provider::Grok, "grok@b.dev", AccountStatus::Ready);
+        fleet.machine("vps", behind_a_gateway(vec![can(Provider::Grok)]));
+        let list = [claude("opus"), grok()];
+        assert_eq!(fleet.notice(&list), None);
+        fleet.machines[0].2 = false;
+        assert_eq!(
+            fleet.notice(&list).as_deref(),
+            Some("1 of 2 members can run now. Grok: no machine is signed in.")
+        );
+    }
+
+    #[test]
+    fn a_machine_without_the_agent_does_not_hide_that_none_is_signed_in() {
+        let mut fleet = Fleet::new();
+        fleet.machine("mac", behind_a_gateway(vec![can(Provider::Grok)]));
+        fleet.machine("vps", runs(Vec::new()));
+        assert_eq!(
+            fleet.notice(&[claude("opus"), grok()]).as_deref(),
+            Some("1 of 2 members can run now. Grok: no machine is signed in.")
+        );
+    }
+
+    #[test]
+    fn recorded_seats_are_ready_only_where_one_machine_runs_them_all() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", behind_a_gateway(vec![can(Provider::Grok)]));
+        let list = wanted(&[claude("opus"), grok()]);
+        assert_eq!(not_ready(&list, &fleet.settings, &fleet.view()), None);
+        let why = not_all_ready(&list, &fleet.settings, &fleet.view());
+        assert!(
+            why.as_deref().is_some_and(|why| why.contains("Grok")),
+            "{why:?}"
+        );
+        fleet.account(mac, Provider::Grok, "grok@b.dev", AccountStatus::Ready);
+        assert_eq!(not_all_ready(&list, &fleet.settings, &fleet.view()), None);
     }
 }
 
@@ -830,5 +1025,35 @@ mod a_plan_needs_a_worker_that_takes_it {
                 );
             }
         }
+    }
+}
+
+mod the_line_that_says_what_ran {
+    use super::*;
+
+    fn absent(provider: Provider, reason: &str) -> CouncilAbsent {
+        CouncilAbsent {
+            provider,
+            reason: reason.to_owned(),
+        }
+    }
+
+    #[test]
+    fn it_counts_the_list_and_gives_each_agent_and_reason_once() {
+        let missing = [
+            absent(Provider::Grok, "not signed in"),
+            absent(Provider::Grok, "not signed in"),
+            absent(Provider::Codex, "ann@example.com is At limit"),
+        ];
+        assert_eq!(
+            ran_line(2, &missing, "seats").unwrap(),
+            "2 of 5 seats ran. Grok: not signed in. Codex: ann@example.com is At limit."
+        );
+        assert_eq!(
+            ran_line_for_github(2, &missing, "seats").unwrap(),
+            "2 of 5 seats ran. Grok: not available. Codex: not available."
+        );
+        assert_eq!(ran_line(3, &[], "members"), None);
+        assert_eq!(ran_line_for_github(3, &[], "members"), None);
     }
 }

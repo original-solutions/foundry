@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::factory::{GivenAnswer, IssueKey, Provider, RunId};
+use crate::factory::{GivenAnswer, IdentityKey, IssueKey, Provider, RunId};
 use crate::ids::{MachineId, ProjectId, SessionId};
 use crate::settings::Stamp;
 
@@ -245,6 +245,25 @@ pub struct CouncilVote {
     pub why: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct CouncilMember {
+    pub name: String,
+    pub provider: Provider,
+    pub model: String,
+    pub effort: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub account: Option<IdentityKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct CouncilAbsent {
+    pub provider: Provider,
+    pub reason: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct CouncilAsked {
@@ -260,6 +279,18 @@ pub struct CouncilAsked {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub machine: Option<MachineId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(as = "Option<Vec<CouncilMember>>", optional)
+    )]
+    pub members: Vec<CouncilMember>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(as = "Option<Vec<CouncilAbsent>>", optional)
+    )]
+    pub missing: Vec<CouncilAbsent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(
         any(test, feature = "ts"),
@@ -1195,6 +1226,8 @@ mod council_question {
                 given_at: Some("2027-01-02T09:01:00.000Z".into()),
                 given_back: 0,
                 machine: Some(MachineId(Uuid::from_u128(3))),
+                members: Vec::new(),
+                missing: Vec::new(),
                 votes: vec![vote(Some(2)), vote(None)],
                 decided: None,
             }),

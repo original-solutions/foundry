@@ -1,4 +1,4 @@
-import type { AnswerFailure, AnswerKind, AwaySettings, CouncilAsked, CouncilPlace, CouncilSettings, CouncilVote, Day, DirectorAct, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, GivenAnswer, HostSettings, IdentityKey, IssueKey, LessonId, MachineId, MergeQueue, Origin, Priority, ProjectFactory, ProjectHost, ProjectId, Provider, RunEvent, RunId, RunRulingFinding, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
+import type { AnswerFailure, AnswerKind, AwaySettings, CouncilAbsent, CouncilAsked, CouncilPlace, CouncilSettings, CouncilVote, Day, DirectorAct, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, GivenAnswer, HostSettings, IdentityKey, IssueKey, LessonId, MachineId, MergeQueue, Origin, Priority, ProjectFactory, ProjectHost, ProjectId, Provider, RunEvent, RunId, RunRulingFinding, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
@@ -36,11 +36,11 @@ export type ConfigProposed = { url: string, number: number, };
 
 export type CouncilFindingState = "open" | "settled";
 
-export type CouncilMembers = { missing?: string, newest?: CouncilQuestion, voted?: number, };
+export type CouncilMembers = { missing?: string, notice?: string, newest?: CouncilQuestion, voted?: number, };
 
-export type CouncilQuestion = { question: string, choices: Array<string>, project_name?: string, issue?: IssueKey, votes: Array<CouncilVote>, decided?: number, } & ({ "state": "asked" } | { "state": "done" } | { "state": "refused", reason: string, } | { "state": "unknown", reason: string, } | { "state": "later" });
+export type CouncilQuestion = { question: string, choices: Array<string>, project_name?: string, issue?: IssueKey, votes: Array<CouncilVote>, decided?: number, ran?: number, missing?: Array<CouncilAbsent>, } & ({ "state": "asked" } | { "state": "done" } | { "state": "refused", reason: string, } | { "state": "unknown", reason: string, } | { "state": "later" });
 
-export type CouncilReviewSeats = { missing?: string, };
+export type CouncilReviewSeats = { missing?: string, notice?: string, };
 
 export type CouncilSaved = { settings: CouncilSettings, };
 

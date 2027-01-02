@@ -1114,8 +1114,10 @@ impl StoreView {
         store: &Store,
         me: MachineId,
         settings: &foundry_proto::settings::SharedSettings,
+        online: BTreeSet<MachineId>,
     ) -> Result<StoreView, StoreError> {
         let mut builder = StoreView::builder();
+        builder.view.online = online;
         let machines = settings.machines.iter().map(|listed| listed.id).collect();
         builder.read_holdings(store, me, machines)?;
         Ok(builder.build())

@@ -315,6 +315,10 @@ impl Coordinator {
         self.me
     }
 
+    pub(crate) fn online(&self) -> BTreeSet<MachineId> {
+        self.peers.online()
+    }
+
     pub(crate) fn built_in_review_refused(&self, held: &SharedSettings) -> Option<String> {
         if held.review_gate.built_in {
             return None;

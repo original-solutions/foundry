@@ -12,6 +12,7 @@ use foundry_proto::settings::{CompactAt, Stamp};
 
 use super::acts::{Due, MOST_ACTIONS, MOST_QUESTIONS, Results};
 use super::tokens::estimated_tokens;
+use crate::factory::council::ready::ran_line;
 use crate::factory::text::{named_block, sanitize, unverified_block};
 
 pub const KEEP: usize = 20;
@@ -466,6 +467,7 @@ fn council_said(act: &DirectorAct, asked: Option<&CouncilAsked>) -> String {
     if let Some(choice) = asked.decided {
         lines.push(format!("The council chose {}", named(choice)));
     }
+    lines.extend(ran_line(asked.members.len(), &asked.missing, "members"));
     lines.extend(asked.votes.iter().map(|vote| {
         let chose = vote
             .choice
@@ -835,12 +837,12 @@ mod tests {
 
         mod director_acts {
             use foundry_proto::director_thread::{
-                CloseReason, CouncilAsked, CouncilPlace, CouncilVote, DirectorAct, DirectorAction,
-                DirectorActionState, DirectorIssue,
+                CloseReason, CouncilAbsent, CouncilAsked, CouncilMember, CouncilPlace, CouncilVote,
+                DirectorAct, DirectorAction, DirectorActionState, DirectorIssue,
             };
             use foundry_proto::factory::Provider;
 
-            use super::super::super::can_do;
+            use super::super::super::{can_do, council_said};
             use super::*;
 
             const RESULT: &str = "Actions:\n1. retry acme/app#12, attempt 2: done\n2. stop acme/app#13, attempt 2: refused: the run is not live";
@@ -1123,6 +1125,35 @@ mod tests {
                 }
                 assert!(body.contains("The council chose 1, Retry it"));
                 assert!(body.contains("gpt chose 1, Retry it. Its reason: The issue is thin."));
+            }
+
+            #[test]
+            fn a_turn_says_how_many_members_ran_only_when_some_did_not() {
+                let (reply, results) = council_asked(Some(1));
+                let FactoryBody::DirectorReply(held) = &reply else {
+                    panic!("{reply:?}");
+                };
+                let act = &held.actions[0];
+                let mut asked = results.council(held, 0).unwrap().clone();
+                assert!(!council_said(act, Some(&asked)).contains("members ran"));
+                asked.members = ["fable", "gpt"]
+                    .map(|model| CouncilMember {
+                        name: model.into(),
+                        provider: Provider::Claude,
+                        model: model.into(),
+                        effort: String::new(),
+                        account: None,
+                    })
+                    .to_vec();
+                asked.missing = vec![CouncilAbsent {
+                    provider: Provider::Grok,
+                    reason: "not signed in".into(),
+                }];
+                let said = council_said(act, Some(&asked));
+                assert!(
+                    said.contains("\n2 of 3 members ran. Grok: not signed in.\n- fable"),
+                    "{said}"
+                );
             }
 
             #[test]

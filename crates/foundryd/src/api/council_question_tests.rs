@@ -194,6 +194,28 @@ fn choices(votes: &[CouncilVote]) -> Vec<Option<u32>> {
     votes.iter().map(|vote| vote.choice).collect()
 }
 
+#[test]
+fn a_question_with_one_member_can_start_and_one_with_none_cannot() {
+    assert_eq!(cannot_start(&asked(claude(1))), None);
+    assert!(cannot_start(&asked(Vec::new())).is_some());
+    let one_choice = QuestionStart {
+        choices: 1,
+        ..asked(claude(2))
+    };
+    assert!(cannot_start(&one_choice).is_some());
+}
+
+#[tokio::test]
+async fn one_member_answers_alone() {
+    let tree = tree();
+    let fake = Fake::of(&[(ONE, ONE)]);
+    let read = run(&fake, tree.path(), claude(1), LONG).await;
+    let QuestionRead::Answered { votes } = read else {
+        panic!("{read:?}");
+    };
+    assert_eq!(choices(&votes), [Some(1)]);
+}
+
 #[tokio::test]
 async fn members_that_agree_at_once_still_take_the_second_turn_and_have_no_lens() {
     let tree = tree();

@@ -1,3 +1,4 @@
+use foundry_proto::director_thread::CouncilAbsent;
 use foundry_proto::factory::RunId;
 use foundry_proto::settings::CouncilLens;
 
@@ -5,6 +6,7 @@ use super::merge_rule::{
     CheckState, Condition, MergeFacts, Mergeable, NOT_MERGED, conditions, diff_facts, fail,
     line_total,
 };
+use super::ready::ran_line_for_github;
 use super::record::Held;
 use super::{Risk, Site, TEXT_LIMIT, Win, cut};
 use crate::factory::arbiter::for_github;
@@ -43,6 +45,7 @@ pub struct Posted<'a> {
     pub base: &'a str,
     pub seats: &'a [CouncilSeatEnd],
     pub started: &'a [CouncilSeatStart],
+    pub missing: &'a [CouncilAbsent],
     pub open: &'a [&'a Held],
     pub passed: bool,
 }
@@ -134,6 +137,12 @@ fn open_lines(text: &mut String, open: &[&Held], hide: &dyn Fn(&str) -> String) 
     text.push_str(&format!("\n\n{ONLY_IDS}"));
 }
 
+fn missing_line(text: &mut String, started: &[CouncilSeatStart], missing: &[CouncilAbsent]) {
+    if let Some(line) = ran_line_for_github(started.len(), missing, "seats") {
+        text.push_str(&format!("\n\n{line}"));
+    }
+}
+
 pub fn record_text(posted: &Posted<'_>, hide: &dyn Fn(&str) -> String) -> String {
     let commit = |sha: &str| {
         format!(
@@ -149,6 +158,7 @@ pub fn record_text(posted: &Posted<'_>, hide: &dyn Fn(&str) -> String) -> String
         commit(posted.base)
     );
     seat_lines(&mut text, posted.seats, posted.started, hide);
+    missing_line(&mut text, posted.started, posted.missing);
     text.push_str("\n\n");
     open_lines(&mut text, posted.open, hide);
     text.push_str(match (posted.passed, posted.open.is_empty()) {
@@ -198,6 +208,7 @@ pub fn shadow_text(
     facts: &MergeFacts,
     seats: &[CouncilSeatEnd],
     started: &[CouncilSeatStart],
+    missing: &[CouncilAbsent],
     open: &[&Held],
     hide: &dyn Fn(&str) -> String,
 ) -> String {
@@ -208,7 +219,7 @@ pub fn shadow_text(
         would_merge(facts, passed, hide),
         as_they_stood(facts, hide)
     );
-    shadow_seats_and_findings(&mut text, seats, started, open, hide);
+    shadow_seats_and_findings(&mut text, seats, started, missing, open, hide);
     text
 }
 
@@ -216,11 +227,12 @@ pub fn shadow_text_while_queued(
     raw_diff_facts: Option<&[u8]>,
     seats: &[CouncilSeatEnd],
     started: &[CouncilSeatStart],
+    missing: &[CouncilAbsent],
     open: &[&Held],
     hide: &dyn Fn(&str) -> String,
 ) -> String {
     let mut text = format!("{SHADOW_HEADING}\n{}", shadow_line_count(raw_diff_facts));
-    shadow_seats_and_findings(&mut text, seats, started, open, hide);
+    shadow_seats_and_findings(&mut text, seats, started, missing, open, hide);
     text
 }
 
@@ -235,11 +247,13 @@ fn shadow_seats_and_findings(
     text: &mut String,
     seats: &[CouncilSeatEnd],
     started: &[CouncilSeatStart],
+    missing: &[CouncilAbsent],
     open: &[&Held],
     hide: &dyn Fn(&str) -> String,
 ) {
     text.push_str("\n\nThe seats:\n");
     seat_lines(text, seats, started, hide);
+    missing_line(text, started, missing);
     text.push_str("\n\n");
     open_lines(text, open, hide);
 }

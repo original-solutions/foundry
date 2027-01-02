@@ -9,6 +9,7 @@ export interface Check {
   state: "checking" | "failed" | "ready" | "missing";
   title: string;
   detail?: string;
+  notice?: Pick<Check, "title" | "detail">;
 }
 
 interface Answers {
@@ -32,9 +33,15 @@ function readAnswer(said: string): Pick<Check, "title" | "detail"> {
   return { title: `${said.slice(0, at)}.`, detail: `${detail.charAt(0).toUpperCase()}${detail.slice(1)}` };
 }
 
+export function readNotice(said: string): NonNullable<Check["notice"]> {
+  const at = said.indexOf(". ");
+  return at < 0 ? { title: said } : { title: said.slice(0, at + 1), detail: said.slice(at + 2) };
+}
+
 export function useReadiness(kind: keyof Answers, state: Fleet["state"], held: unknown): Check {
   const asked = useCouncilCheck(kind, state, held);
   if (asked.isError) return { state: "failed", title: `Foundry could not check the ${kind}.` };
   if (!asked.isSuccess) return { state: "checking", title: `Checking the ${kind}…` };
-  return asked.data.missing ? { state: "missing", ...readAnswer(asked.data.missing) } : { state: "ready", title: "" };
+  if (asked.data.missing) return { state: "missing", ...readAnswer(asked.data.missing) };
+  return { state: "ready", title: "", notice: asked.data.notice ? readNotice(asked.data.notice) : undefined };
 }

@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use foundry_proto::director_thread::CouncilAbsent;
 use foundry_proto::settings::CouncilLens;
 
 use crate::factory::ledger::steps::{
@@ -142,6 +143,14 @@ fn steps() -> Vec<Step> {
             workspace: "w1".into(),
             review: 8,
         },
+        Step::CouncilMissing {
+            kind: CouncilKind::Review,
+            k: 18,
+            missing: vec![CouncilAbsent {
+                provider: foundry_proto::factory::Provider::Grok,
+                reason: "not signed in".into(),
+            }],
+        },
         Step::CouncilSeats {
             kind: CouncilKind::Review,
             k: 18,
@@ -156,6 +165,11 @@ fn steps() -> Vec<Step> {
                     added: None,
                 })
                 .collect(),
+        },
+        Step::CouncilMissing {
+            kind: CouncilKind::Review,
+            k: 18,
+            missing: Vec::new(),
         },
         Step::CouncilEnded {
             k: 18,

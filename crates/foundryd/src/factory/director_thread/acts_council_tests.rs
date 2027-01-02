@@ -380,6 +380,38 @@ fn what_the_council_decided_is_said_on_the_issue_the_action_changes() {
 }
 
 #[test]
+fn a_decision_some_members_missed_gives_their_count_and_no_account_or_machine_on_github() {
+    let mut me = Machine::new(ME, &github(&["factory:stuck"]));
+    me.asked_to(&json!([council(QUESTION)]));
+    let place = me.council_ends(DirectorActionState::Done, Some(1));
+    let mut record = me.records()[0].clone();
+    let asked = record.council.as_mut().unwrap();
+    asked.members = ["fable", "opus"]
+        .map(|model| foundry_proto::director_thread::CouncilMember {
+            name: model.into(),
+            provider: Provider::Claude,
+            model: model.into(),
+            effort: String::new(),
+            account: None,
+        })
+        .to_vec();
+    asked.missing = vec![foundry_proto::director_thread::CouncilAbsent {
+        provider: Provider::Grok,
+        reason: "ann@example.com is not signed in on studio-mac".into(),
+    }];
+    write(&me.store, me.id, record).unwrap();
+    me.carries_out(&json!([{ "do": "retry", "run": run(7) }]), place);
+    me.settle();
+    let said = told(&me)[0].1["text"].as_str().unwrap().to_owned();
+    assert!(
+        said.contains("Every member that ran chose 1: Retry the run\n\n2 of 3 members ran. Grok: not available.\n\n"),
+        "{said}"
+    );
+    assert!(!said.contains("ann@example.com"), "{said}");
+    assert!(!said.contains("studio-mac"), "{said}");
+}
+
+#[test]
 fn an_action_no_council_decided_says_nothing_of_one_on_the_issue() {
     let mut me = Machine::new(ME, &github(&["factory:stuck"]));
     me.asked_to(&json!([{ "do": "retry", "run": run(7) }]));

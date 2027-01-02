@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -5,7 +6,9 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use foundry_proto::director_thread::{CouncilVote, DirectorAct, DirectorActionState};
+use foundry_proto::director_thread::{
+    CouncilAbsent, CouncilVote, DirectorAct, DirectorActionState,
+};
 use foundry_proto::factory::{ANTIGRAVITY_SEATS_OPEN, AgentModel, IdentityKey, IssueKey, Provider};
 use foundry_proto::ids::MachineId;
 use foundry_proto::settings::{
@@ -21,7 +24,9 @@ use super::factory::{
 };
 use super::{ApiError, Body, on_store, unprocessable, unprocessable_field};
 use crate::coordinator::Coordinator;
-use crate::factory::council::ready::{cannot_advise, members_lack, seats_lack};
+use crate::factory::council::ready::{
+    can_run_now, cannot_advise, members_lack, seats_lack, wanted,
+};
 use crate::factory::director_thread::acts::{Results, project_of};
 use crate::factory::worker::StoreView;
 use crate::store::Store;
@@ -58,6 +63,9 @@ pub(crate) struct CouncilMembers {
     missing: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
+    notice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     newest: Option<CouncilQuestion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
@@ -79,6 +87,12 @@ struct CouncilQuestion {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     decided: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    ran: Option<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<Vec<CouncilAbsent>>"))]
+    missing: Vec<CouncilAbsent>,
     #[serde(flatten)]
     state: DirectorActionState,
 }
@@ -191,6 +205,10 @@ fn newest_question(results: &Results, settings: &SharedSettings) -> Option<Counc
         issue: about.map(|(_, issue)| issue),
         votes: council.votes,
         decided: council.decided,
+        ran: u32::try_from(council.members.len())
+            .ok()
+            .filter(|ran| *ran > 0),
+        missing: council.missing,
         state: known(&newest.state),
     })
 }
@@ -201,6 +219,9 @@ pub(crate) struct CouncilReviewSeats {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     missing: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    notice: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -722,7 +743,10 @@ pub(super) async fn refuse_until_ready(
     field: &'static str,
 ) -> Result<(), ApiError> {
     let read = settings.clone();
-    let view = on_store(store, move |store| StoreView::read_ready(store, me, &read)).await?;
+    let view = on_store(store, move |store| {
+        StoreView::read_ready(store, me, &read, BTreeSet::from([me]))
+    })
+    .await?;
     match cannot_advise(council, settings, &view) {
         Some(missing) => Err(unprocessable_field(missing, field)),
         None => Ok(()),
@@ -730,13 +754,20 @@ pub(super) async fn refuse_until_ready(
 }
 
 async fn members(State(held): State<Arc<Held>>) -> Result<Json<CouncilMembers>, ApiError> {
-    let me = held.coordinator.me();
+    let (me, online) = (held.coordinator.me(), held.coordinator.online());
     let answer = on_store(&held.store, move |store| {
         let settings = store.settings()?;
-        let view = StoreView::read_ready(store, me, &settings)?;
+        let view = StoreView::read_ready(store, me, &settings, online)?;
         let results = Results::of(store.director_actions()?);
+        let members = &settings.council.members;
+        let missing = members_lack(members, &settings, &view);
+        let notice = match missing {
+            None => can_run_now(&wanted(members), "members", &settings, &view),
+            Some(_) => None,
+        };
         Ok(CouncilMembers {
-            missing: members_lack(&settings.council.members, &settings, &view),
+            missing,
+            notice,
             newest: newest_question(&results, &settings),
             voted: votes_given(&results),
         })
@@ -754,14 +785,23 @@ async fn votes(State(held): State<Arc<Held>>) -> Result<Json<CouncilVotes>, ApiE
 }
 
 async fn seats(State(held): State<Arc<Held>>) -> Result<Json<CouncilReviewSeats>, ApiError> {
-    let me = held.coordinator.me();
-    let missing = on_store(&held.store, move |store| {
+    let (me, online) = (held.coordinator.me(), held.coordinator.online());
+    let answer = on_store(&held.store, move |store| {
         let settings = store.settings()?;
-        let view = StoreView::read_ready(store, me, &settings)?;
-        Ok(seats_lack(&settings.council, &settings, &view))
+        let view = StoreView::read_ready(store, me, &settings, online)?;
+        let missing = seats_lack(&settings.council, &settings, &view);
+        let notice = match missing {
+            None => {
+                let seats = settings.council.seats();
+                let seats = wanted(seats.iter().map(|held| &held.seat));
+                can_run_now(&seats, "seats", &settings, &view)
+            }
+            Some(_) => None,
+        };
+        Ok(CouncilReviewSeats { missing, notice })
     })
     .await?;
-    Ok(Json(CouncilReviewSeats { missing }))
+    Ok(Json(answer))
 }
 
 async fn save(

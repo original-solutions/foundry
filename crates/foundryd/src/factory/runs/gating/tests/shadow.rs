@@ -243,19 +243,28 @@ impl Side {
     }
 
     fn seat_names_an_account(&mut self) -> AccountRecord {
+        self.seats_name_an_account(&[foundry_proto::settings::CouncilLens::Intent])
+    }
+
+    fn seats_name_an_account(
+        &mut self,
+        lenses: &[foundry_proto::settings::CouncilLens],
+    ) -> AccountRecord {
         let account = AccountRecord {
             provider: Provider::Claude,
             identity: IdentityKey::new("key", "person@example.com"),
             email: "person@example.com".into(),
             ..super::council::start::openai_key()
         };
-        self.flow.settings.council = self.flow.settings.council.clone().with(
-            foundry_proto::settings::CouncilLens::Intent,
-            foundry_proto::settings::CouncilSeat {
-                account: Some(account.identity.clone()),
-                ..foundry_proto::settings::CouncilSeat::default()
-            },
-        );
+        for lens in lenses {
+            self.flow.settings.council = self.flow.settings.council.clone().with(
+                *lens,
+                foundry_proto::settings::CouncilSeat {
+                    account: Some(account.identity.clone()),
+                    ..foundry_proto::settings::CouncilSeat::default()
+                },
+            );
+        }
         self.accounts = vec![account.clone()];
         account
     }
@@ -315,6 +324,16 @@ impl Side {
             self.flow.steps()
         );
     }
+}
+
+pub(super) fn hides_hunter2_in(flow: &mut Flow) {
+    let fake = flow.rig.fake.clone();
+    flow.rig.tracker = Hiding::new(
+        fake.clone(),
+        Arc::new(|text: &str| text.replace("hunter2", "[hidden]")),
+    )
+    .with_poster(poster())
+    .with_council_poster(fake.council_posting());
 }
 
 fn unreachable<T>() -> Result<T, WorkerError> {
@@ -901,13 +920,15 @@ mod placed {
     }
 
     const NOT_READY: &str = "no machine has every account and agent the council's seats need";
+    const NO_MACHINE_READY: &str =
+        "no machine has every account and agent the council's seats need";
     const NO_LONGER_READY: &str =
         "its machine no longer has every account and agent the council's seats need";
 
     #[test]
     fn a_shadow_whose_seats_no_machine_can_run_could_not_run_at_once_and_names_no_account() {
         let mut side = Side::asked();
-        side.seat_names_an_account();
+        side.seats_name_an_account(&foundry_proto::settings::CouncilLens::ALL);
         side.accounts.clear();
         side.drives();
         side.incomplete(NOT_READY);
@@ -917,6 +938,62 @@ mod placed {
             full.contains("person@example.com is not signed in"),
             "{full}"
         );
+    }
+
+    #[test]
+    fn a_shadow_runs_the_seats_its_machine_can_run_and_names_the_missing_agent_alone() {
+        use foundry_proto::settings::CouncilLens;
+
+        let mut side = Side::asked();
+        side.seat_names_an_account();
+        side.accounts.clear();
+        side.starts();
+        let ran = [CouncilLens::Correctness, CouncilLens::ShippingRisk];
+        let start = side.flow.starts().remove(0);
+        let lenses: Vec<CouncilLens> = start.seats.iter().map(|seat| seat.lens).collect();
+        assert_eq!(lenses, ran);
+        let missing: Vec<_> = side
+            .flow
+            .steps()
+            .iter()
+            .filter_map(|step| match Step::parse(step) {
+                Step::CouncilMissing { missing, .. } => Some(missing),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].len(), 1);
+        assert!(
+            missing[0][0].reason.contains("person@example.com"),
+            "{missing:?}"
+        );
+        side.reads(super::council::council_list::all_ready(&ran));
+        let comment = side.only_comment();
+        assert!(
+            comment.contains("2 of 3 seats ran. Claude: not available."),
+            "{comment}"
+        );
+        assert!(!comment.contains("person@example.com"), "{comment}");
+        assert!(
+            comment.contains("No council seat had the intent lens."),
+            "{comment}"
+        );
+        assert!(!comment.contains(&machine().to_string()), "{comment}");
+    }
+
+    #[test]
+    fn a_shadow_asked_for_again_never_starts_without_a_recorded_seat_that_signed_out() {
+        let mut side = Side::asked();
+        side.seat_names_an_account();
+        side.flow.rig.worker.on_create(unreachable());
+        side.drives();
+        assert_eq!(side.flow.count("council-seats "), 1);
+        side.accounts.clear();
+        side.flow.rig.worker.on_create(Ok(shadow_ws(2)));
+        side.drives();
+        side.incomplete(NO_MACHINE_READY);
+        assert!(side.flow.starts().is_empty());
+        assert_eq!(side.flow.count("council-seats "), 1);
     }
 
     #[test]
@@ -1741,13 +1818,7 @@ mod told {
     }
 
     pub(super) fn hides_hunter2(side: &mut Side) {
-        let fake = side.flow.rig.fake.clone();
-        side.flow.rig.tracker = Hiding::new(
-            fake.clone(),
-            Arc::new(|text: &str| text.replace("hunter2", "[hidden]")),
-        )
-        .with_poster(poster())
-        .with_council_poster(fake.council_posting());
+        hides_hunter2_in(&mut side.flow);
     }
 
     #[test]

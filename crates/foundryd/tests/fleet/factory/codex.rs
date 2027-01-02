@@ -14,8 +14,8 @@ use foundryd::store::Store;
 use super::build::{gone, named};
 use super::{Harness, Held, INSTRUCTOR, Options, isolated, lock, shim};
 
-const MODEL: &str = "gpt-5.5";
-const EFFORT: &str = "high";
+pub const MODEL: &str = "gpt-5.5";
+pub const EFFORT: &str = "high";
 const LABEL: &str = "fleet";
 const KEY: &str = "sk-fleet-made-up-codex-key";
 
@@ -69,7 +69,7 @@ pub fn held() -> AgentHeld {
     }
 }
 
-fn identity() -> IdentityKey {
+pub fn identity() -> IdentityKey {
     IdentityKey::new("key", LABEL)
 }
 

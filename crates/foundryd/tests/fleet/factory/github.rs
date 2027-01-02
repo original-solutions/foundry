@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use foundry_proto::factory::IssueKey;
 use foundryd::factory::github::{
-    DirectorPoster, IssueComment, IssueHost, OtherKind, TrackerError, label_write_of,
+    CouncilPoster, DirectorPoster, IssueComment, IssueHost, OtherKind, TrackerError, label_write_of,
 };
 use foundryd::factory::lifecycle::State;
 use serde_json::{Value, json};
@@ -379,6 +379,8 @@ impl FakeTracker {
     fn pull_json(&self, number: u64, pull: &Pull, sha: &str) -> Value {
         json!({
             "number": number,
+            "title": "Make the widgets faster",
+            "body": "",
             "url": self.url(number),
             "isDraft": pull.draft,
             "state": "OPEN",
@@ -757,6 +759,27 @@ impl foundryd::factory::github::Gh for FakeTracker {
 impl std::fmt::Debug for FakeTracker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FakeTracker").finish_non_exhaustive()
+    }
+}
+
+impl CouncilPoster for FakeTracker {
+    fn login(&self) -> &str {
+        &self.login
+    }
+
+    fn post(&self, _: &str, pr: u64, text: &str, marker: &str) -> Result<u64, TrackerError> {
+        let text = format!("{}\n\n{marker}", text.trim_end());
+        Ok(self.comment_as(pr, &self.login, &text))
+    }
+
+    fn marked(&self, _: &str, pr: u64, marker: &str) -> Result<Option<u64>, TrackerError> {
+        Ok(self
+            .comments()
+            .into_iter()
+            .filter(|c| c.on == pr && c.author == self.login)
+            .filter(|c| c.body.lines().last() == Some(marker))
+            .map(|c| c.id)
+            .min())
     }
 }
 

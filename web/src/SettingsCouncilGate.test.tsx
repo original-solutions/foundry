@@ -96,6 +96,7 @@ const write = choose;
 const bar = () => screen.queryByRole("region", { name: "Pending changes" });
 const save = () => press(/^Save/, within(bar()!));
 const missing = (kind: string, said: string) => ({ [`GET /api/council/${kind}`]: () => json(200, { missing: said }) });
+const noticed = (kind: string, said: string) => ({ [`GET /api/council/${kind}`]: () => json(200, { notice: said }) });
 const factoryConfig = (review: string) => ({ "GET /api/projects/p-1/factory-config": () => json(200, { text: "", head: "h", branch: "main", errors: [], review }) });
 const speaks = (protocol: number) => ({ protocols: { other: protocol } });
 const acting = [{ id: "other", name: "other", listed: true, status: "online", acting: true, workspaces: [] }] as unknown as MachineView[];
@@ -139,6 +140,17 @@ describe("the Council Review Gate page", () => {
       expect(gate().disabled).toBe(true);
       expect(document.getElementById(gate().getAttribute("aria-describedby")!)!.textContent).toContain("No machine runs Grok.");
       expect(rows()).toHaveLength(3);
+    });
+
+    it.each(["members", "seats"])("turns on while only some %s can run, and says how many and what is missing", async (kind) => {
+      const { posts } = await show({ council: { members }, routes: noticed(kind, `3 of 4 ${kind} can run now. Grok: no machine is signed in.`) });
+      expect(screen.getByText(`3 of 4 ${kind} can run now.`)).toBeDefined();
+      expect(screen.getByText("Grok: no machine is signed in.")).toBeDefined();
+      expect(screen.getByText("Council is ready")).toBeDefined();
+      await click(gate());
+      expect(posts()).toEqual([{ gate: "advises" }]);
+      expect(screen.getByText(`3 of 4 ${kind} can run now.`)).toBeDefined();
+      expect(screen.queryByText(/stays on until|so no review can start/)).toBeNull();
     });
 
     it.each(["members", "seats"])("stays off when Foundry could not check the %s", async (kind) => {

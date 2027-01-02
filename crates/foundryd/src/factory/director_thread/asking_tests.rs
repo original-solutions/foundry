@@ -326,6 +326,142 @@ fn a_split_or_a_vote_for_a_person_decides_nothing_and_keeps_each_vote() {
     }
 }
 
+mod some_members_missing {
+    use super::*;
+
+    fn grok() -> CouncilAbsent {
+        CouncilAbsent {
+            provider: Provider::Grok,
+            reason: "not signed in".into(),
+        }
+    }
+
+    fn partly(models: &[&str], missing: Vec<CouncilAbsent>) -> QuestionPlace {
+        QuestionPlace::Partly {
+            machine: machine(1),
+            members: models.iter().map(|model| seat(model)).collect(),
+            missing,
+        }
+    }
+
+    fn votes(choices: &[Option<u32>]) -> QuestionRead {
+        QuestionRead::Answered {
+            votes: (1..)
+                .zip(choices)
+                .map(|(n, choice)| vote(&format!("Member {n:02}"), *choice))
+                .collect(),
+        }
+    }
+
+    fn models(start: &QuestionStart) -> Vec<&str> {
+        start
+            .members
+            .iter()
+            .map(|member| member.model.as_str())
+            .collect()
+    }
+
+    fn asked_of(place: QuestionPlace) -> Rig {
+        let mut rig = Rig::new();
+        rig.threads.on_question_place(place);
+        rig.asks(1, &[question("Retry it?")]);
+        rig.tick();
+        rig
+    }
+
+    #[test]
+    fn the_members_that_run_decide_and_the_missing_one_is_kept_with_its_reason() {
+        let mut rig = asked_of(partly(&["fable", "opus"], vec![grok()]));
+        assert_eq!(models(&rig.threads.questions()[0].1), ["fable", "opus"]);
+        rig.hears(votes(&[Some(2), Some(2)]));
+
+        let (state, asked) = rig.only();
+        assert_eq!(state, DirectorActionState::Done);
+        assert_eq!(asked.decided, Some(2));
+        assert_eq!(asked.members.len(), 2);
+        assert_eq!(asked.missing, [grok()]);
+    }
+
+    #[test]
+    fn one_that_ran_and_chose_differently_still_splits_it() {
+        let mut rig = asked_of(partly(&["fable", "opus"], vec![grok()]));
+        rig.hears(votes(&[Some(1), Some(2)]));
+        assert_eq!(rig.only().0, acts::refused(SPLIT));
+    }
+
+    #[test]
+    fn fewer_than_two_models_show_their_answers_and_decide_nothing() {
+        for (ran, choices, said) in [
+            (
+                &["fable"][..],
+                &[Some(1)][..],
+                "Only 1 of 2 members ran, and a decision needs two different models.",
+            ),
+            (
+                &["opus", "opus"],
+                &[Some(1), Some(1)],
+                "Only 2 of 3 members ran, and a decision needs two different models.",
+            ),
+            (
+                &["opus"],
+                &[None],
+                "Only 1 of 2 members ran, and a decision needs two different models.",
+            ),
+        ] {
+            let mut rig = asked_of(partly(ran, vec![grok()]));
+            rig.hears(votes(choices));
+            let (state, asked) = rig.only();
+            assert_eq!(state, acts::refused(said));
+            assert_eq!(asked.decided, None);
+            assert_eq!(asked.votes.len(), choices.len());
+        }
+    }
+
+    #[test]
+    fn a_start_sent_again_has_the_same_members_though_settings_changed() {
+        let mut rig = asked_of(partly(&["fable", "opus"], vec![grok()]));
+        rig.set(|settings| settings.council.members = vec![seat("sonnet"), seat("haiku")]);
+        rig.restarts();
+        rig.tick();
+        let asked = rig.threads.questions();
+        assert_eq!(asked.len(), 2);
+        assert_eq!(asked[0].1.members, asked[1].1.members);
+    }
+
+    #[test]
+    fn a_question_put_back_looks_at_every_member_again() {
+        let mut rig = asked_of(partly(&["fable", "opus"], vec![grok()]));
+        rig.hears(waits("fable is At limit"));
+        let (_, asked) = rig.only();
+        assert!(asked.members.is_empty() && asked.missing.is_empty());
+
+        rig.pass(5);
+        rig.tick();
+        let asked = rig.threads.questions();
+        assert_eq!(
+            models(&asked.last().unwrap().1),
+            ["fable", "opus", "sonnet"]
+        );
+        rig.hears(answered([Some(1); 3]));
+        assert!(rig.only().1.missing.is_empty());
+    }
+
+    #[test]
+    fn a_secret_in_a_reason_is_kept_nowhere() {
+        let mut rig = Rig::hiding(hiding(SECRET));
+        let absent = CouncilAbsent {
+            reason: format!("it said {SECRET}"),
+            ..grok()
+        };
+        rig.threads
+            .on_question_place(partly(&["fable", "opus"], vec![absent]));
+        rig.asks(1, &[question("Retry it?")]);
+        rig.tick();
+        let (_, asked) = rig.only();
+        assert!(!asked.missing[0].reason.contains(SECRET), "{asked:?}");
+    }
+}
+
 #[test]
 fn a_question_keeps_the_time_it_was_asked_when_its_votes_come_later() {
     let mut rig = Rig::new();

@@ -1,8 +1,10 @@
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use foundry_proto::director_thread::{
-    CouncilAsked, CouncilVote, DirectorAct, DirectorAction, DirectorActionState, DirectorReply,
+    CouncilAbsent, CouncilAsked, CouncilVote, DirectorAct, DirectorAction, DirectorActionState,
+    DirectorReply,
 };
 use foundry_proto::factory::{FactorySettings, Provider};
 use foundry_proto::ids::{MachineId, ProjectId};
@@ -215,20 +217,32 @@ impl Asking {
             {
                 return Ok(());
             }
-            None => match threads.place_question(project) {
-                QuestionPlace::On(machine) => {
-                    self.holds = true;
-                    asked.machine = Some(machine);
-                    asked.given_at = Some(format_ts(now));
-                    self.keep(&mut action, &asked)?;
-                    machine
-                }
-                QuestionPlace::Waits(why) => {
-                    self.waits = why;
-                    return Ok(());
-                }
-                QuestionPlace::Never(why) => return self.could_not(threads, action, asked, &why),
-            },
+            None => {
+                let (machine, members, missing) = match threads.place_question(project) {
+                    QuestionPlace::On(machine) => {
+                        (machine, settings.council.members.clone(), Vec::new())
+                    }
+                    QuestionPlace::Partly {
+                        machine,
+                        members,
+                        missing,
+                    } => (machine, members, missing),
+                    QuestionPlace::Waits(why) => {
+                        self.waits = why;
+                        return Ok(());
+                    }
+                    QuestionPlace::Never(why) => {
+                        return self.could_not(threads, action, asked, &why);
+                    }
+                };
+                self.holds = true;
+                asked.machine = Some(machine);
+                asked.given_at = Some(format_ts(now));
+                asked.members = named_members(settings, &members);
+                asked.missing = self.hidden(missing);
+                self.keep(&mut action, &asked)?;
+                machine
+            }
         };
         if !self.holds {
             threads.hold_question(Some(machine));
@@ -237,7 +251,11 @@ impl Asking {
         let read = if self.running.as_ref() == Some(&ask.key) {
             threads.council_read(machine, &ask)
         } else {
-            let start = self.start(threads, settings, project, &ask, &action.act)?;
+            let members = match asked.members.as_slice() {
+                [] => named_members(settings, &settings.council.members),
+                members => members.to_vec(),
+            };
+            let start = self.start(threads, settings, project, &ask, &action.act, members)?;
             threads.ask_council(machine, &start)
         };
         let given = asked.given_at.as_deref().map_or(waited, since);
@@ -272,8 +290,14 @@ impl Asking {
             }
             QuestionRead::Answered { votes } => {
                 asked.votes = self.shown(votes);
-                asked.decided = question::decided(&asked.votes);
-                let state = if asked.decided.is_some() {
+                let too_few = too_few_models(&asked);
+                asked.decided = match too_few {
+                    None => question::decided(&asked.votes),
+                    Some(_) => None,
+                };
+                let state = if let Some(why) = too_few {
+                    acts::refused(&why)
+                } else if asked.decided.is_some() {
                     DirectorActionState::Done
                 } else if asked.votes.iter().any(|vote| vote.choice.is_none()) {
                     acts::refused(TO_A_PERSON)
@@ -311,6 +335,8 @@ impl Asking {
         mut asked: CouncilAsked,
     ) -> Result<(), DirectorThreadError> {
         asked.machine = None;
+        asked.members.clear();
+        asked.missing.clear();
         asked.given_back = asked.given_back.saturating_add(1);
         self.running = None;
         self.release(threads);
@@ -377,6 +403,16 @@ impl Asking {
         }
     }
 
+    fn hidden(&self, missing: Vec<CouncilAbsent>) -> Vec<CouncilAbsent> {
+        missing
+            .into_iter()
+            .map(|absent| CouncilAbsent {
+                reason: (self.hide)(&absent.reason),
+                ..absent
+            })
+            .collect()
+    }
+
     fn shown(&self, votes: Vec<CouncilVote>) -> Vec<CouncilVote> {
         votes
             .into_iter()
@@ -394,6 +430,7 @@ impl Asking {
         project: ProjectId,
         ask: &QuestionAsk,
         act: &DirectorAct,
+        members: Vec<QuestionMember>,
     ) -> Result<QuestionStart, DirectorThreadError> {
         let DirectorAct::Council {
             question,
@@ -405,7 +442,6 @@ impl Asking {
         else {
             unreachable!("only a council's question is asked")
         };
-        let factory = settings.factory.clone().unwrap_or_default();
         let head = format!(
             "## The question\n\n{}\n\n## The choices\n\n{}",
             layout(question),
@@ -439,10 +475,7 @@ impl Asking {
         Ok(QuestionStart {
             key: ask.key.clone(),
             project,
-            members: (1..)
-                .zip(&settings.council.members)
-                .map(|(number, member)| named_member(number, member, &factory))
-                .collect(),
+            members,
             choices: u32::try_from(choices.len()).unwrap_or(u32::MAX),
             brief: (self.hide)(&fitted(head, rest)),
         })
@@ -487,6 +520,29 @@ fn learnings(settings: &SharedSettings, project: ProjectId) -> String {
         .map(|(number, learning)| format!("### Learning {number}\n\n{}", layout(&learning.text)))
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+fn too_few_models(asked: &CouncilAsked) -> Option<String> {
+    let models: BTreeSet<_> = asked
+        .members
+        .iter()
+        .map(|member| (member.provider, &member.model))
+        .collect();
+    (!asked.missing.is_empty() && models.len() < 2).then(|| {
+        format!(
+            "Only {} of {} members ran, and a decision needs two different models.",
+            asked.members.len(),
+            asked.members.len() + asked.missing.len()
+        )
+    })
+}
+
+fn named_members(settings: &SharedSettings, members: &[CouncilSeat]) -> Vec<QuestionMember> {
+    let factory = settings.factory.clone().unwrap_or_default();
+    (1..)
+        .zip(members)
+        .map(|(number, member)| named_member(number, member, &factory))
+        .collect()
 }
 
 fn named_member(number: u32, seat: &CouncilSeat, factory: &FactorySettings) -> QuestionMember {

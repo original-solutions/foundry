@@ -453,6 +453,11 @@ async fn stop_of(stopped: &AtomicBool, every: Duration) {
     }
 }
 
+fn cannot_start(start: &QuestionStart) -> Option<&'static str> {
+    (start.members.is_empty() || start.choices < 2)
+        .then_some("a council question needs a member and two choices")
+}
+
 pub(super) async fn start(
     api: &Api,
     machine: MachineId,
@@ -462,10 +467,8 @@ pub(super) async fn start(
     if machine != api.peers.me() {
         return Ok(carry::misdirected(machine));
     }
-    if start.members.len() < 2 || start.choices < 2 {
-        return Err(unprocessable(
-            "a council question needs two members and two choices".to_owned(),
-        ));
+    if let Some(refused) = cannot_start(&start) {
+        return Err(unprocessable(refused.to_owned()));
     }
     Ok(Json(api.questions.begin(start)).into_response())
 }

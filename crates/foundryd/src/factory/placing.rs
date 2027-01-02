@@ -141,6 +141,7 @@ pub(crate) fn not_heard(machine: &str) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub struct For<'a> {
     login: &'a str,
+    other_logins: &'a [String],
     tokenless: bool,
     allowed: Option<BTreeSet<MachineId>>,
     heard: Option<ProjectId>,
@@ -149,6 +150,7 @@ pub struct For<'a> {
     grok_seats: Option<&'a SharedSettings>,
     antigravity_seats: Option<&'a SharedSettings>,
     council: Option<(&'a SharedSettings, Vec<Wanted>)>,
+    every_seat: bool,
     codex_build: Option<&'a SharedSettings>,
     builder: &'a str,
     floor: Floor,
@@ -159,6 +161,7 @@ impl<'a> For<'a> {
     pub fn any(login: &'a str) -> Self {
         For {
             login,
+            other_logins: &[],
             tokenless: false,
             allowed: None,
             heard: None,
@@ -167,6 +170,7 @@ impl<'a> For<'a> {
             grok_seats: None,
             antigravity_seats: None,
             council: None,
+            every_seat: false,
             codex_build: None,
             builder: "",
             floor: Floor::Any,
@@ -211,6 +215,20 @@ impl<'a> For<'a> {
         For {
             council: Some((settings, seats)),
             ..self.seats_on(settings, &providers)
+        }
+    }
+
+    pub fn with_every_seat(self) -> Self {
+        For {
+            every_seat: true,
+            ..self
+        }
+    }
+
+    pub fn or_logins(self, other_logins: &'a [String]) -> Self {
+        For {
+            other_logins,
+            ..self
         }
     }
 
@@ -263,13 +281,31 @@ impl<'a> For<'a> {
         held: &MachineHeld,
         need: Need,
     ) -> NotHeld {
-        if !matches!(need, Need::Council | Need::Shadow) {
+        if !need.runs_seats() {
             return NotHeld::default();
         }
         if let Some((settings, seats)) = &self.council {
+            let split = ready::split_on(seats, settings, view, machine);
+            let enough = match self.every_seat {
+                true => split.absent.is_empty(),
+                false => seats.is_empty() || !split.ran.is_empty(),
+            };
+            if enough {
+                return NotHeld::default();
+            }
+            let missing = ready::missing_on(seats, settings, view, machine);
+            if self.every_seat {
+                let at_limit = ready::at_limit_on(seats, settings, view, machine);
+                return NotHeld { missing, at_limit };
+            }
+            if !split.waits {
+                return missing.into();
+            }
+            let mut at_limit = ready::at_limit_on(seats, settings, view, machine);
+            at_limit.extend(missing);
             return NotHeld {
-                missing: ready::missing_on(seats, settings, view, machine),
-                at_limit: ready::at_limit_on(seats, settings, view, machine),
+                missing: Vec::new(),
+                at_limit,
             };
         }
         let can = |agent: &AgentHeld| agent.seat.clone();
@@ -651,6 +687,10 @@ impl Need {
         }
     }
 
+    fn runs_seats(self) -> bool {
+        matches!(self, Need::Council | Need::Shadow)
+    }
+
     fn keeps_to_allowed_machines(self) -> bool {
         match self {
             Need::Run | Need::Gate | Need::GateSession | Need::Council => true,
@@ -955,6 +995,38 @@ fn pick(
         .map(|s| s.owner)
         .filter(|machine| view.online(Target::Machine(*machine)))
         .collect();
+    if let Some((shared, seats)) = who.council.as_ref().filter(|_| need.runs_seats()) {
+        let runs = |machine| ready::split_on(seats, shared, view, machine).ran.len();
+        let takes = |sample: &Record<MachineSample>| {
+            let one = std::slice::from_ref(sample);
+            placement::place(one, limits, &online, &settings.paused, None, work)
+                .map_or_else(|reasons| is_busy(&reasons), |_| true)
+        };
+        let most = candidates
+            .iter()
+            .filter(|sample| takes(sample))
+            .map(|sample| sample.owner)
+            .chain(gate_kept.iter().copied())
+            .chain(kept_on.keys().copied())
+            .map(runs)
+            .max()
+            .unwrap_or(0);
+        candidates.retain(|sample| {
+            let (machine, count) = (sample.owner, runs(sample.owner));
+            let enough = count >= most || !takes(sample);
+            if !enough {
+                refused.insert(
+                    machine,
+                    format!(
+                        "{}: can run {count} of {}, and a busy machine can run {most}",
+                        settings.machine_name(machine),
+                        seats.len()
+                    ),
+                );
+            }
+            enough
+        });
+    }
     let mut passing = Vec::new();
     let reasons = loop {
         match placement::place(&candidates, limits, &online, &settings.paused, None, work) {
@@ -974,19 +1046,7 @@ fn pick(
         }
         return Ok(narrowest(view, settings, &passing).unwrap_or(first));
     }
-    let busy = !gate_kept.is_empty()
-        || reasons.iter().any(|reason| match &reason.why {
-            placement::Why::Over(over) => {
-                !over.is_empty()
-                    && over.iter().all(|over| match over {
-                        Over::Sessions { limit, .. } => *limit > 0,
-                        Over::Load { .. } => true,
-                        Over::Disk { .. } => false,
-                    })
-            }
-            placement::Why::Compiles(_) => true,
-            placement::Why::Offline | placement::Why::Paused | placement::Why::NoSkill(_) => false,
-        });
+    let busy = !gate_kept.is_empty() || is_busy(&reasons);
     let paused = !held_back && paused_or_busy(&reasons);
     for reason in reasons {
         refused.insert(
@@ -1040,6 +1100,21 @@ fn pick(
             Some(_) => Allowed::Waiting,
             None => Allowed::Any,
         },
+    })
+}
+
+fn is_busy(reasons: &[placement::Reason]) -> bool {
+    reasons.iter().any(|reason| match &reason.why {
+        placement::Why::Over(over) => {
+            !over.is_empty()
+                && over.iter().all(|over| match over {
+                    Over::Sessions { limit, .. } => *limit > 0,
+                    Over::Load { .. } => true,
+                    Over::Disk { .. } => false,
+                })
+        }
+        placement::Why::Compiles(_) => true,
+        placement::Why::Offline | placement::Why::Paused | placement::Why::NoSkill(_) => false,
     })
 }
 
@@ -1129,6 +1204,12 @@ fn no_token(held: &MachineHeld, speaks: Option<u16>, login: &str) -> Option<Stri
         .map(|why| format!("no token for {login} in that letter case: {why}"))
 }
 
+fn no_token_of(held: &MachineHeld, speaks: Option<u16>, who: &For<'_>) -> Vec<String> {
+    let logins = std::iter::once(who.login).chain(who.other_logins.iter().map(String::as_str));
+    let reasons: Option<Vec<String>> = logins.map(|login| no_token(held, speaks, login)).collect();
+    distinct(reasons.unwrap_or_default())
+}
+
 fn cannot_build_with(held: &MachineHeld, speaks: Option<u16>, builder: &str) -> Option<String> {
     if builder.is_empty() {
         return (!held.skill).then(|| NO_FACTORY_BUILD.to_owned());
@@ -1190,7 +1271,7 @@ fn not_held(
     need: Need,
 ) -> Option<NotHeld> {
     let target = Target::Machine(machine);
-    let (held, speaks, login) = (view.held(target), view.protocol(target), who.login);
+    let (held, speaks) = (view.held(target), view.protocol(target));
     if let Need::Thread { .. } = need {
         let why: Vec<String> = [
             below(speaks, SANDBOX_SINCE, "SANDBOX_SINCE"),
@@ -1208,7 +1289,7 @@ fn not_held(
     };
     let mut why = Vec::new();
     if !who.tokenless {
-        why.extend(no_token(held, speaks, login));
+        why.extend(no_token_of(held, speaks, who));
     }
     if need != Need::Gate {
         why.extend(below(speaks, SANDBOX_SINCE, "SANDBOX_SINCE"));
@@ -1257,7 +1338,7 @@ fn not_held(
     let runs_claude = match need {
         Need::Run | Need::Gate => who.codex_build.is_none(),
         Need::GateSession | Need::Council => true,
-        Need::Shadow => who.claude_seats,
+        Need::Shadow => who.council.is_none() && who.claude_seats,
         _ => false,
     };
     if runs_claude {
@@ -4550,6 +4631,246 @@ mod tests {
                     }
                     assert_eq!(seats_wait(&view, &who, first).as_deref(), Some("no"));
                     assert_eq!(seats_wait(&view, &who, second), None);
+                }
+            }
+        }
+
+        mod the_council_runs_where_most_of_it_can {
+            use foundry_proto::settings::Limits;
+            use foundry_proto::units::Bytes;
+
+            use super::*;
+
+            const FOUR: [Provider; 4] = [
+                Provider::Claude,
+                Provider::Codex,
+                Provider::Grok,
+                Provider::Antigravity,
+            ];
+
+            struct Worker {
+                runs: usize,
+                online: bool,
+                paused: bool,
+                load: f64,
+            }
+
+            const fn runs(runs: usize) -> Worker {
+                Worker {
+                    runs,
+                    online: true,
+                    paused: false,
+                    load: 0.1,
+                }
+            }
+
+            const fn busy(runs: usize) -> Worker {
+                Worker {
+                    load: 3.0,
+                    ..self::runs(runs)
+                }
+            }
+
+            fn fleet(workers: &[Worker]) -> (Vec<MachineId>, SharedSettings, StoreView) {
+                let ids: Vec<MachineId> = workers.iter().map(|_| MachineId::random()).collect();
+                let names = ["a", "b", "c"];
+                let listed: Vec<(MachineId, &str)> = ids.iter().copied().zip(names).collect();
+                let mut settings = named(two().2, &listed);
+                let mut view = StoreView::builder();
+                for (id, worker) in ids.iter().zip(workers) {
+                    settings.limits.insert(
+                        *id,
+                        Limits {
+                            max_load_per_core: 1.0,
+                            ..Limits::NONE
+                        },
+                    );
+                    if worker.paused {
+                        settings.paused.insert(*id);
+                    }
+                    let agents = FOUR[1..]
+                        .iter()
+                        .enumerate()
+                        .map(|(at, provider)| match at + 1 < worker.runs {
+                            true => agent(*provider, able()),
+                            false => agent(*provider, unable("no")),
+                        })
+                        .collect();
+                    view = view
+                        .held(*id, held(agents))
+                        .sample(sample(*id, 0, worker.load))
+                        .account(key(*id, "codex", AccountStatus::Ready))
+                        .account(AccountRecord {
+                            provider: Provider::Grok,
+                            ..key(*id, "grok", AccountStatus::Ready)
+                        })
+                        .account(AccountRecord {
+                            provider: Provider::Claude,
+                            ..key(*id, "claude", AccountStatus::Ready)
+                        });
+                    if worker.online {
+                        view = view.online(*id);
+                    }
+                }
+                (ids, settings, view.build())
+            }
+
+            fn place(
+                settings: &SharedSettings,
+                view: &StoreView,
+                need: Need,
+            ) -> Result<MachineId, Refused> {
+                let seats = FOUR.map(seat_on);
+                let who = For::project(LOGIN, settings, ProjectId::random())
+                    .ready_for(settings, ready::wanted(&seats));
+                place_check(view, settings, who, need, &|_| 0, &ForGates::default())
+            }
+
+            #[test]
+            fn the_machine_with_the_most_entries_takes_it_when_it_can() {
+                let offline = Worker {
+                    online: false,
+                    ..runs(4)
+                };
+                let paused = Worker {
+                    paused: true,
+                    ..runs(4)
+                };
+                let filling = Worker {
+                    load: 0.9,
+                    ..runs(4)
+                };
+                for (case, workers, chosen) in [
+                    ("4 of 4 beats 3 of 4", vec![runs(3), runs(4)], 1),
+                    ("though it has less room", vec![runs(3), filling], 1),
+                    ("3 of 4 when no machine has 4", vec![runs(2), runs(3)], 1),
+                    ("an offline 4 holds nothing back", vec![offline, runs(3)], 1),
+                    ("a paused 4 holds nothing back", vec![paused, runs(3)], 1),
+                    ("a busy 2 holds nothing back", vec![busy(2), runs(3)], 1),
+                    ("one entry is enough", vec![runs(1)], 0),
+                ] {
+                    let (ids, settings, view) = fleet(&workers);
+                    for need in NEEDS {
+                        assert_eq!(
+                            place(&settings, &view, need),
+                            Ok(ids[chosen]),
+                            "{case} {need:?}"
+                        );
+                    }
+                }
+            }
+
+            #[test]
+            fn a_busy_machine_with_the_most_entries_is_waited_for() {
+                let (_, settings, view) = fleet(&[runs(3), busy(4)]);
+                for need in NEEDS {
+                    let refused = place(&settings, &view, need).unwrap_err();
+                    assert!(refused.busy, "{refused:?}");
+                    assert!(
+                        refused
+                            .reasons
+                            .iter()
+                            .any(|said| said == "a: can run 3 of 4, and a busy machine can run 4"),
+                        "{refused:?}"
+                    );
+                }
+            }
+
+            #[test]
+            fn recorded_seats_wait_for_the_machine_that_runs_them_all() {
+                let offline = Worker {
+                    online: false,
+                    ..runs(4)
+                };
+                let seats = FOUR.map(seat_on);
+                for (all, chosen) in [(offline, None), (runs(4), Some(1))] {
+                    let (ids, settings, view) = fleet(&[runs(3), all]);
+                    for need in [Need::Council, Need::Shadow] {
+                        let who = For::project(LOGIN, &settings, ProjectId::random())
+                            .ready_for(&settings, ready::wanted(&seats))
+                            .with_every_seat();
+                        let placed =
+                            place_check(&view, &settings, who, need, &|_| 0, &ForGates::default());
+                        assert_eq!(placed.ok(), chosen.map(|at: usize| ids[at]), "{need:?}");
+                    }
+                }
+            }
+
+            #[test]
+            fn a_paused_or_offline_machine_with_fewer_entries_keeps_its_own_reason() {
+                let paused = Worker {
+                    paused: true,
+                    ..runs(3)
+                };
+                let offline = Worker {
+                    online: false,
+                    ..runs(3)
+                };
+                for (fewer, because) in [(paused, "a: paused"), (offline, "a: offline")] {
+                    let (_, settings, view) = fleet(&[fewer, busy(4)]);
+                    for need in NEEDS {
+                        let refused = place(&settings, &view, need).unwrap_err();
+                        assert!(refused.busy, "{refused:?}");
+                        assert!(
+                            refused.reasons.iter().any(|said| said == because),
+                            "{refused:?}"
+                        );
+                    }
+                }
+            }
+
+            #[test]
+            fn a_machine_kept_for_a_waiting_gate_is_waited_for() {
+                let (ids, settings, view) = fleet(&[runs(3), runs(4)]);
+                let seats = FOUR.map(seat_on);
+                let who = For::project(LOGIN, &settings, ProjectId::random())
+                    .ready_for(&settings, ready::wanted(&seats));
+                let gates = ForGates {
+                    machines: [ids[1]].into(),
+                    gates: 1,
+                };
+                let refused =
+                    place_check(&view, &settings, who, Need::Shadow, &|_| 0, &gates).unwrap_err();
+                assert!(refused.busy, "{refused:?}");
+            }
+
+            #[test]
+            fn a_full_disk_holds_nothing_back() {
+                let (ids, mut settings, view) = fleet(&[runs(3), runs(4)]);
+                settings.limits.get_mut(&ids[1]).unwrap().min_free_disk = Bytes(u64::MAX);
+                for need in NEEDS {
+                    assert_eq!(place(&settings, &view, need), Ok(ids[0]), "{need:?}");
+                }
+            }
+
+            #[test]
+            fn no_entry_waits_only_when_one_lacks_nothing_but_its_limit() {
+                for (status, waits) in [
+                    (AccountStatus::AtLimit, true),
+                    (AccountStatus::SignedOut, false),
+                ] {
+                    let mac = MachineId::random();
+                    let settings = named(two().2, &[(mac, "mac")]);
+                    let view = view(
+                        &[(mac, held(vec![agent(Provider::Codex, able())]))],
+                        [key(mac, "ours", status)],
+                    );
+                    let seats = [Provider::Codex, Provider::Grok].map(seat_on);
+                    let who = For::project(LOGIN, &settings, ProjectId::random())
+                        .ready_for(&settings, ready::wanted(&seats));
+                    for need in NEEDS {
+                        let refused = place_check(
+                            &view,
+                            &settings,
+                            who.clone(),
+                            need,
+                            &|_| 0,
+                            &ForGates::default(),
+                        )
+                        .unwrap_err();
+                        assert_eq!(refused.at_limit, waits, "{status:?} {need:?}");
+                        assert_eq!(refused.reasons.len(), 1);
+                    }
                 }
             }
         }
