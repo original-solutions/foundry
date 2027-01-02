@@ -26,6 +26,7 @@ mod failover;
 mod github;
 mod project_builder;
 mod ruling;
+mod ruling_council;
 mod vims_relay;
 mod workers;
 
@@ -54,7 +55,7 @@ use foundry_proto::units::Bytes;
 use foundryd::api::{self, Api};
 use foundryd::clock::{Clock, FakeClock};
 use foundryd::coordinator::Coordinator;
-use foundryd::factory::github::{Commenting, DirectorPoster, DirectorPosting, Hiding};
+use foundryd::factory::github::{Commenting, DirectorPoster, DirectorPosting, Hiding, Poster};
 use foundryd::factory::lease::Lease;
 use foundryd::factory::ledger::Hide;
 use foundryd::factory::messages::Message;
@@ -385,6 +386,7 @@ impl Sent {
 struct Recording {
     inner: foundryd::factory::fleet::FleetWorker,
     sent: Arc<Mutex<Vec<Sent>>>,
+    reviews: Option<Arc<ruling_council::Canned>>,
 }
 
 impl Recording {
@@ -431,6 +433,9 @@ impl Worker for Recording {
         f: foundryd::factory::worker::FactoryFile,
         c: &str,
     ) -> Result<foundryd::factory::worker::FileRead, WorkerError> {
+        if let Some(read) = self.reviews.as_ref().and_then(|canned| canned.file(f, c)) {
+            return Ok(read);
+        }
         self.inner.factory_file(w, f, c)
     }
 
@@ -439,6 +444,10 @@ impl Worker for Recording {
         w: WorkspaceId,
         s: foundryd::factory::worker::ReviewStart,
     ) -> Result<(), WorkerError> {
+        if let Some(canned) = &self.reviews {
+            canned.review(&s);
+            return Ok(());
+        }
         self.inner.start_review(w, s)
     }
 
@@ -447,6 +456,9 @@ impl Worker for Recording {
         w: WorkspaceId,
         c: &str,
     ) -> Result<foundryd::factory::worker::ReviewRead, WorkerError> {
+        if self.reviews.is_some() {
+            return Ok(foundryd::factory::worker::ReviewState::Done.into());
+        }
         self.inner.review_state(w, c)
     }
 
@@ -455,6 +467,9 @@ impl Worker for Recording {
         w: WorkspaceId,
         s: foundryd::factory::worker::RulingStart,
     ) -> Result<(), WorkerError> {
+        if self.reviews.is_some() {
+            return Ok(());
+        }
         self.inner.start_arbiter(w, s)
     }
 
@@ -463,6 +478,9 @@ impl Worker for Recording {
         w: WorkspaceId,
         c: &str,
     ) -> Result<foundryd::factory::worker::RulingRead, WorkerError> {
+        if self.reviews.is_some() {
+            return Ok(ruling_council::unsure(c));
+        }
         self.inner.arbiter_state(w, c)
     }
 
@@ -470,6 +488,9 @@ impl Worker for Recording {
         &self,
         w: WorkspaceId,
     ) -> Result<foundryd::factory::worker::RulingStop, WorkerError> {
+        if self.reviews.is_some() {
+            return Ok(foundryd::factory::worker::RulingStop::Finished);
+        }
         self.inner.stop_arbiter(w)
     }
 
@@ -570,6 +591,7 @@ struct FleetHost {
     sent: Arc<Mutex<Vec<Sent>>>,
     /// Vims, for a project that is on it; none otherwise.
     vims: Option<Arc<dyn Vims>>,
+    reviews: Option<Arc<ruling_council::Canned>>,
 }
 
 impl FleetHost {
@@ -599,8 +621,22 @@ impl Host for FleetHost {
             || Ok(()),
             move || Ok(director.clone() as Arc<dyn DirectorPoster>),
         );
+        let ruling = github.clone();
+        let mut tracker = Hiding::new(github, self.hide()).with_director_poster(posting);
+        if self.reviews.is_some() {
+            let poster = || {
+                Ok(Poster {
+                    login: LOGIN.into(),
+                    token: TOKEN.into(),
+                })
+            };
+            tracker = tracker
+                .with_poster(Arc::new(poster))
+                .with_arbiter_poster(Arc::new(poster))
+                .with_ruling_poster(Arc::new(move |_| ruling.clone() as Arc<dyn DirectorPoster>));
+        }
         Some((
-            Arc::new(Hiding::new(github, self.hide()).with_director_poster(posting)),
+            Arc::new(tracker),
             ActingAs::Login {
                 login: watched.login.clone(),
             },
@@ -646,6 +682,7 @@ impl Host for FleetHost {
                 self.runtime.clone(),
             ),
             sent: self.sent.clone(),
+            reviews: self.reviews.clone(),
         })
     }
 
@@ -720,6 +757,7 @@ pub struct Options {
     pub gateway: Option<Arc<Gateway>>,
     pub persona: Option<Persona>,
     pub codex: bool,
+    pub reviews: Option<Arc<ruling_council::Canned>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -813,6 +851,7 @@ impl Default for Options {
             gateway: None,
             persona: None,
             codex: false,
+            reviews: None,
         }
     }
 }
@@ -1134,6 +1173,7 @@ impl Harness {
                 watching.clone().map(|w| w as Arc<dyn Vims>),
                 options.persona.filter(|_| builds),
                 options.codex && builds,
+                options.reviews.clone(),
             )
             .await;
             write_held_with(
@@ -1467,7 +1507,7 @@ impl Machine {
         vims: Option<Arc<dyn Vims>>,
     ) -> Machine {
         Self::launch(
-            daemon, secrets, scripts, marks, github, clock, sent, earlier, vims, None, false,
+            daemon, secrets, scripts, marks, github, clock, sent, earlier, vims, None, false, None,
         )
         .await
     }
@@ -1485,6 +1525,7 @@ impl Machine {
         vims: Option<Arc<dyn Vims>>,
         persona: Option<Persona>,
         codex: bool,
+        reviews: Option<Arc<ruling_council::Canned>>,
     ) -> Machine {
         let (me, store, peers) = (daemon.id, daemon.store.clone(), daemon.peers.clone());
         let restarted = earlier.is_some();
@@ -1618,6 +1659,7 @@ impl Machine {
             runtime: tokio::runtime::Handle::current(),
             sent,
             vims,
+            reviews,
         });
         let clock = clock as Arc<dyn Clock>;
         let factory = Factory::new(

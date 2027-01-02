@@ -406,6 +406,7 @@ impl Rig {
             known_secrets: Vec::new(),
             persona: None,
             codex: false,
+            reviews: None,
         })
         .await;
         let over = Arc::new(AtomicBool::new(false));
@@ -757,6 +758,7 @@ async fn rig_machine(
             runtime: tokio::runtime::Handle::current(),
             sent: h.sent.clone(),
             vims,
+            reviews: None,
         },
         trap: trap.clone(),
     });

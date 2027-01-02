@@ -17,7 +17,7 @@ const WAITS: &str = "Propose it and wait for approval";
 const STARTS: &str = "Start it now";
 const LEANING: &str = "The export looks small";
 const PROPOSED: &str = "factory:proposed";
-const MODELS: [&str; 3] = ["fable", "opus", "sonnet"];
+pub(super) const MODELS: [&str; 3] = ["fable", "opus", "sonnet"];
 const ASKS_TOM: &str = "The council did not agree. Should the export wait for approval?";
 
 struct Buttons {
@@ -70,7 +70,7 @@ fn can_run_claude(h: &Harness, machine: usize) {
     );
 }
 
-fn member(first: u32, last: u32) -> String {
+pub(super) fn member(first: u32, last: u32) -> String {
     let turn = |choice: u32, why: &str| {
         let said = format!("CHOICE: {choice}\nWHY: {why}");
         let said = serde_json::to_string(&said).unwrap();
@@ -103,7 +103,7 @@ fn question_action(h: &Harness) -> Option<DirectorAction> {
         .find(|action| matches!(action.act, DirectorAct::Council { .. }))
 }
 
-fn line<'a>(thread: &'a Value, name: &str) -> Option<&'a Value> {
+pub(super) fn line<'a>(thread: &'a Value, name: &str) -> Option<&'a Value> {
     thread["entries"]
         .as_array()
         .unwrap()
