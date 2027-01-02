@@ -169,7 +169,7 @@ export async function makeWorkspace(
       model: input.model,
       ...(provider === undefined ? {} : { provider }),
       ...(effort === undefined ? {} : { effort }),
-      ...(provider === "codex" && input.account !== undefined ? { account: input.account } : {}),
+      ...((provider === "codex" || provider === "antigravity") && input.account !== undefined ? { account: input.account } : {}),
       ...(provider === "grok" ? { account: input.account, try_again: input.tryAgain } : {}),
     };
     started = await sendThenStart(workspace.id, pick, input.prompt, input.files ?? []);

@@ -1,15 +1,16 @@
 import { Link } from "@tanstack/react-router";
 import { DropdownMenu } from "radix-ui";
 import { useId, useRef, type ReactNode } from "react";
-import { AccessSwitch, accessLines, antigravityLines, machinesOf, useGrokLines, type AccessLine } from "./accessRows";
-import { accountRows, antigravityRow, problemOf, type AccountCell, type TableRow } from "./accountCells";
+import { AccessSwitch, accessLines, antigravityLines, machinesOf, useAntigravityAccountLines, useGrokLines, type AccessLine, type SignInLine } from "./accessRows";
+import { accountRows, antigravityRows, problemOf, type AccountCell, type TableRow } from "./accountCells";
 import { EffortSegments, ModelControl, ProviderControl } from "./AccountDefaults";
 import { focusRing, insetRing } from "./AccountDialog";
 import { PlusIcon } from "./accountIcons";
-import { asksSignIn, MenuContent, ProblemLines, Retry, RowItems, signInTo } from "./accountMenu";
+import { asksSignIn, MenuContent, ownLogin, ProblemLines, Retry, RowItems, signInTo } from "./accountMenu";
 import { eachMachine, menuItem, Refusal, type Accounts, type Ordered } from "./accountParts";
 import { providerLabel } from "./accounts";
 import { DisabledLine } from "./AccountTable";
+import { ANTIGRAVITY_ACCOUNTS_OPEN } from "./generated/limits";
 import { PhoneHeading, PhoneWay, phoneCard, phoneLink, phoneOverlay, phoneRow, phoneSub } from "./MachinePhone";
 import { ReorderGrip } from "./ReorderGrip";
 import { LockedReason } from "./SettingsFactory";
@@ -40,8 +41,8 @@ function CellLine({ accounts, row, cell }: { accounts: Accounts; row: TableRow; 
     </DropdownMenu.Label>
   );
   if (cell.offline) return head;
-  const identity = row.provider !== "antigravity";
-  const signIn = identity ? asksSignIn(cell.state) || action?.kind === "sign_in" : cell.state === "sign_in" && !cell.dim;
+  const own = ownLogin(row);
+  const signIn = !own ? asksSignIn(cell.state) || action?.kind === "sign_in" : cell.state === "sign_in" && !cell.dim;
   return (
     <>
       {head}
@@ -51,7 +52,7 @@ function CellLine({ accounts, row, cell }: { accounts: Accounts; row: TableRow; 
         </DropdownMenu.Item>
       )}
       {signIn && (
-        <DropdownMenu.Item className={menuItem} onSelect={() => (identity ? accounts.setAdding(signInTo(row, cell)) : accounts.signInToAntigravity(cell.machine))}>
+        <DropdownMenu.Item className={menuItem} onSelect={() => (own ? accounts.signInToAntigravity(cell.machine) : accounts.setAdding(signInTo(row, cell)))}>
           {`${cell.state === "sign_in" ? "Sign in" : "Sign in again"} on ${cell.machine.name}`}
         </DropdownMenu.Item>
       )}
@@ -63,9 +64,9 @@ function AccountLine({ accounts, row, position, ordered }: { accounts: Accounts;
   const from = useRef<HTMLButtonElement>(null);
   const { identity } = row;
   const under = [row.second, row.cells.some((cell) => cell.state === "first") && identity ? "First choice" : undefined].filter(Boolean).join(" · ");
-  const on = identity ? identity.signins.length : row.cells.filter((cell) => cell.state === "first").length;
+  const on = identity ? identity.signins.length : row.cells.filter((cell) => cell.record || cell.state === "first").length;
   return (
-    <li className={`${phoneRow} gap-0! px-0! before:left-[52px]! ${under ? "h-[69px]" : "h-[54px]"}`} {...(identity && ordered?.dropTarget(identity.identity))}>
+    <li className={`${phoneRow} gap-0! px-0! ${ANTIGRAVITY_ACCOUNTS_OPEN && !identity ? "before:left-4!" : "before:left-[52px]!"} ${under ? "h-[69px]" : "h-[54px]"}`} {...(identity && ordered?.dropTarget(identity.identity))}>
       {identity && ordered ? (
         <ReorderGrip
           id={identity.identity}
@@ -76,7 +77,7 @@ function AccountLine({ accounts, row, position, ordered }: { accounts: Accounts;
           className={`ml-3 flex size-[30px] shrink-0 touch-none items-center justify-center rounded-lg font-flow-mono text-[13px] font-semibold text-(--set-muted) aria-disabled:opacity-50 ${focusRing} ${position === 1 ? "bg-(--set-accent-wash)" : "bg-(--set-raised)"}`}>
           {String(position).padStart(2, "0")}
         </ReorderGrip>
-      ) : (
+      ) : ANTIGRAVITY_ACCOUNTS_OPEN ? null : (
         <span aria-hidden="true" className="ml-3 flex size-[30px] shrink-0 items-center justify-center rounded-lg bg-(--set-accent-wash) font-flow-mono text-[13px] font-semibold text-(--set-muted)">
           01
         </span>
@@ -98,7 +99,7 @@ function AccountLine({ accounts, row, position, ordered }: { accounts: Accounts;
           {row.cells.map((cell) => (
             <CellLine key={cell.machine.id} accounts={accounts} row={row} cell={cell} />
           ))}
-          {identity && <DropdownMenu.Separator className="my-1 h-px bg-(--set-border)" />}
+          {(identity || ANTIGRAVITY_ACCOUNTS_OPEN) && <DropdownMenu.Separator className="my-1 h-px bg-(--set-border)" />}
           <RowItems accounts={accounts} row={row} from={from} />
         </MenuContent>
       </DropdownMenu.Root>
@@ -127,7 +128,7 @@ function ProviderList({ accounts, label, rows, ordered }: { accounts: Accounts; 
 export function PhoneAccounts({ accounts }: { accounts: Accounts }) {
   const claude = accountRows(accounts, "claude");
   const codex = accountRows(accounts, "codex");
-  const antigravity = antigravityRow(accounts);
+  const antigravity = antigravityRows(accounts);
   const { refusal, reason } = accounts;
   return (
     <div className="flex w-full min-w-0 flex-col pb-8">
@@ -163,12 +164,12 @@ export function PhoneAccounts({ accounts }: { accounts: Accounts }) {
       </div>
       <ProviderList accounts={accounts} label={providerLabel("claude")} rows={claude.enabled} ordered={accounts.provider("claude")} />
       <ProviderList accounts={accounts} label={providerLabel("codex")} rows={codex.enabled} ordered={accounts.provider("codex")} />
-      <ProviderList accounts={accounts} label={providerLabel("antigravity")} rows={[antigravity]} />
+      <ProviderList accounts={accounts} label={providerLabel("antigravity")} rows={antigravity} />
       <div className="flex flex-col gap-3 pt-5 pb-1.5">
-        <ProblemLines accounts={accounts} rows={[...claude.enabled, ...codex.enabled, antigravity]} />
+        <ProblemLines accounts={accounts} rows={[...claude.enabled, ...codex.enabled, ...antigravity]} />
         <DisabledLine count={claude.disabled.length + codex.disabled.length} />
         {reason && <LockedReason reason={reason} className="" />}
-        <p className={words}>Each machine uses its active Google login. Run /logout to switch accounts.</p>
+        {!ANTIGRAVITY_ACCOUNTS_OPEN && <p className={words}>Each machine uses its active Google login. Run /logout to switch accounts.</p>}
         <p className={words}>Claude accounts have separate homes. CLAUDE.md, MCP servers and commands in ~/.claude don’t carry over.</p>
       </div>
       <nav aria-label="More about accounts">
@@ -242,9 +243,37 @@ function AccessRow({ accounts, line }: { accounts: Accounts; line: AccessLine })
   );
 }
 
+function SignInItem({ line }: { line: SignInLine }) {
+  return (
+    <li className={`${phoneRow} min-h-[69px]`}>
+      <span className="flex min-w-0 flex-1 flex-col gap-1">
+        <span title={line.account.email} className="truncate text-[15px] text-(--set-text)">
+          {line.account.email}
+        </span>
+        <span className={second}>{`${line.machine} · ${line.status.toLowerCase()}`}</span>
+        {line.refused && <Refusal message={line.refused} className="" />}
+      </span>
+      {line.older ? (
+        <span className="w-40 py-2 text-[12px] text-(--set-muted)">{line.older}</span>
+      ) : (
+        <>
+          <button type="button" className={quiet} onClick={(e) => line.askRemove(e.currentTarget)}>
+            Remove
+          </button>
+          <button type="button" className={act} onClick={line.signIn}>
+            <span>{line.signInWords}</span>
+            <Chevron />
+          </button>
+        </>
+      )}
+    </li>
+  );
+}
+
 export function PhoneAccess({ accounts }: { accounts: Accounts }) {
   const grok = useGrokLines(accounts);
   const antigravity = antigravityLines(accounts);
+  const added = useAntigravityAccountLines(accounts);
   const lines = accessLines(accounts);
   const { refusal, reason } = accounts;
   return (
@@ -252,40 +281,20 @@ export function PhoneAccess({ accounts }: { accounts: Accounts }) {
       <h2 className="text-[26px] text-(--set-text)">Account access</h2>
       <Group title={providerLabel("grok")} label="Grok accounts" empty={grok.length === 0 ? "No Grok accounts" : undefined}>
         {grok.map((line) => (
-          <li key={line.account.id} className={`${phoneRow} min-h-[69px]`}>
-            <span className="flex min-w-0 flex-1 flex-col gap-1">
-              <span title={line.account.email} className="truncate text-[15px] text-(--set-text)">
-                {line.account.email}
-              </span>
-              <span className={second}>{`${line.machine} · ${line.status.toLowerCase()}`}</span>
-              {line.refused && <Refusal message={line.refused} className="" />}
-            </span>
-            {line.older ? (
-              <span className="w-40 py-2 text-[12px] text-(--set-muted)">{line.older}</span>
-            ) : (
-              <>
-                <button type="button" className={quiet} onClick={(e) => line.askRemove(e.currentTarget)}>
-                  Remove
-                </button>
-                <button type="button" className={act} onClick={line.signIn}>
-                  <span>{line.signInWords}</span>
-                  <Chevron />
-                </button>
-              </>
-            )}
-          </li>
+          <SignInItem key={line.account.id} line={line} />
         ))}
       </Group>
       <Group title={providerLabel("antigravity")} label="Antigravity machines" empty={antigravity.length === 0 ? "No machine has reported its Antigravity yet" : undefined}>
-        {antigravity.map(({ id, name, status, older, signIn, settings }) => (
+        {antigravity.map(({ id, name, login, status, older, signIn, settings }) => (
           <li key={id} className={`${phoneRow} min-h-[54px]`}>
             <span className={`flex min-w-0 flex-1 flex-col gap-1 ${older ? "py-2" : ""}`}>
               <span title={name} className="truncate text-[15px] text-(--set-text)">
-                {name}
+                {login ?? name}
               </span>
+              {login && <span className={second}>{`${name} · ${status.toLowerCase()}`}</span>}
               {older && <span className="text-[12px] text-(--set-muted)">{older}</span>}
             </span>
-            {!settings && <span className="shrink-0 text-[14px] text-(--set-muted)">{status}</span>}
+            {!settings && !login && <span className="shrink-0 text-[14px] text-(--set-muted)">{status}</span>}
             {signIn && (
               <button type="button" className={act} onClick={signIn}>
                 <span>Sign in</span>
@@ -294,11 +303,14 @@ export function PhoneAccess({ accounts }: { accounts: Accounts }) {
             )}
             {settings && (
               <Link to="/settings/machines/$machine" params={{ machine: id }} aria-label={`${status}. Machine settings for ${name}`} className={act}>
-                <span>{status}</span>
+                <span>{login ? "Machine settings" : status}</span>
                 <Chevron />
               </Link>
             )}
           </li>
+        ))}
+        {added.map((line) => (
+          <SignInItem key={line.account.id} line={line} />
         ))}
       </Group>
       <Group title="Claude and Codex" label="Claude and Codex accounts" empty={lines.length === 0 ? "No Claude or Codex accounts" : undefined}>
