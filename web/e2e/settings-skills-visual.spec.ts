@@ -210,7 +210,12 @@ for (const theme of themes) {
       const box = band.getByTestId("lessons-command");
       await expectInside(band, [box]);
       await expectInside(box, [command, copy]);
-      expect(await command.evaluate((one) => one.getClientRects().length), "the command is on one line").toBe(1);
+      const lines = await command.evaluate((one) => {
+        const text = document.createRange();
+        text.selectNodeContents(one);
+        return text.getClientRects().length;
+      });
+      expect(lines, "the command is on one line").toBe(1);
       expect(await sideways(pane)).toBe(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
       await page.screenshot({ path: info.outputPath(`skills-no-writer-${width}-${theme}.png`) });

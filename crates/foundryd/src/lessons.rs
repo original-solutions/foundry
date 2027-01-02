@@ -789,12 +789,14 @@ pub fn write_here_command(on: bool) -> std::process::ExitCode {
     match private_folder::make(&data).and_then(|()| set_write_here(&data, on)) {
         Ok(()) if on => {
             println!(
-                "foundryd lessons write-here: this machine writes the fleet's lessons to its skills source folders"
+                "foundryd lessons write-here: automatic writing is on. This machine now writes each new lesson to references/field-lessons.md in its skills source folders. It never commits. To turn it off, run: foundryd lessons write-here off"
             );
             std::process::ExitCode::SUCCESS
         }
         Ok(()) => {
-            println!("foundryd lessons write-here: this machine no longer writes lessons");
+            println!(
+                "foundryd lessons write-here: automatic writing is off. This machine no longer writes lessons."
+            );
             std::process::ExitCode::SUCCESS
         }
         Err(error) => {

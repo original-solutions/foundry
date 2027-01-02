@@ -303,15 +303,15 @@ A session can note what it learned about a skill. Foundry gives it a lessons fil
 - **Lessons** opens a skill's lessons. A long lesson shows its first lines, and **Show all** opens the rest. Each names its project and date.
 - **Discard** asks first. Click **Discard lesson** to confirm, or **Cancel**.
 
-One machine writes the lessons: the one that holds your skills source, the git clone the hub's skills come from. Turn it on there:
+One machine writes the lessons: the one that holds your skills source, the git clone the hub's skills come from. Turn automatic writing on there, once:
 
 ```bash
 foundryd lessons write-here on
 ```
 
-That machine adds each lesson to `references/field-lessons.md` in the skill's source folder, then the lesson leaves the page. It only appends, and it never commits: the lessons wait in the clone for you to fold them into the skill and commit. It skips a skill whose folder is not inside a git work tree, and a lesson for a skill its hub does not hold stays on the page until you discard it. `foundryd lessons write-here off` turns it off.
+The command is a switch: it stays on until you turn it off with `foundryd lessons write-here off`. While it is on, that machine adds each new lesson to `references/field-lessons.md` in the skill's source folder, then the lesson leaves the page. It only appends, and it never commits: the lessons wait in the clone for you to fold them into the skill and commit. It skips a skill whose folder is not inside a git work tree, and a lesson for a skill its hub does not hold stays on the page until you discard it.
 
-The band says when no machine has it on: `No machine writes lessons. Run foundryd lessons write-here on on the machine that holds your skills source.` When two do, it reads `Mac and VPS both write lessons. Turn it off on one.`, since each would add the same lesson to its own folders. With more than two, it reads `Mac, VPS and Pi all write lessons. Leave it on for one.`
+When no machine has it on, the band says so: `No machine writes lessons yet. To have them written to your skills automatically, run this once on the machine that holds your skills source:` Under that it shows the command with a **Copy** button, and then `From then on, that machine adds each new lesson to the skill's references/field-lessons.md by itself. It never commits.` When two machines have it on, it reads `Mac and VPS both write lessons. Turn it off on one.`, since each would add the same lesson to its own folders. With more than two, it reads `Mac, VPS and Pi all write lessons. Leave it on for one.`
 
 ## Machines
 
