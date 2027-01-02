@@ -426,7 +426,24 @@ pub(super) async fn plain_factory(worktree: &Path) -> Result<(), String> {
     }
 }
 
-pub(super) async fn remove_stale(worktree: &Path, path: &str) -> Result<(), String> {
+pub(super) async fn clear_result(worktree: &Path, path: &str, writing: &str) -> Result<(), String> {
+    remove_stale(worktree, path).await?;
+    remove_stale(worktree, writing).await
+}
+
+pub(super) async fn cleared_unless_held<K: Kind>(
+    worktree: &Path,
+    held: impl Future<Output = bool>,
+) -> Result<bool, String> {
+    plain_factory(worktree).await?;
+    if held.await {
+        return Ok(false);
+    }
+    clear_result(worktree, K::RESULT_PATH, K::RESULT_WRITING).await?;
+    Ok(true)
+}
+
+async fn remove_stale(worktree: &Path, path: &str) -> Result<(), String> {
     crate::removal::gone(tokio::fs::remove_file(worktree.join(path)).await)
         .map_err(|error| format!("{path} cannot be removed: {error}"))
 }

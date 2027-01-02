@@ -1,0 +1,3 @@
+if [[ -z "$FOUNDRY_SHIM_CALL" && -n "$ZSH_EXECUTION_STRING" ]]; then
+  exec @SHIM@ -c "$ZSH_EXECUTION_STRING" "$0" "$@"
+fi

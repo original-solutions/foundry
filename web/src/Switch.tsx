@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 
 const soft = {
   track: "h-7 w-12 border max-sm:h-8 max-sm:w-14",
@@ -91,7 +91,7 @@ function CheckboxOver({
 
 export function Switch({ id, label, describedBy, checked, disabled = false, tone, onChange }: { id?: string; label: string; describedBy?: string; checked: boolean; disabled?: boolean; tone?: SwitchTone; onChange: (checked: boolean) => void }) {
   return (
-    <span className="relative inline-flex shrink-0">
+    <span className="relative isolate inline-flex shrink-0">
       <CheckboxOver id={id} label={label} describedBy={describedBy} checked={checked} disabled={disabled} outline="focus-visible:outline-offset-2" onChange={onChange} />
       <SwitchTrack checked={checked} disabled={disabled} tone={tone} />
     </span>
@@ -99,8 +99,8 @@ export function Switch({ id, label, describedBy, checked, disabled = false, tone
 }
 
 const SIZES = {
-  small: { box: "h-5 w-[63px]", word: "text-[12px]", track: "h-5 w-9", thumb: "top-[3px] size-3.5", on: "left-[19px]" },
-  large: { box: "h-[26px] w-20", word: "text-[14px]", track: "h-[26px] w-[46px]", thumb: "top-[3px] size-5", on: "left-[23px]" },
+  small: { box: "h-5", word: "min-w-[27px] text-[12px]", track: "h-5 w-9", thumb: "top-[3px] size-3.5", on: "left-[19px]" },
+  large: { box: "h-[26px]", word: "min-w-[34px] text-[14px]", track: "h-[26px] w-[46px]", thumb: "top-[3px] size-5", on: "left-[23px]" },
 };
 
 export function PowerSwitch({
@@ -112,6 +112,7 @@ export function PowerSwitch({
   role = "switch",
   describedBy,
   onChange,
+  children,
 }: {
   id?: string;
   label?: string;
@@ -121,11 +122,17 @@ export function PowerSwitch({
   role?: "switch" | "checkbox";
   describedBy?: string;
   onChange: (checked: boolean) => void;
+  children?: ReactNode;
 }) {
   const look = SIZES[size];
   return (
-    <span className={`relative inline-flex shrink-0 items-center justify-between ${look.box}`}>
+    <span className={`relative isolate inline-flex shrink-0 items-center ${look.box}`}>
       <CheckboxOver id={id} label={label} checked={checked} disabled={disabled} role={role} describedBy={describedBy} outline="focus-visible:outline-offset-4" onChange={onChange} />
+      {children && (
+        <span aria-hidden="true" className={disabled ? "opacity-40" : undefined}>
+          {children}
+        </span>
+      )}
       <span aria-hidden="true" className={`mb-px leading-[normal] font-semibold ${disabled ? "opacity-40" : ""} ${look.word} ${checked ? "text-(--set-ok-text)" : "text-(--set-muted)"}`}>
         {checked ? "On" : "Off"}
       </span>

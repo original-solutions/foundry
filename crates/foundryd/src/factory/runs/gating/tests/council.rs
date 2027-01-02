@@ -1163,7 +1163,7 @@ pub(super) mod start {
                 vec![openai_key()],
                 "codex sandbox exited with code 1",
             ),
-            (with_a_codex_seat(), Vec::new(), "OpenAI API key"),
+            (with_a_codex_seat(), Vec::new(), "no Codex account"),
         ] {
             let mut flow = begin(Review::Council);
             flow.requested();
@@ -1201,7 +1201,7 @@ pub(super) mod start {
             flow.go()
         };
         assert!(matches!(asked(&flow), GateStep::BackingOff { .. }));
-        could_not_for(&flow, "OpenAI API key");
+        could_not_for(&flow, "no Codex account");
         assert_eq!(flow.starts().len(), 1);
     }
 

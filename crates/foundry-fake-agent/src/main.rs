@@ -429,6 +429,9 @@ fn fire(agent: &Agent, event: &str, extra: BTreeMap<String, serde_json::Value>) 
     if let Some(transcript_path) = &agent.transcript_path {
         payload.insert("transcript_path".into(), transcript_path.as_str().into());
     }
+    if event == "PostModelRequest" {
+        payload.insert("thread_id".into(), agent.session_id.as_str().into());
+    }
     payload.extend(extra);
     let payload = serde_json::Value::Object(payload).to_string();
 

@@ -351,6 +351,7 @@ struct Live {
     /// file when a daemon takes the session up. Never logged.
     given: Vec<String>,
     account_dir: Option<PathBuf>,
+    on_a_plan: bool,
     /// The body of the session's newest record. Held across each write of the record, so one
     /// session's writes never cross.
     body: tokio::sync::Mutex<Session>,
@@ -858,6 +859,7 @@ impl Inner {
             token,
             given: given_values.clone(),
             account_dir: bound.as_ref().map(|bound| PathBuf::from(&bound.directory)),
+            on_a_plan: bound.as_ref().is_some_and(|bound| !bound.identity.is_key()),
             body: tokio::sync::Mutex::new(Session {
                 provider: agent.provider(),
                 id,
@@ -1332,16 +1334,12 @@ impl Inner {
                     "this Codex session has no account on record, so it cannot be resumed.".into(),
                 ));
             }
-            None if parts.factory.is_some() => {
-                let named = parts.factory.and_then(|launch| launch.account.as_ref());
-                self.login
-                    .choose_codex_for_factory_work(named, choice.try_again)
-                    .await?
-            }
             None => {
-                self.login
-                    .choose_codex(choice.account.as_ref(), choice.try_again)
-                    .await?
+                let named = match parts.factory {
+                    Some(launch) => launch.account.as_ref(),
+                    None => choice.account.as_ref(),
+                };
+                self.login.choose_codex(named, choice.try_again).await?
             }
         };
         let shared = self.on_store(|store| store.settings_shared()).await?;
@@ -2317,6 +2315,10 @@ impl Inner {
                 .account
                 .as_ref()
                 .map(|bound| PathBuf::from(&bound.directory)),
+            on_a_plan: session
+                .account
+                .as_ref()
+                .is_some_and(|bound| !bound.identity.is_key()),
             body: tokio::sync::Mutex::new(session),
             activity: watch::Sender::new(Instant::now()),
             started: watch::Sender::new(started),

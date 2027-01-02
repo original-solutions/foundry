@@ -827,6 +827,26 @@ steps:
     }
 
     #[test]
+    fn an_ended_model_request_names_its_own_thread_and_a_script_can_name_another() {
+        let codex = Codex::new("thread");
+        codex.profile("foundry-s1", &["PostModelRequest", "Stop"]);
+        let script = "
+- hook: {event: PostModelRequest, status: failed}
+- hook: {event: PostModelRequest, status: failed, thread_id: elsewhere}
+- stop: {last_assistant_message: \"\"}
+";
+        let output = codex.run(Some(script), &start(Some("work")), "");
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let got = codex.payloads();
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert!(got[0]["session_id"].is_string(), "{}", got[0]);
+        assert_eq!(got[0]["thread_id"], got[0]["session_id"]);
+        assert_eq!(got[1]["thread_id"], "elsewhere");
+        assert_eq!(got[2].get("thread_id"), None, "{}", got[2]);
+    }
+
+    #[test]
     fn any_other_flag_or_word_is_refused_with_a_non_zero_exit_and_runs_no_step() {
         let codex = Codex::new("refused");
         codex.profile("foundry-s1", &["SessionStart"]);

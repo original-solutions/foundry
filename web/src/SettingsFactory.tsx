@@ -20,7 +20,7 @@ import { useMediaQuery, XL } from "./media";
 import { button } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
 import { diff, type Refusal } from "./reviewDiff";
-import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
+import { ReviewBar, useUnsaved, useReviewDraft } from "./ReviewBar";
 import { SettingsFactoryStatus } from "./SettingsFactoryStatus";
 import { changeMark, type PageProps } from "./SettingsRow";
 import { categories } from "./settingsNav";
@@ -310,8 +310,7 @@ function Form({ saved, access, models, now: live, room, related, foot }: { saved
   const { values } = draft;
   const rows = factoryFields(now, values);
   const changes = diff(now, values, rows);
-  const stale = changes.map((c) => c.key).filter((key) => draft.moved.has(key));
-  useLeaveGuard(changes.length > 0);
+  const stale = useUnsaved(changes, (key) => draft.moved.has(key));
 
   const set = <K extends keyof FactoryTexts>(key: K, value: FactoryTexts[K]) => {
     if (!access.editable) return;

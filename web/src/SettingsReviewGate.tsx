@@ -10,7 +10,7 @@ import type { ReviewGateView } from "./generated/rest";
 import { onGithub } from "./integrations";
 import { projectSpot } from "./landing";
 import { readFactoryConfig } from "./ProjectFactoryConfig";
-import { ReviewBar, useLeaveGuard, useWholeFormDraft } from "./ReviewBar";
+import { ReviewBar, useUnsaved, useWholeFormDraft } from "./ReviewBar";
 import { gateChanges, gatePatch, gateValues, onKey, promptKey, questionOf, reviewGateKey, sameText, saveReviewGate, useReviewGate, type GateValues } from "./reviewGateApi";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { LockedReason } from "./SettingsFactory";
@@ -74,8 +74,7 @@ function Gate({ view, settings, access, behind }: { view: ReviewGateView; settin
   const { values } = draft;
   const changes = gateChanges(view, now, values);
   const keys = changes.map((c) => c.key);
-  const stale = keys.filter((key) => draft.moved.has(key));
-  useLeaveGuard(changes.length > 0);
+  const stale = useUnsaved(changes, (key) => draft.moved.has(key));
 
   const locked = !access.editable;
   const switches = new Set(view.personas.map(({ id }) => onKey(id)));
