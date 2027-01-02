@@ -31,6 +31,7 @@ const LOCK_RETRY: Duration = Duration::from_millis(10);
 const QUESTION: &str = "ask_question";
 const PRE_INVOCATION: &str = "PreInvocation";
 const STARTED: &str = "started";
+const ASKED_IN_A_SEAT: &str = "Antigravity asked for permission, and nobody answers in a seat.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Source {
@@ -212,6 +213,7 @@ pub struct SeatEvents {
     turn_runs: bool,
     set_at: Option<u64>,
     stopped: Option<Map<String, Value>>,
+    failed_at_a_question: bool,
 }
 
 impl SeatEvents {
@@ -246,12 +248,14 @@ impl SeatEvents {
         }
         self.set_at = started;
         self.stopped = None;
+        self.failed_at_a_question = false;
         let prompt = payload.get("lastUserInput").cloned();
         Some(given(Hook::UserPromptSubmit, payload, [("prompt", prompt)]))
     }
 
     fn ended(&mut self, payload: Map<String, Value>) -> Option<(Hook, Value)> {
-        if of_a_subagent(&payload) || self.stopped.as_ref() == Some(&payload) {
+        let told = self.failed_at_a_question || self.stopped.as_ref() == Some(&payload);
+        if told || of_a_subagent(&payload) {
             return None;
         }
         self.turn_runs = false;
@@ -278,18 +282,26 @@ impl SeatEvents {
         started: Option<u64>,
     ) -> Option<(Hook, Value)> {
         let idle = text(status.get("agent_state")) == Some("idle");
+        let asks = status.get("tool_confirmation_pending") == Some(&Value::Bool(true));
         let of_this_turn = self
             .set_at
             .zip(started)
             .is_some_and(|(set_at, started)| started > set_at);
-        if !idle || !of_this_turn || !std::mem::take(&mut self.turn_runs) {
+        if !(idle || asks) || !of_this_turn || !std::mem::take(&mut self.turn_runs) {
             return None;
         }
+        self.failed_at_a_question = asks;
         let mut line = Map::new();
-        line.insert("hook_event_name".to_owned(), INTERRUPT.into());
         if let Some(conversation) = text(status.get("session_id")) {
             line.insert("session_id".to_owned(), conversation.into());
         }
+        if asks {
+            line.insert("hook_event_name".to_owned(), "StopFailure".into());
+            line.insert("error".to_owned(), ASKED_IN_A_SEAT.into());
+            line.insert("background_tasks".to_owned(), Value::Array(Vec::new()));
+            return Some((Hook::StopFailure, line.into()));
+        }
+        line.insert("hook_event_name".to_owned(), INTERRUPT.into());
         Some((Hook::Interrupt, line.into()))
     }
 }
