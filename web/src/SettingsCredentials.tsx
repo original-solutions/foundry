@@ -528,14 +528,14 @@ function AccessRow({ row, onRetry, onRemove }: { row: StatusRow; onRetry: () => 
         </p>
       )}
       {asked && (
-        <div role="group" aria-labelledby={question} className="relative z-10 flex basis-full flex-wrap items-center gap-x-3 gap-y-2 pb-4 pl-[37px]" onKeyDown={(e) => e.key === "Escape" && cancel()}>
+        <div role="group" aria-labelledby={question} className="relative z-10 flex basis-full flex-wrap items-center gap-x-3 gap-y-2 pt-2 pb-4 pl-[37px]" onKeyDown={(e) => e.key === "Escape" && cancel()}>
           <p id={question} className="min-w-0 text-[14px] leading-[normal] font-medium break-words text-(--set-text)">
             Remove this token from {row.name}?
           </p>
           <span className="flex gap-2.5">
             <button
               type="button"
-              className={`${largeLinkButton} text-(--set-err)`}
+              className={`${largeLinkButton} text-(--set-err)!`}
               onClick={() => {
                 cancel();
                 onRemove?.();
