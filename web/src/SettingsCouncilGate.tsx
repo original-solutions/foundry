@@ -230,6 +230,11 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
           {seated.detail}
         </GateNotice>
       )}
+      {[members.length > 0 ? voting.notice : undefined, seated.notice].map((notice) => notice && (
+        <GateNotice key={notice.title} tone="warn" title={notice.title} className="mt-3">
+          {notice.detail}
+        </GateNotice>
+      ))}
       {[voting, seated].map((check) => check.state === "failed" && (
         <Alert key={check.title} className="mt-3">
           {check.title}

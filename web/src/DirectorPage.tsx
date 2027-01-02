@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Fragment, useId, useState, type ReactNode } from "react";
 import { ApiError, directorThread, directorWork, isNotCarried, isOffline, sendDirectorMessage, type DirectorThreadEntry, type IssueKey } from "./api";
-import { choiceOf, voterOf } from "./councilVote";
+import { choiceOf, ranLine, voterOf } from "./councilVote";
 import { DirectorProposals } from "./DirectorProposals";
 import { inRepo, issueShown, issueUrl, parseRun } from "./factory";
 import { DIRECTOR_MESSAGE_LIMIT, DIRECTOR_MOST_ACTIONS } from "./generated/limits";
@@ -286,15 +286,16 @@ function Action({ line, machines }: { line: DirectorActionLine; machines: Props[
           <ReplyText text={line.result} />
         </blockquote>
       )}
-      {act.do === "council" && <Council act={act} asked={line.council} />}
+      {act.do === "council" && <Council act={act} state={line.state} asked={line.council} />}
       {act.do !== "message" && line.result && <p className="whitespace-pre-line break-words text-neutral-300">{act.do === "queue_note" ? `Release Manager: ${line.result}` : line.result}</p>}
     </li>
   );
 }
 
-function Council({ act, asked }: { act: Extract<DirectorAct, { do: "council" }>; asked: DirectorActionLine["council"] }) {
+function Council({ act, state, asked }: { act: Extract<DirectorAct, { do: "council" }>; state: DirectorActionLine["state"]; asked: DirectorActionLine["council"] }) {
   const { question, choices, leaning, why, issues = [], runs = [] } = act;
   const votes = asked?.votes ?? [];
+  const ran = state === "asked" ? undefined : ranLine(asked?.members?.length ?? 0, asked?.missing, "members");
   return (
     <div className="flex flex-col gap-1 break-words text-neutral-400">
       <p className="whitespace-pre-line text-neutral-200">{question}</p>
@@ -329,6 +330,7 @@ function Council({ act, asked }: { act: Extract<DirectorAct, { do: "council" }>;
           ))}
         </ul>
       )}
+      {ran && <p>{ran}</p>}
       {asked?.decided !== undefined && <p className="text-neutral-200">{`The council decided: ${choiceOf(choices, asked.decided)}`}</p>}
     </div>
   );
