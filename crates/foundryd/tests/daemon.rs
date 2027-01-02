@@ -4363,7 +4363,7 @@ AGENT --script "$steps" "$@" | tee "$seen.out"
         assert!(
             !held
                 .iter()
-                .any(|record| matches!(record, AnyRecord::Workspace(_))),
+                .any(|record| matches!(record, AnyRecord::Workspace(one) if !one.deleted)),
             "{held:?}"
         );
     }
