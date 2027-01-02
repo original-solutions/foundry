@@ -61,8 +61,8 @@ export function useOpenRow(card: Placed, own: FlowTerminal[]) {
     (found ? over(found) : settled || locate(machines, watched.row.terminal) === undefined) &&
     (settled || !(watched.settled || (gone && archiving.includes(watched.row.workspace))));
 
-  const pick = resumed?.terminal ?? chosen;
-  const open = stays ? watched.row.terminal : all.some((t) => t.terminal === pick) ? pick : leadOf(card);
+  const pick = [resumed?.terminal, chosen, watched?.row.terminal].find((terminal) => all.some((t) => t.terminal === terminal));
+  const open = stays ? watched.row.terminal : (pick ?? leadOf(card));
   const openRow = all.find((t) => t.terminal === open);
 
   let next: Watched | undefined;

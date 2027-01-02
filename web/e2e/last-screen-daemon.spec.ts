@@ -91,7 +91,7 @@ async function gateOf(issue: number): Promise<{ workspace: string; terminal: str
 const live = async (kind: string, id: string) => (await records()).some((record) => record.kind === kind && record.body.id === id && !record.deleted);
 
 async function endsUnderTheReader(page: Page, screen: Locator, issue: number, gate: { workspace: string; terminal: string }) {
-  await expect(screen.locator(".xterm-rows")).toContainText(/\S/);
+  await expect(screen.locator(".xterm-rows")).toContainText("PROMPT=");
   await expect(screen.getByTestId("kept-bar")).toHaveCount(0);
   const sockets: string[] = [];
   page.on("websocket", (socket) => sockets.push(socket.url()));

@@ -181,6 +181,22 @@ describe("the last screen of a session that ends while its row is open in the pe
     expect(screen.queryByText("No workspace on this fleet")).toBeNull();
   });
 
+  it("stays on the row the peek opened with while the lead moves, and through its end", async () => {
+    await show(gating({ lead: gater }));
+    expect(pane()).toBe("t5");
+    const quiet = sessionRow("idle", { terminal: "t5", session: "s5", workspace: "w2" });
+    swap(gating({ terminals: [builder, quiet, setup], lead: builder }));
+    expect(pane()).toBe("t5");
+    expect(kept()).toBeUndefined();
+    const reviewer = sessionRow("working", { terminal: "t8", session: "s8", workspace: "w2" });
+    const reviewed = { ...gate, sessions: [{ ...gate.sessions[0], id: "s8", terminal: "t8" }] };
+    swap(gating({ workspaces: [own, { workspace: reviewed, machine: studio }], terminals: [builder, reviewer, setup], lead: reviewer }));
+    expect(pane()).toBe("t5");
+    expect(kept()).toMatchObject({ workspace: "fac/42-1-g1" });
+    swap(after());
+    expect(pane()).toBe("t5");
+  });
+
   it("lets the row go once the person opens another", async () => {
     await show(gating());
     openRow("t5");
