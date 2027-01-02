@@ -44,6 +44,7 @@ export interface FindInput {
   desktop: DesktopStatus;
   theme: ThemeChoice;
   experiments?: readonly string[];
+  detailedSessions?: boolean;
 }
 
 const notifyKeys = ["cards", "desktop", "away"] as const;
@@ -76,6 +77,12 @@ export const machinePauseCopy = {
   label: "Take new work",
   help: (name: string) =>
     `A paused ${name} takes no new factory run, gate, review-gate round, Director session or ruling, and no task Foundry chooses a machine for. A task started on it by name still starts, work already on it carries on, and its limits stay as they are.`,
+};
+
+export const detailedSessionsCopy = {
+  key: "detailed-sessions",
+  label: "Detailed sessions",
+  help: "Show each command, its output and a summary of Claude’s thinking in session terminals, instead of folding them into one line.",
 };
 
 export const FACTORYS = "Factory's";
@@ -188,7 +195,7 @@ const defaultsKeys = Object.keys(defaultsCopy) as (keyof typeof defaultsCopy)[];
 const among = (keys: () => readonly string[]) => (at: string) => keys().includes(at);
 
 const spots = {
-  labs: among(() => experiments.map((e) => e.key)),
+  labs: among(() => [...experiments.map((e) => e.key), detailedSessionsCopy.key]),
   factory: among(factorySpots),
   browser: among(() => [...notifyKeys, "notifications", "theme", "keyboard"]),
   vims: among(() => vimsFields.map((f) => f.key)),
@@ -272,6 +279,7 @@ export function settingsToFind(input: FindInput): Setting[] {
       words: "Theme This browser Appearance Dark, light or system, kept in this browser. colour color device",
     },
     ...experiments.map((e) => setting("/settings/labs", "Labs", { key: e.key, label: e.title, help: e.help }, input.experiments?.includes(e.key) ? "On" : "Off", "experiment experimental")),
+    setting("/settings/labs", "Labs", detailedSessionsCopy, input.detailedSessions ? "On" : "Off", "experiment experimental"),
   ];
 }
 
@@ -280,9 +288,9 @@ export function useSettingsToFind(input: Omit<FindInput, "factory" | "theme" | "
   const theme = useThemeChoice();
   const enabled = useEnabledExperiments();
   const factory = data?.settings;
-  const { machines, fleetLimits, host, director, council, accounts, notify, desktop } = input;
+  const { machines, fleetLimits, host, director, council, accounts, notify, desktop, detailedSessions } = input;
   return useMemo(
-    () => settingsToFind({ factory, machines, fleetLimits, host, director, council, accounts, notify, desktop, theme, experiments: enabled }),
-    [factory, machines, fleetLimits, host, director, council, accounts, notify, desktop, theme, enabled],
+    () => settingsToFind({ factory, machines, fleetLimits, host, director, council, accounts, notify, desktop, theme, experiments: enabled, detailedSessions }),
+    [factory, machines, fleetLimits, host, director, council, accounts, notify, desktop, theme, enabled, detailedSessions],
   );
 }

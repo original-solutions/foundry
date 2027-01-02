@@ -307,21 +307,26 @@ describe("Detailed sessions on the Labs page", () => {
   it("follows a change made in another browser, also after a change of its own", async () => {
     answering(204);
     const shown = () => detailed().checked;
-    let push: (props: PageProps) => void = () => {};
+    const pushes: PageProps[] = [fleet(false), fleet(true, SEQ + 1), fleet(false, SEQ + 2), fleet(true, SEQ + 3)];
     const Driven = () => {
-      const [props, setProps] = useState(() => fleet(false));
-      push = setProps;
-      return <SettingsLabs {...props} />;
+      const [at, setAt] = useState(0);
+      return (
+        <>
+          <button onClick={() => setAt(at + 1)}>Settings arrive</button>
+          <SettingsLabs {...pushes[at]!} />
+        </>
+      );
     };
+    const push = () => fireEvent.click(screen.getByRole("button", { name: "Settings arrive" }));
     await renderApp(<Driven />, "/settings/labs");
     expect(shown()).toBe(false);
-    act(() => push(fleet(true, SEQ + 1)));
+    push();
     expect(shown()).toBe(true);
     fireEvent.click(detailed());
     await waitFor(() => expect(shown()).toBe(false));
-    act(() => push(fleet(false, SEQ + 2)));
+    push();
     expect(shown()).toBe(false);
-    act(() => push(fleet(true, SEQ + 3)));
+    push();
     await waitFor(() => expect(shown()).toBe(true));
   });
 
