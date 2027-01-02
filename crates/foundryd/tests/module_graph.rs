@@ -4363,3 +4363,91 @@ mod read_only_workspace_owner {
         );
     }
 }
+
+mod rules_still_copied_after_201 {
+    use super::*;
+
+    #[test]
+    fn the_lease_this_machine_holds_of_a_repo_is_asked_in_one_place() {
+        assert_eq!(
+            counted(|tokens| count(tokens, &[".", "of_repo", "("])),
+            pinned(&[("factory/mod.rs", 2)]),
+            "ask Leases::held_on"
+        );
+        assert_eq!(
+            counted(|tokens| count(tokens, &["leased", ".", "holding", "("])),
+            pinned(&[("factory/mod.rs", 1)]),
+            "ask Leases::held_on"
+        );
+    }
+
+    const WITHIN: usize = 24;
+
+    fn finds_a_watched_repo(tokens: &[String]) -> usize {
+        (0..tokens.len())
+            .filter(|at| tokens[*at] == "watched" && tokens.get(at + 1).is_some_and(|t| t == "("))
+            .filter(|at| {
+                tokens[*at..]
+                    .iter()
+                    .take(WITHIN)
+                    .take_while(|token| *token != ";")
+                    .any(|token| token == "eq_ignore_ascii_case")
+            })
+            .count()
+    }
+
+    #[test]
+    fn the_watched_project_of_a_repo_is_found_in_one_place() {
+        assert_eq!(
+            counted(finds_a_watched_repo),
+            pinned(&[("factory/mod.rs", 1)]),
+            "ask factory::watched_on"
+        );
+    }
+
+    #[test]
+    fn each_way_to_find_a_watched_repo_is_seen() {
+        for source in [
+            "fn f() { let Some(watched) = watched(&settings).into_iter().find(|watched| watched.repo.eq_ignore_ascii_case(repo)) else { return; }; }",
+            "fn f() { match crate::factory::watched(settings).into_iter().find(|w| w.repo.eq_ignore_ascii_case(repo)) { _ => {} } }",
+            "fn f() { watched(settings).iter().any(|held| repo.eq_ignore_ascii_case(&held.repo)) }",
+        ] {
+            assert_eq!(finds_a_watched_repo(&code_tokens(source)), 1, "{source}");
+        }
+        for source in [
+            "fn f() { watched_on(&settings, repo) }",
+            "fn f() { for one in watched(&settings) { look(one); } a.eq_ignore_ascii_case(b); }",
+        ] {
+            assert_eq!(finds_a_watched_repo(&code_tokens(source)), 0, "{source}");
+        }
+    }
+
+    #[test]
+    fn why_a_persons_act_on_a_run_was_not_made_is_worded_in_one_place() {
+        for words in [
+            "no project whose factory is on works",
+            "does not hold the lease of {repo}, so nothing",
+            "this machine holds no GitHub login of",
+        ] {
+            assert_eq!(
+                files_with_string(words),
+                set(&["factory/acting.rs"]),
+                "{words}: ask acting::acting_on, acting::no_project, acting::not_worked or acting::no_login"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_jobs_old_result_is_cleared_in_one_place() {
+        assert_eq!(
+            counted(|tokens| count(tokens, &["plain_factory", "("])),
+            pinned(&[("api/council_review.rs", 1), ("api/session_job.rs", 3)]),
+            "ask session_job::cleared_unless_held; the council looks for links before it clears"
+        );
+        assert_eq!(
+            files_that_name("remove_stale"),
+            set(&["api/session_job.rs", "factory/lease/repo.rs"]),
+            "ask session_job::cleared_unless_held or clear_result; lease/repo.rs removes git's locks"
+        );
+    }
+}

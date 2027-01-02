@@ -136,10 +136,10 @@ Record: the issue and pull request numbers, the machine the run went to, the min
 ## C6 Schedule
 
 1. **Make a schedule**, as [Repeat a task on a schedule](../../guide/getting-started.md#repeat-a-task-on-a-schedule) says. Click **New task** in the top bar. Write a short task that changes nothing, and pick the project. Beside the model button, set **Effort** to a value other than the default, such as `low`. Set **Repeat** to **Every day** and **Time** to three minutes from now. Press **Schedule**. The dialog says `Scheduled. Next run …`. A schedule runs on any machine with room.
-2. **Check the row.** Open **Settings**, then **Schedules**. The schedule's row reads when it runs in its zone, its model, then its effort, and `Next run …` at the time you set ([Schedules](../../guide/settings.md#schedules)).
-3. **Wait for it.** At the time, a workspace named from the task with the date and time after it, such as `list-the-files-261221-0930`, appears and its session starts. The row then reads `Last fired …`.
+2. **Check the row.** Open **Settings**, then **Schedules**. The schedule's row reads the time you set, `next …` with that time, its model, then its effort. It names its zone only when that is not the browser's ([Schedules](../../guide/settings.md#schedules)).
+3. **Wait for it.** At the time, a workspace named from the task with the date and time after it, such as `list-the-files-261221-0930`, appears and its session starts. The row then reads `fired today …`.
 4. **Check the effort.** While the fired session runs, `ps ax -o args= | grep -e --effort` on the machine it started on shows its `claude` command with `--effort low`, the effort the schedule was saved with.
-5. **Remove it.** On the row, click **Remove**, then **Remove schedule**.
+5. **Remove it.** Open the row's **⋯** menu and choose **Remove**, then click **Remove schedule**.
 
 Passes when: a schedule fires on time and carries its effort (#1877)
 

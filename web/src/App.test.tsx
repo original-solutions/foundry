@@ -871,12 +871,12 @@ describe("App", () => {
     expect(calls[0].body).toMatchObject({ name: "add search", machine: OTHER });
   });
 
-  it("opens New task from Settings' Add a schedule set to repeat every day at 09:00, and again from a day on The week set to that day each week", async () => {
+  it("opens New task from Settings' Add schedule set to repeat every day at 09:00, and again from a day on The week set to that day each week", async () => {
     const schedule = { id: "s1", name: "nightly-deps", project: "p1", machine: null, model: "opus", prompt: "Bump the deps", when: { every: "weekday", hour: 9, minute: 0 }, zone: "Australia/Brisbane", paused: false, armed: 0, fired: null, next: null };
     daemonActions({ "GET /api/schedules": () => json(200, { schedules: [schedule] }) });
     await open("/settings/schedules", live);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Add a schedule" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add schedule" }));
     const daily = await screen.findByRole("dialog", { name: "New task" });
     expect(Array.from((within(daily).getByLabelText("Repeat") as HTMLSelectElement).selectedOptions).map((o) => o.textContent)).toEqual(["Every day"]);
     expect((within(daily).getByLabelText("Time") as HTMLInputElement).value).toBe("09:00");
@@ -884,6 +884,7 @@ describe("App", () => {
     fireEvent.keyDown(daily, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "New task" })).toBeNull());
 
+    fireEvent.click(await screen.findByRole("button", { name: "The week" }));
     fireEvent.click(await screen.findByRole("button", { name: "Add a schedule on Wednesday" }), { detail: 0 });
     const weekly = await screen.findByRole("dialog", { name: "New task" });
     expect(Array.from((within(weekly).getByLabelText("Repeat") as HTMLSelectElement).selectedOptions).map((o) => o.textContent)).toEqual(["Every week"]);
@@ -891,11 +892,11 @@ describe("App", () => {
     expect((within(weekly).getByLabelText("Time") as HTMLInputElement).value).toBe("09:00");
   });
 
-  it("opens the top bar's New task on Don't repeat after an Add a schedule dialog was closed, so it starts a task", async () => {
+  it("opens the top bar's New task on Don't repeat after an Add schedule dialog was closed, so it starts a task", async () => {
     daemonActions({ "GET /api/schedules": () => json(200, { schedules: [] }) });
     await open("/settings/schedules", live);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Add a schedule" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add schedule" }));
     const daily = await screen.findByRole("dialog", { name: "New task" });
     expect(Array.from((within(daily).getByLabelText("Repeat") as HTMLSelectElement).selectedOptions).map((o) => o.textContent)).toEqual(["Every day"]);
     fireEvent.keyDown(daily, { key: "Escape" });

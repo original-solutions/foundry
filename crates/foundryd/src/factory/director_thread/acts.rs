@@ -23,7 +23,7 @@ use crate::factory::ledger::events::names::STOP_REQUESTED;
 use crate::factory::ledger::{Hide, WallClock, format_ts};
 use crate::factory::lifecycle::State;
 use crate::factory::release_manager::NOTE_LIMIT;
-use crate::factory::{github_repo, watched};
+use crate::factory::{github_repo, watched_on};
 use crate::lock::lock;
 use crate::store::{Applied, Store, StoreError};
 
@@ -1214,10 +1214,7 @@ fn outside(act: &DirectorAct, asked: Option<&DirectorAction>) -> Option<&'static
 }
 
 pub fn project_of(settings: &SharedSettings, repo: &str) -> Option<ProjectId> {
-    let watching = watched(settings)
-        .into_iter()
-        .find(|held| held.repo.eq_ignore_ascii_case(repo))
-        .map(|held| held.project);
+    let watching = watched_on(settings, repo).map(|held| held.project);
     watching.or_else(|| {
         let named = settings.projects.iter().find(|project| {
             github_repo(&project.repo).is_some_and(|held| held.eq_ignore_ascii_case(repo))

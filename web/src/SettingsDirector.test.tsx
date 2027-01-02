@@ -1122,3 +1122,26 @@ describe("landing from the jump palette", () => {
     expect(lit.mock.contexts).toEqual([target]);
   });
 });
+
+describe("a Director setting changed elsewhere", () => {
+  it("marks the edited row, and the first press of Save sends nothing", async () => {
+    let arrive: (director: DirectorSettings) => void = () => {};
+    function Live() {
+      const [director, setDirector] = useState(defaults);
+      useEffect(() => {
+        arrive = setDirector;
+      }, []);
+      return <SettingsDirector {...pageProps({ state: { ...emptyState, synced: true, settings: settings({ director }) } })} />;
+    }
+    const { calls } = fakeDaemon({ "GET /api/director/learnings": () => json(200, { learnings: [] }), "GET /api/director/counts": noCounts });
+    await renderApp(<Live />);
+    fireEvent.change(answers(), { target: { value: "4" } });
+    act(() => arrive({ ...defaults, answers_per_issue: 2, days_kept: 9 }));
+
+    expect(row(answers()).textContent).toContain("This changed elsewhere, to 2, since you edited it.");
+    expect(row(daysKept()).textContent).not.toContain("This changed elsewhere");
+    await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: "Look again" })));
+    expect(posted(calls)).toEqual([]);
+    expect(within(bar()!).getByRole("button", { name: /^Save/ })).toBeDefined();
+  });
+});

@@ -6,7 +6,7 @@ import type { MachineView } from "./fleet";
 import { integrationOf, vimsFields, vimsSettings, vimsTexts, type IntegrationId, type VimsTexts } from "./integrations";
 import { useLanding } from "./landing";
 import { diff, type Refusal } from "./reviewDiff";
-import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
+import { ReviewBar, useUnsaved, useReviewDraft } from "./ReviewBar";
 import { actingCoordinator, settingAccess } from "./settingAccess";
 import { LockedReason } from "./SettingsFactory";
 import { changeMark, Page, type PageProps } from "./SettingsRow";
@@ -65,8 +65,7 @@ function VimsForm({ state, machines, here, title, intro }: FormProps) {
   const draft = useReviewDraft(now, compare, (key, value) => compare(now, { ...now, [key]: value }).length === 0);
   const { values } = draft;
   const changes = compare(now, values);
-  const stale = changes.map((c) => c.key).filter((key) => draft.moved.has(key));
-  useLeaveGuard(changes.length > 0);
+  const stale = useUnsaved(changes, (key) => draft.moved.has(key));
 
   const set = <K extends keyof VimsTexts>(key: K, value: VimsTexts[K]) => {
     if (!access.editable) return;

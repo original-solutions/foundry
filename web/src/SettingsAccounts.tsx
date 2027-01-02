@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { AlertDialog, DropdownMenu } from "radix-ui";
-import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode, type SyntheticEvent } from "react";
+import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type ReactNode, type SyntheticEvent } from "react";
 import { CheckIcon, ChevronIcon, GripIcon, InfoIcon, PlusIcon } from "./accountIcons";
 import { AddAccount, outlined, useAntigravitySignIn, Words, type AddAccountOpen, type AddProvider } from "./AddAccount";
 import { EffortPicker } from "./EffortPicker";
@@ -37,6 +37,7 @@ import type { AccountKind, AccountRecord, AccountSettings, AgentHeld, IdentityKe
 import { useLanding } from "./landing";
 import { lostFocus } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
+import { ReorderGrip } from "./ReorderGrip";
 import { LockedReason } from "./SettingsFactory";
 import { pageAction, type PageProps } from "./SettingsRow";
 import { actingCoordinator, settingAccess } from "./settingAccess";
@@ -313,29 +314,16 @@ function AccountRow({ identity, provider, position, machines, records, reorder, 
       className={`mb-[-0.5px] box-content flex w-[calc(100%-28px)] items-start gap-3 max-md:flex-wrap border-b border-(--set-border) p-3.5 last:mb-0 last:min-h-0 last:border-b-0 ${line ? "min-h-[97.5px]" : "min-h-[76.5px]"}`}
     >
       <div className="flex w-10 items-center gap-1.5 pt-0.5">
-        <button
-          type="button"
-          draggable={!pending}
-          aria-disabled={pending || undefined}
-          aria-label="Drag to reorder"
+        <ReorderGrip
+          id={identity.identity}
+          name={identity.email}
+          label="Drag to reorder"
+          reorder={reorder}
+          pending={pending}
           className="flex cursor-grab active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-50"
-          onDragStart={(e: DragEvent<HTMLButtonElement>) => {
-            reorder.start(identity.identity);
-            e.dataTransfer?.setData("text/plain", identity.email);
-            const row = e.currentTarget.closest("li");
-            if (row) e.dataTransfer?.setDragImage(row, 0, 0);
-          }}
-          onDragEnd={reorder.end}
-          onKeyDown={(e: KeyboardEvent) => {
-            const by = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
-            if (by === 0) return;
-            e.preventDefault();
-            if (pending) return;
-            reorder.step(identity.identity, by);
-          }}
         >
           <GripIcon className="text-(--set-dim)" />
-        </button>
+        </ReorderGrip>
         <span data-testid="account-position" className="font-flow-mono text-[11px] whitespace-nowrap text-(--set-dim)">
           {position}
         </span>
