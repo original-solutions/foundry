@@ -19,6 +19,7 @@ struct Script {
 
 #[derive(Default)]
 struct Seen {
+    copies: Vec<String>,
     started: Vec<(CouncilStart, Message)>,
     sent: Vec<(SessionId, Message)>,
     ended: Vec<SessionId>,
@@ -30,7 +31,17 @@ struct Fake {
     scripts: Vec<Script>,
     unready: Option<Provider>,
     full: bool,
+    copies: Option<Arc<Workspaces>>,
     seen: Arc<Mutex<Seen>>,
+}
+
+fn copied(copy: &Path) -> String {
+    let head = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(copy)
+        .output()
+        .unwrap();
+    String::from_utf8(head.stdout).unwrap().trim().to_owned()
 }
 
 fn session(at: usize) -> SessionId {
@@ -68,12 +79,16 @@ impl CouncilHost for Fake {
 
     fn start(
         &self,
-        _workspace: WorkspaceId,
+        workspace: WorkspaceId,
         start: CouncilStart,
         first: Message,
     ) -> BoxFuture<'static, Result<SessionId, Refused>> {
         let fake = self.clone();
         Box::pin(async move {
+            if let Some(copies) = &fake.copies {
+                let copy = copies.worktree(workspace).await.unwrap();
+                lock(&fake.seen).copies.push(copied(&copy));
+            }
             if fake.full {
                 return Err(Refused::Account("The account is at its limit.".to_owned()));
             }
@@ -462,5 +477,106 @@ mod a_restart {
         questions.put_away(gate.workspace).await;
         assert!(mark.exists());
         assert!(gate.worktree.exists());
+    }
+}
+
+#[cfg(not(macos_check))]
+mod a_rulings_commit {
+    use super::*;
+    use crate::api::council_review::review_base_fetch::{Gate, MISSING, git};
+
+    fn proposed(gate: &Gate, path: &str) -> String {
+        let src = gate.dir.path().join("src");
+        git(&src, &["checkout", "-q", "-B", "proposed", "origin/main"]);
+        let file = src.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "Answer 1.\n").unwrap();
+        git(&src, &["add", path]);
+        git(&src, &["commit", "-q", "-m", "proposed"]);
+        git(&src, &["push", "-q", "-f", "origin", "proposed"]);
+        git(&src, &["rev-parse", "HEAD"])
+    }
+
+    async fn asks(
+        gate: &Gate,
+        commit: &str,
+        members: Vec<QuestionMember>,
+    ) -> (QuestionRead, Vec<String>) {
+        let fake = Fake {
+            full: true,
+            copies: Some(gate.workspaces.clone()),
+            ..Fake::default()
+        };
+        let questions = Questions {
+            kept: gate.workspaces.data_dir().join(KEPT),
+            workspaces: gate.workspaces.clone(),
+            host: Arc::new(fake.clone()),
+            jobs: Jobs::default(),
+        };
+        let start = QuestionStart {
+            project: gate.project,
+            commit: Some(commit.to_owned()),
+            ..asked(members)
+        };
+        let read = questions.run(start, Arc::new(AtomicBool::new(false))).await;
+        let copies = lock(&fake.seen).copies.clone();
+        (read, copies)
+    }
+
+    fn with_antigravity() -> Vec<QuestionMember> {
+        vec![
+            member(1, Provider::Claude),
+            member(2, Provider::Claude),
+            member(3, Provider::Antigravity),
+        ]
+    }
+
+    #[tokio::test]
+    async fn is_what_the_members_read_and_not_the_default_branch() {
+        let gate = Gate::new().await;
+        let commit = proposed(&gate, "b.rs");
+        for members in [claude(3), with_antigravity()] {
+            let (read, copies) = asks(&gate, &commit, members).await;
+            assert!(matches!(read, QuestionRead::Waits { .. }), "{read:?}");
+            assert!(!copies.is_empty());
+            assert!(copies.iter().all(|copy| *copy == commit), "{copies:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn that_cannot_be_checked_out_is_a_council_that_could_not_run() {
+        let gate = Gate::new().await;
+        let (read, copies) = asks(&gate, MISSING, claude(3)).await;
+        let QuestionRead::CouldNotRun { reason, votes } = read else {
+            panic!("{read:?}");
+        };
+        assert!(
+            reason.starts_with("The council's copy of the project could not be made: "),
+            "{reason}"
+        );
+        assert!(votes.is_empty());
+        assert!(copies.is_empty());
+    }
+
+    #[tokio::test]
+    async fn that_changes_what_instructs_antigravity_starts_no_antigravity_council() {
+        let gate = Gate::new().await;
+        for path in ["AGENTS.md", ".agents/rules/style.md"] {
+            let commit = proposed(&gate, path);
+            let (read, copies) = asks(&gate, &commit, with_antigravity()).await;
+            assert_eq!(
+                read,
+                could(
+                    format!(
+                        "The pull request changes {path}, which Antigravity would follow as an instruction, so an Antigravity member cannot vote on this finding."
+                    ),
+                    Vec::new()
+                )
+            );
+            assert!(copies.is_empty());
+            let (read, copies) = asks(&gate, &commit, claude(3)).await;
+            assert!(matches!(read, QuestionRead::Waits { .. }), "{read:?}");
+            assert!(!copies.is_empty());
+        }
     }
 }

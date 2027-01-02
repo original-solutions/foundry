@@ -1344,6 +1344,35 @@ mod ruling_questions {
         }
     }
 
+    fn projects_own(settings: &mut SharedSettings, mode: DisputedFindingMode) {
+        settings
+            .project_factory
+            .entry(project())
+            .or_default()
+            .director_responses
+            .disputed_finding = Some(mode);
+    }
+
+    #[test]
+    fn a_projects_own_rule_asks_the_council_while_the_fleet_has_it_off() {
+        let mut rig = unsure(&["F1"]);
+        rig.set(|settings| {
+            settings.director.disputed_finding = DisputedFindingMode::Off;
+            projects_own(settings, DisputedFindingMode::Rule);
+        });
+        rig.tick();
+        assert_eq!(rig.threads.questions().len(), 1);
+    }
+
+    #[test]
+    fn a_projects_own_off_ends_the_question_while_the_fleet_rules() {
+        let mut rig = unsure(&["F1"]);
+        rig.set(|settings| projects_own(settings, DisputedFindingMode::Off));
+        rig.tick();
+        assert_eq!(rig.only().0, acts::refused(TURNED_OFF));
+        assert!(rig.threads.questions().is_empty());
+    }
+
     #[test]
     fn a_run_that_no_longer_waits_ends_its_question() {
         for moved in [requested(2), ruled(1, Ruled::Wrong)] {

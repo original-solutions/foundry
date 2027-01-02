@@ -15,7 +15,7 @@ use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use futures::FutureExt as _;
 use tokio::time::Instant;
 
-use super::council_review::{CouncilHost, Hosted};
+use super::council_review::{CouncilHost, Hosted, instructs};
 use super::factory::read_fields;
 use super::seat_turns::{LOOK_EVERY, NoRun, TURN_LIMIT, Turns, Words, snapshot, unchanged};
 use super::session_job::Failed;
@@ -150,6 +150,10 @@ impl Questions {
     }
 
     async fn run(&self, start: QuestionStart, stopped: Arc<AtomicBool>) -> QuestionRead {
+        let changes = match self.changes(&start).await {
+            Ok(changes) => changes,
+            Err(why) => return could(why, Vec::new()),
+        };
         let workspace = match self.workspace(&start).await {
             Ok(workspace) => workspace,
             Err(why) => return could(why, Vec::new()),
@@ -171,7 +175,10 @@ impl Questions {
                     turn_limit: TURN_LIMIT,
                     cap: CAP_LIMIT,
                 };
-                asking.run(&worktree, &stopped).await
+                match followed(&worktree, changes).await {
+                    Ok(()) => asking.run(&worktree, &stopped).await,
+                    Err(why) => could(why, Vec::new()),
+                }
             }
             Err(failed) => could(failed.said(STOPPED), Vec::new()),
         };
@@ -179,13 +186,24 @@ impl Questions {
         read
     }
 
-    async fn workspace(&self, start: &QuestionStart) -> Result<WorkspaceId, String> {
-        let said = |error: String| {
-            format!(
-                "The council's copy of the project could not be made: {}",
-                redact(&error)
-            )
+    async fn changes(&self, start: &QuestionStart) -> Result<Option<Changes>, String> {
+        let follows = start
+            .members
+            .iter()
+            .any(|member| member.provider == Provider::Antigravity);
+        let Some(head) = start.commit.clone().filter(|_| follows) else {
+            return Ok(None);
         };
+        let base = self
+            .workspaces
+            .head_commit(start.project)
+            .await
+            .map_err(|error| uncopied(&error.to_string()))?;
+        Ok(Some(Changes { base, head }))
+    }
+
+    async fn workspace(&self, start: &QuestionStart) -> Result<WorkspaceId, String> {
+        let said = |error: String| uncopied(&error);
         let sha = match &start.commit {
             Some(commit) => commit.clone(),
             None => self
@@ -227,6 +245,33 @@ impl Questions {
             tracing::warn!(%workspace, error = %redact(&error.to_string()), "a council question's mark was not removed");
         }
     }
+}
+
+struct Changes {
+    base: String,
+    head: String,
+}
+
+async fn followed(worktree: &Path, changes: Option<Changes>) -> Result<(), String> {
+    let Some(Changes { base, head }) = changes else {
+        return Ok(());
+    };
+    match instructs(worktree, worktree, &base, &head).await {
+        Ok(None) => Ok(()),
+        Ok(Some(path)) => Err(redact(&format!(
+            "The pull request changes {path}, which Antigravity would follow as an instruction, so an Antigravity member cannot vote on this finding."
+        ))),
+        Err(error) => Err(redact(&format!(
+            "The pull request's files could not be checked for instructions Antigravity would follow: {error}"
+        ))),
+    }
+}
+
+fn uncopied(error: &str) -> String {
+    format!(
+        "The council's copy of the project could not be made: {}",
+        redact(error)
+    )
 }
 
 async fn keep(kept: &Path, workspace: WorkspaceId) -> std::io::Result<()> {

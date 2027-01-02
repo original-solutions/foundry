@@ -133,7 +133,10 @@ impl Asking {
         let Some(run) = ruling_run(&action.act) else {
             return Ok(None);
         };
-        if settings.director.disputed_finding != DisputedFindingMode::Rule {
+        let Some(project) = about(settings, &action.act) else {
+            return Ok(None);
+        };
+        if settings.director_of(project).disputed_finding != DisputedFindingMode::Rule {
             return Ok(Some(TURNED_OFF));
         }
         let events = self.lock().run_events(run)?;

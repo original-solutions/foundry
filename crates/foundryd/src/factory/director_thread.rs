@@ -344,8 +344,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use foundry_proto::director_thread::{
-        DirectorAnswer, DirectorEventKind, DirectorMessageId, DirectorQuote, DirectorWork,
-        ProposedLearning,
+        DirectorAct, DirectorAnswer, DirectorEventKind, DirectorMessageId, DirectorQuote,
+        DirectorWork, ProposedLearning,
     };
     use foundry_proto::factory::{FactoryBody, FactoryRecord, RunId};
     use foundry_proto::ids::{MachineId, ProjectId};
@@ -542,6 +542,32 @@ mod tests {
             let json = serde_json::to_string(&body).unwrap();
             assert!(!json.contains(SECRET), "{json}");
         }
+    }
+
+    #[test]
+    fn a_known_secret_is_hidden_in_a_question_an_event_asks_the_council() {
+        let (_dir, store) = open_store();
+        let thread =
+            DirectorThread::new(store.clone(), machine(1), hiding(SECRET), ticking(T0, 1000));
+        let leak = format!("the token is {SECRET}");
+        thread
+            .event(Happened {
+                actions: vec![DirectorAct::Council {
+                    question: leak.clone(),
+                    choices: vec![leak.clone(), leak.clone()],
+                    leaning: 0,
+                    why: leak,
+                    issues: vec![],
+                    runs: vec![],
+                    commit: None,
+                }],
+                ..made("ruled")
+            })
+            .unwrap();
+
+        let stored = serde_json::to_string(&thread.read().unwrap()).unwrap();
+        assert!(stored.contains("the token is "), "{stored}");
+        assert!(!stored.contains(SECRET), "{stored}");
     }
 
     #[test]

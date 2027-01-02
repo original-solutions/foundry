@@ -312,6 +312,7 @@ pub(super) fn post(
         Err(NoPoster::Never(why) | NoPoster::Missing(why)) => return Ok(Err(why)),
         Err(NoPoster::Later(error)) => return Err(error.into()),
     };
+    let only_foundrys = ruling::unforgeable(ctx, run, poster.login())?;
     let posted: Vec<IssueComment> = poster
         .pr_comments(ctx.repo(), asked.pr)?
         .into_iter()
@@ -322,10 +323,12 @@ pub(super) fn post(
                 .is_some_and(|author| author.eq_ignore_ascii_case(poster.login()))
         })
         .collect();
+    let at = |comment: &IssueComment| format!("{}#issuecomment-{}", asked.url, comment.id);
     let found = |ruling: &Ruling| {
         posted
             .iter()
             .rev()
+            .filter(|_| only_foundrys)
             .find(|comment| arbiter::is_posted(ruling, &comment.body, run, asked.head))
     };
     let owed: Vec<Ruling> = asked
@@ -338,16 +341,23 @@ pub(super) fn post(
         .iter()
         .any(|ruling| standing_too || ruling.verdict == Verdict::Wrong)
     {
-        let url = poster.post_pr_comment(
-            ctx.repo(),
-            asked.pr,
-            &arbiter::comment_noting(run, asked.k, asked.head, &owed, asked.note),
-        )?;
+        let text = arbiter::comment_noting(run, asked.k, asked.head, &owed, asked.note);
+        let shown = poster.as_posted(&text)?;
+        if let Some(same) = posted
+            .iter()
+            .find(|comment| same_text(&comment.body, &shown))
+        {
+            return Ok(Ok(Some(at(same))));
+        }
+        let url = poster.post_pr_comment(ctx.repo(), asked.pr, &text)?;
         return Ok(Ok(Some(url)));
     }
-    Ok(Ok(asked.rulings.iter().find_map(found).map(|comment| {
-        format!("{}#issuecomment-{}", asked.url, comment.id)
-    })))
+    Ok(Ok(asked.rulings.iter().find_map(found).map(at)))
+}
+
+fn same_text(one: &str, other: &str) -> bool {
+    let plain = |text: &str| text.replace("\r\n", "\n").trim().to_owned();
+    plain(one) == plain(other)
 }
 
 pub(super) fn answered_paragraph(

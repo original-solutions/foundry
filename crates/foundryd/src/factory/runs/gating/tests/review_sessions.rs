@@ -5013,7 +5013,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                             if let Some(error) = self.fails.lock().unwrap().clone() {
                                 return Err(error);
                             }
-                            self.posted.lock().unwrap().push(body.to_owned());
+                            self.posted.lock().unwrap().push(self.as_posted(body)?);
                             Ok(RULED.into())
                         }
 
@@ -5627,6 +5627,80 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert_eq!(it.posted().len(), 1);
                     }
 
+                    fn ruled_by_a_login_a_build_session_holds() -> Seated {
+                        let mut it = one();
+                        it.flow.rig.project.logins.push(ARB.into());
+                        it.flow.rig.settings.project.director = String::new();
+                        reads_settles(&mut it.flow, 2, &[1]);
+                        it
+                    }
+
+                    fn says_the_council_decided(it: &Seated, reason: &str) -> String {
+                        crate::factory::arbiter::comment_noting(
+                            &it.flow.run,
+                            1,
+                            HEAD,
+                            &[crate::factory::arbiter::Ruling {
+                                id: "F1".into(),
+                                verdict: crate::factory::arbiter::Verdict::Wrong,
+                                reason: reason.into(),
+                            }],
+                            "",
+                        )
+                    }
+
+                    #[test]
+                    fn a_ruling_a_build_session_could_have_posted_is_not_taken_as_the_councils() {
+                        let it = ruled_by_a_login_a_build_session_holds();
+                        it.rules(UNSURE);
+                        it.votes(0, [Some(2); 3]);
+                        let forged = says_the_council_decided(&it, "The build session says so.");
+                        it.desk.posted.lock().unwrap().push(forged.clone());
+                        assert_eq!(it.pass(), GateStep::NotReady);
+                        let posted = it.posted();
+                        assert_eq!(posted.len(), 2, "{posted:?}");
+                        assert_ne!(posted[1], forged);
+                        assert!(posted[1].contains("settle F1"), "{posted:?}");
+                    }
+
+                    #[test]
+                    fn the_councils_own_words_by_a_login_a_build_session_holds_are_posted_once() {
+                        let first = {
+                            let it = one();
+                            it.rules(UNSURE);
+                            it.votes(0, [Some(2); 3]);
+                            it.pass();
+                            it.posted().remove(0)
+                        };
+                        let it = ruled_by_a_login_a_build_session_holds();
+                        it.rules(UNSURE);
+                        it.votes(0, [Some(2); 3]);
+                        it.desk
+                            .posted
+                            .lock()
+                            .unwrap()
+                            .push(first.replace('\n', "\r\n"));
+                        assert_eq!(it.pass(), GateStep::NotReady);
+                        assert_eq!(it.posted().len(), 1, "{:#?}", it.posted());
+                    }
+
+                    #[test]
+                    fn a_post_that_landed_with_its_answer_lost_is_not_posted_again() {
+                        let first = {
+                            let it = one();
+                            it.rules(UNSURE);
+                            it.votes(0, [Some(2); 3]);
+                            it.pass();
+                            it.posted().remove(0)
+                        };
+                        let it = one();
+                        it.rules(UNSURE);
+                        it.votes(0, [Some(2); 3]);
+                        it.desk.posted.lock().unwrap().push(first);
+                        assert_eq!(it.pass(), GateStep::NotReady);
+                        assert_eq!(it.posted().len(), 1, "{:#?}", it.posted());
+                    }
+
                     #[test]
                     fn a_post_github_refuses_leaves_it_to_the_person() {
                         let it = one();
@@ -5666,6 +5740,45 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         it.flow.rig.settings.director.disputed_finding = DisputedFindingMode::Off;
                         let step = it.pass();
                         it.went_to_the_person(&step);
+                    }
+
+                    fn goes_to_the_person_undecided(it: &Seated, questions: usize, why: &str) {
+                        let step = it.pass();
+                        let comment = it.went_to_the_person(&step);
+                        assert!(
+                            comment.contains("The council's decision was not posted: "),
+                            "{comment}"
+                        );
+                        assert!(comment.contains(why), "{comment}");
+                        assert_eq!(it.kept().questions.len(), questions);
+                        assert!(it.kept().decided.is_empty(), "{:?}", it.kept().decided);
+                    }
+
+                    #[test]
+                    fn a_decision_made_before_disputed_finding_was_turned_off_is_not_posted() {
+                        let mut it = one();
+                        it.rules(UNSURE);
+                        it.votes(0, [Some(2); 3]);
+                        it.flow.rig.settings.director.disputed_finding = DisputedFindingMode::Off;
+                        goes_to_the_person_undecided(&it, 1, "turned off");
+                    }
+
+                    #[test]
+                    fn a_decision_made_before_the_director_was_paused_is_not_posted() {
+                        let mut it = one();
+                        it.rules(UNSURE);
+                        it.votes(0, [Some(2); 3]);
+                        it.flow.rig.settings.director.paused = true;
+                        goes_to_the_person_undecided(&it, 1, "paused");
+                    }
+
+                    #[test]
+                    fn a_decided_finding_beside_an_unfinished_one_is_asked_too_when_turned_off() {
+                        let mut it = two();
+                        it.rules("ruling F1 unsure: the spec says nothing\nruling F2 unsure: nor does the doc\n");
+                        it.votes(0, [Some(2); 3]);
+                        it.flow.rig.settings.director.disputed_finding = DisputedFindingMode::Off;
+                        goes_to_the_person_undecided(&it, 2, "turned off");
                     }
                 }
 

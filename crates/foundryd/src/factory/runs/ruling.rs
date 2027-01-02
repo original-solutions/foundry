@@ -732,6 +732,18 @@ fn ended(ctx: &RunContext<'_>) -> Option<&'static str> {
     }
 }
 
+pub(super) fn unforgeable(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    login: &str,
+) -> Result<bool, RunError> {
+    if ctx.project.identity().is_own_login(login) {
+        return Ok(false);
+    }
+    let built_as = read_progress(&ctx.ledger.read(run)?).github_user;
+    Ok(!built_as.is_some_and(|built_as| built_as.eq_ignore_ascii_case(login)))
+}
+
 pub(super) fn refusal(ctx: &RunContext<'_>) -> Option<String> {
     super::directing::refusal(
         &ctx.settings.project.director,
@@ -942,11 +954,7 @@ impl Arbiter<'_, '_> {
     }
 
     fn unforgeable(&self, login: &str) -> Result<bool, RunError> {
-        if self.ctx.project.identity().is_own_login(login) {
-            return Ok(false);
-        }
-        let built_as = read_progress(&self.ctx.ledger.read(self.run)?).github_user;
-        Ok(!built_as.is_some_and(|built_as| built_as.eq_ignore_ascii_case(login)))
+        unforgeable(self.ctx, self.run, login)
     }
 
     fn workspace(&self, k: u32) -> Option<foundry_proto::ids::WorkspaceId> {
@@ -2031,7 +2039,7 @@ impl Arbiter<'_, '_> {
                 ids.push(answer.id);
             }
         }
-        if arbiter::end(&settled) == arbiter::End::Stuck {
+        if gave_up.is_none() && arbiter::end(&settled) == arbiter::End::Stuck {
             return self.to_a_person(log, ask, comment, &settled, &notes);
         }
         let cannot = match gave_up {
@@ -2051,10 +2059,12 @@ impl Arbiter<'_, '_> {
                 Err(why) => why,
             },
         };
-        for note in notes.values_mut() {
-            note.push_str(&format!(
-                "\nThe council's decision was not posted: {cannot}"
-            ));
+        for id in &ids {
+            if let Some(note) = notes.get_mut(id) {
+                note.push_str(&format!(
+                    "\nThe council's decision was not posted: {cannot}"
+                ));
+            }
         }
         self.to_a_person(log, ask, comment, rulings, &notes)
     }

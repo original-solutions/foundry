@@ -1693,6 +1693,7 @@ describe("flow card activity row", () => {
     ["archiving", "Archiving workspace"],
     ["waiting_on_machine", "Waiting for machine"],
     ["waiting_for_turn", "Waiting for session turn"],
+    ["council_voting", "The council is voting on a disputed finding"],
   ];
 
   const activityCard = (activity: RunActivity | undefined, column: Column = "gate", extra: Partial<LiveRun> = {}) =>

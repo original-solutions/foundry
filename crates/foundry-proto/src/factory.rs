@@ -1959,6 +1959,7 @@ pub enum RunActivity {
     WaitingOnMachine,
     WaitingForTurn,
     WaitingForDirectorToken,
+    CouncilVoting,
     #[serde(other)]
     Unknown,
 }

@@ -266,7 +266,7 @@ export type ReviewSession = { pull_request?: number, round: number, persona: str
 
 export type RulingEnd = "before_post" | "posting" | "finished" | "unknown";
 
-export type RunActivity = "setting_up" | "building" | "gate_running" | "gate_slot" | "gate_session" | "checks" | "reviewing" | "sending_back" | "ruling" | "finishing" | "backing_off" | "archiving" | "waiting_on_machine" | "waiting_for_turn" | "waiting_for_director_token" | "unknown";
+export type RunActivity = "setting_up" | "building" | "gate_running" | "gate_slot" | "gate_session" | "checks" | "reviewing" | "sending_back" | "ruling" | "finishing" | "backing_off" | "archiving" | "waiting_on_machine" | "waiting_for_turn" | "waiting_for_director_token" | "council_voting" | "unknown";
 
 export type RunAnswer = { kind: string, text: string, by: string, };
 

@@ -322,7 +322,7 @@ async fn in_copy(
     let patch = run(diff, "the patch's git diff").await?;
     let notes = notes(copy, &files.base).await?;
     let facts = facts(copy, &files.base, &files.head, facts_limit).await;
-    let instructs = instructs(copy, worktree, files).await;
+    let instructs = instructs(copy, worktree, &files.base, &files.head).await;
     let body = council::council_body(&BodyParts {
         issue_body: &files.issue_body,
         title: &files.title,
@@ -335,19 +335,24 @@ async fn in_copy(
     Ok(Prepared::Ready { facts, instructs })
 }
 
-async fn instructs(copy: &Path, worktree: &Path, files: &Files) -> Result<Option<String>, String> {
+pub(super) async fn instructs(
+    copy: &Path,
+    worktree: &Path,
+    base: &str,
+    head: &str,
+) -> Result<Option<String>, String> {
     let mut diff = git(copy);
     diff.arg("diff")
         .args(crate::git_auth::PLAIN_DIFF)
         .args(["--name-only", "-z", "--no-renames"])
-        .arg(format!("{}...{}", files.base, files.head));
+        .arg(format!("{base}...{head}"));
     let changed = run(diff, "the changed files' git diff").await?;
     let changed: Vec<PathBuf> = paths(&changed).collect();
     if let Some(path) = changed.iter().find(|path| instructs_agy(path)) {
         return Ok(Some(path.display().to_string()));
     }
     let mut tree = git(copy);
-    tree.args(["ls-tree", "-r", "-z", &files.head]);
+    tree.args(["ls-tree", "-r", "-z", head]);
     let tree = run(tree, "the instruction links' git ls-tree").await?;
     let links: Vec<PathBuf> = tree
         .split(|byte| *byte == 0)
