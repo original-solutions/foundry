@@ -7,7 +7,7 @@ import { TONE } from "./needText";
 export type Ask = {
   key: string;
   send: (run: string) => Promise<void>;
-  Icon: ComponentType<{ className?: string }>;
+  Icon?: ComponentType<{ className?: string }>;
   words: { idle: string; sending: string; sent: string };
 };
 
@@ -40,7 +40,7 @@ export function AskButton({ ask, run }: { ask: Ask; run: string }) {
       }}
       className={`${look(true)} gap-1.5 disabled:opacity-60`}
     >
-      <ask.Icon className="size-3.5 shrink-0 max-md:size-4" />
+      {ask.Icon && <ask.Icon className="size-3.5 shrink-0 max-md:size-4" />}
       {sent ? ask.words.sent : sending ? ask.words.sending : ask.words.idle}
     </button>
   );
