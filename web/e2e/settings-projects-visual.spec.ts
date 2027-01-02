@@ -5,12 +5,13 @@ import { compareSettings, openSettings, settingsTest, themes } from "./settings-
 const test = settingsTest({ frames: ["projects", "project"], ...drawnProjects });
 
 const FACELESS = ["replymate", "tc-llm-bridge", "mesoprep"];
-const CHIPLESS = [...FACELESS, "foundry"];
-const UNBUILT = ["Check access Button", ...CHIPLESS.map((name) => `${name} Row/Project Chip`)];
+const UNBUILT = ["Check access Button", ...FACELESS.map((name) => `${name} Row/Project Chip`)];
+const MISCOLOURED = "foundry Row/Project Chip";
 const SCHEMA = "mypick Row/building the schema · 25 iss";
 
 const row = (page: Page, name: string) => page.getByRole("button", { name: `Edit ${name}`, exact: true });
-const lettered = (page: Page) => CHIPLESS.map((name) => row(page, name).getByTestId("project-chip"));
+const chip = (page: Page, name: string) => row(page, name).getByTestId("project-chip");
+const lettered = (page: Page) => FACELESS.map((name) => chip(page, name));
 const schema = (page: Page) => page.locator(`[id="${projectId("mypick")}-about-status"]`);
 
 for (const theme of themes) {
@@ -24,9 +25,9 @@ for (const theme of themes) {
         await expect(page.getByRole("heading", { name: "8 projects", exact: true })).toBeVisible();
         return pane;
       },
-      reference: { remove: UNBUILT, blank: [SCHEMA] },
+      reference: { remove: UNBUILT, blank: [SCHEMA], uncolour: [MISCOLOURED] },
       hover: () => row(page, "mypick"),
-      app: () => ({ remove: lettered(page), blank: [schema(page)] }),
+      app: () => ({ remove: lettered(page), blank: [schema(page)], uncolour: [chip(page, "foundry")] }),
     });
   });
 
@@ -40,8 +41,8 @@ for (const theme of themes) {
         await expect(pane.getByRole("region", { name: "mypick", exact: true })).toBeVisible();
         return pane;
       },
-      reference: { remove: [...UNBUILT, "Factory config & Vims  →", "Run settings  →"], blank: [SCHEMA] },
-      app: (pane) => ({ remove: [...lettered(page), pane.getByTestId("login-notes"), pane.getByRole("row", { name: /Build workflow/ }), pane.getByTestId("project-sections")], blank: [schema(page)] }),
+      reference: { remove: [...UNBUILT, "Factory config & Vims  →", "Run settings  →"], blank: [SCHEMA], uncolour: [MISCOLOURED] },
+      app: (pane) => ({ remove: [...lettered(page), pane.getByTestId("login-notes"), pane.getByRole("row", { name: /Build workflow/ }), pane.getByTestId("project-sections")], blank: [schema(page)], uncolour: [chip(page, "foundry")] }),
     });
   });
 }

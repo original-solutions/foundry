@@ -95,6 +95,35 @@ for (const theme of themes) {
       await expect(layer(body, "Claiming switch")).toHaveCount(0);
     });
 
+    test.describe("a layer compared without its colours", () => {
+      const switched = (change: (box: HTMLElement) => void) => ({
+        ...again("uncoloured", (body) => layer(body, "Claiming switch").evaluate(change)),
+        theme,
+        reference: { uncolour: ["Claiming switch"] },
+        app: (pane: Locator) => ({ uncolour: [layer(pane, "Claiming switch")] }),
+      });
+      const recolour = (box: HTMLElement) => (box.style.backgroundColor = "#FF0000");
+
+      test("passes in another colour, which fails without it", async ({ page, guard }) => {
+        await compareSettings(page, guard, switched(recolour));
+        await expect(compareSettings(page, guard, { ...switched(recolour), reference: {}, app: undefined })).rejects.toThrow(/pixels .*are different/);
+      });
+
+      test("still fails when it is moved by 2px", async ({ page, guard }) => {
+        await expect(compareSettings(page, guard, switched((box) => (box.style.transform = "translateX(2px)")))).rejects.toThrow(/pixels .*are different/);
+      });
+
+      test("still fails when its words change", async ({ page, guard }) => {
+        const words = { uncolour: ["Claiming state"] };
+        const reworded = again("uncoloured-words", (body) => layer(body, "Claiming state").evaluate((line) => (line.textContent = "Off")));
+        await expect(compareSettings(page, guard, { theme, ...reworded, reference: words, app: (pane) => ({ uncolour: [layer(pane, "Claiming state")] }) })).rejects.toThrow(/page's text against the factory frame/);
+      });
+
+      test("is refused when the reference does not hold it exactly once", async ({ page, guard }) => {
+        await expect(compareSettings(page, guard, { theme, ...again("uncoloured-missing", async () => undefined), reference: { uncolour: ["No such layer"] } })).rejects.toThrow(/No such layer: 0/);
+      });
+    });
+
     test("a page larger than the window is compared in a window its pane fills", async ({ page, guard }) => {
       await compareSettings(page, guard, {
         theme,
