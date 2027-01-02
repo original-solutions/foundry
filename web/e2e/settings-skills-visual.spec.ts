@@ -219,6 +219,15 @@ for (const theme of themes) {
       expect(await sideways(pane)).toBe(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
       await page.screenshot({ path: info.outputPath(`skills-no-writer-${width}-${theme}.png`) });
+      const background = (one: Locator) => one.evaluate((node) => getComputedStyle(node).backgroundColor);
+      const boxColour = await background(box);
+      const painted = async () => {
+        const colour = await background(copy);
+        return colour === "rgba(0, 0, 0, 0)" ? boxColour : colour;
+      };
+      const resting = await painted();
+      await copy.hover();
+      await expect.poll(painted, { message: "Copy changes under the mouse", timeout: 5_000 }).not.toBe(resting);
     });
   }
 }
