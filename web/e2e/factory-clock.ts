@@ -104,7 +104,8 @@ let changes = 0;
 
 export async function twoFurtherPasses({ project, within, read, change, between, now, sleep }: Watching): Promise<PassState> {
   const until = now() + within;
-  let last: PassState | string | null = null;
+  let last: PassState | null = null;
+  let failed = "";
   let before: PassState | null = null;
   let title = "";
   let proven = 0;
@@ -117,9 +118,10 @@ export async function twoFurtherPasses({ project, within, read, change, between,
     let state: PassState | null = null;
     try {
       state = await read(AbortSignal.timeout(Math.ceil(until - now())));
-      last = state;
+      last = state ?? last;
+      failed = state ? "" : "the project had no status";
     } catch (error) {
-      last = error instanceof Error ? error.message : String(error);
+      failed = error instanceof Error ? error.message : String(error);
     }
     const counts = state !== null && state.project === project && state.holds && state.writer !== null;
     if (!state || !counts) {
@@ -141,5 +143,6 @@ export async function twoFurtherPasses({ project, within, read, change, between,
     }
     await sleep(PACE);
   }
-  throw new Error(`two further factory passes with no work left going on were not seen in ${within} ms: ${proven} read a new change, and the last state was ${JSON.stringify(last)}`);
+  const why = failed && `, and the last read failed: ${failed}`;
+  throw new Error(`two further factory passes with no work left going on were not seen in ${within} ms: ${proven} read a new change, and the last state was ${JSON.stringify(last)}${why}`);
 }

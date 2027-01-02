@@ -132,6 +132,50 @@ describe("two further factory passes", () => {
     expect(error).toContain("a/b#1 building");
   });
 
+  describe("when the last reads give no state", () => {
+    const ended = async (reads: (() => Promise<PassState | null>)[]) => {
+      const left = [...reads];
+      let time = 0;
+      const waiting = twoFurtherPasses({
+        project: PROJECT,
+        within: reads.length * PACE,
+        read: () => left.shift()!(),
+        change: () => {},
+        now: () => time,
+        sleep: async (ms) => void (time += ms),
+      });
+      return waiting.then(
+        () => "",
+        (error: Error) => error.message,
+      );
+    };
+    const sees = (pass: number) => async () => ({ ...START, pass });
+    const breaks = async () => Promise.reject(new Error("the daemon stopped"));
+
+    it("the error holds the last state seen and why the last read failed", async () => {
+      const error = await ended([sees(10), sees(17), breaks, breaks]);
+      expect(error).toContain('"pass":17');
+      expect(error).not.toContain('"pass":10');
+      expect(error).toContain("the last read failed: the daemon stopped");
+    });
+
+    it("the error holds the last state seen and says the project had no status", async () => {
+      const error = await ended([sees(17), async () => null]);
+      expect(error).toContain('"pass":17');
+      expect(error).toContain("the last read failed: the project had no status");
+    });
+
+    it("the error says that no state was ever seen", async () => {
+      expect(await ended([breaks])).toContain("the last state was null, and the last read failed: the daemon stopped");
+    });
+
+    it("a failed read is not named once a later one gives a state", async () => {
+      const error = await ended([breaks, sees(17)]);
+      expect(error).toContain('"pass":17');
+      expect(error).not.toContain("the last read failed");
+    });
+  });
+
   it("stop being waited for at the limit, with the last state in the error", async () => {
     const { error, time } = await watched([passes, fails, becomes({ holds: false })]);
     expect(time).toBeLessThanOrEqual(5_000 + PACE);
