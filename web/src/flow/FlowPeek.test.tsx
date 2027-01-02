@@ -228,6 +228,24 @@ describe("the last screen of a session that ends while its row is open in the pe
     expect(panes.seen.at(-1)).toMatchObject({ id: "t5", resumeOnRow: true });
   });
 
+  it("offers a kept terminal's controls only while it is still listed, and never calls it read-only", async () => {
+    const controls = () => within(rows()[1]).queryByRole("group", { name: "Terminal actions" });
+    const readOnly = () => within(rows()[1]).queryByText("read-only while the gate runs");
+    await show(gating());
+    openRow("t5");
+    expect(readOnly()).not.toBeNull();
+    swap(gating({ terminals: [builder, sessionRow("finished", { terminal: "t5", session: "s5", workspace: "w2", settled: true }), setup] }));
+    expect(kept()).toBeDefined();
+    expect(controls()).not.toBeNull();
+    expect(readOnly()).toBeNull();
+    cleanup();
+    await show(gating());
+    openRow("t5");
+    swap(after());
+    expect(kept()).toBeDefined();
+    expect(controls()).toBeNull();
+  });
+
   it("hands the kept terminal the same screen on every render", async () => {
     await show(gating());
     openRow("t5");
