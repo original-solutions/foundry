@@ -30,6 +30,12 @@ const seats: Seat[] = [];
 const builds: string[] = [];
 let programRuns = 0;
 
+async function outcomes(round: number) {
+  const { records } = (await factory.api("/api/state")) as { records: { body: { review?: { round: number; persona: string; outcome?: string } } }[] };
+  const ran = records.flatMap(({ body }) => (body.review?.round === round ? [body.review] : []));
+  return Object.fromEntries(ran.map(({ persona, outcome }) => [persona, outcome]));
+}
+
 const comments = (github: FakeGithub) => github.commentsOn(REPO, PR).filter(({ body }) => body.includes(REVIEW));
 
 async function build(github: FakeGithub, { cwd, branch, prompt }: Turn, git: GitHere) {
@@ -115,6 +121,7 @@ test("the built-in review finds an action, the builder fixes it, and the next re
   expect(github.threads[0].body).toContain(FOUND.scenario);
 
   await expect.poll(() => comments(github)[0].body, { timeout: 200_000 }).toContain("score **5/5** · round 2");
+  await expect.poll(() => outcomes(2), { timeout: 30_000 }).toMatchObject({ security: "finished", checker: "finished" });
   await expect.poll(() => github.labels(REPO, ISSUE), { timeout: 60_000 }).toContain("factory:pr-open");
   expect(github.pull(REPO, PR)?.draft).toBe(false);
   expect(comments(github)).toHaveLength(1);
