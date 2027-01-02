@@ -530,6 +530,7 @@ struct GrokModels {
     next_at: Option<Duration>,
     binary: Option<Binary>,
     sign_in: Option<SignInFile>,
+    follow_up: bool,
     running: Option<tokio::task::JoinHandle<GrokModelsRead>>,
 }
 
@@ -662,8 +663,13 @@ impl GrokWatch {
                         account.sign_in,
                     ),
                 };
+                let changed = account.sign_in != sign_in;
                 account.sign_in = sign_in;
                 account.read(models, now);
+                account.follow_up = changed && !account.follow_up;
+                if account.follow_up {
+                    account.next_at = Some(now);
+                }
             }
         }
     }
@@ -4936,7 +4942,44 @@ pub(crate) mod tests {
             }
 
             #[tokio::test]
-            async fn a_credential_that_grok_renews_during_the_read_starts_no_other_read() {
+            async fn a_sign_in_that_lands_during_the_read_is_read_next() {
+                for old in [
+                    signed_in(&["grok-4.5"]),
+                    "You are not authenticated.\n".to_owned(),
+                ] {
+                    let machine = Machine::new(|dir| {
+                        stands_in(dir);
+                        let at = dir.join("grok");
+                        let script = std::fs::read_to_string(&at).unwrap();
+                        let (asks, _) = script.rsplit_once("cat ").unwrap();
+                        let waits = format!(
+                            "{asks}printed=$(cat \"$GROK_HOME/prints\")\n\
+                             : > \"$GROK_HOME/started\"\n\
+                             while [ ! -e \"$GROK_HOME/goes-on\" ]; do sleep 0.05; done\n\
+                             echo \"$printed\"\n"
+                        );
+                        std::fs::write(&at, waits).unwrap();
+                    });
+                    let ada = machine.account("ada", &old);
+                    until("the read of the old sign-in", || {
+                        machine.clock.advance(CHECK_EVERY);
+                        file(&ada, "started").exists()
+                    })
+                    .await;
+
+                    std::fs::write(file(&ada, "prints"), signed_in(&["grok-4.7"])).unwrap();
+                    std::fs::write(file(&ada, "auth.json"), "another credential").unwrap();
+                    std::fs::write(file(&ada, "goes-on"), "").unwrap();
+
+                    machine.offers_at_the_next_check(&["grok-4.7"]).await;
+                    machine.rests().await;
+                    assert_eq!(machine.reads(&ada), 2, "{old}");
+                }
+            }
+
+            #[tokio::test]
+            async fn a_credential_that_grok_renews_during_every_read_starts_one_other_read_a_round()
+            {
                 let machine = Machine::new(|dir| {
                     stands_in(dir);
                     let at = dir.join("grok");
@@ -4948,8 +4991,12 @@ pub(crate) mod tests {
 
                 machine.offers(&FOUR).await;
                 machine.rests().await;
+                assert_eq!(machine.reads(&ada), 2);
 
-                assert_eq!(machine.reads(&ada), 1);
+                machine.clock.advance(CLAUDE_READ_EVERY);
+                until("the regular round", || machine.reads(&ada) > 2).await;
+                machine.rests().await;
+                assert_eq!(machine.reads(&ada), 4);
             }
 
             #[tokio::test]
