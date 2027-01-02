@@ -1,25 +1,38 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState, type FC, type ReactNode, type Ref } from "react";
-import { PlusIcon } from "./accountIcons";
-import { accentButton, plainButton } from "./AddAccount";
+import { createPortal } from "react-dom";
+import { CheckIcon, XIcon } from "./accountIcons";
+import { KeyIcon, MinusIcon } from "./credentialIcons";
+import { LucideChevronRight, LucideLock } from "./flow/icons";
 import { useFactoryOverview } from "./factory";
-import { CROSS, StatusMark, TICK } from "./flow/StatusMark";
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
 import { accountsOf, afterReport, begin, copies, heldBack, holds, settle, storing, targetsOf, type Account, type Answer, type Held, type Login, type Outcome, type Target, type Transfer, type Transfers, type Unsaved } from "./githubAccounts";
 import { listed, plural } from "./labels";
-import { KeyIcon } from "./MachineKept";
 import { failure, storeSecret } from "./machineSecrets";
-import { MD, useMediaQuery } from "./media";
-import { lostFocus } from "./Modal";
+import { MD, SETTINGS_MENU, useMediaQuery } from "./media";
+import { largeFilledLinkButton, largeLinkButton, lostFocus } from "./Modal";
 import { loginKey } from "./projectApi";
 import { SettingInput } from "./SettingSelect";
-import { Page, pageAction, type PageProps } from "./SettingsRow";
+import { BackTo, backLook } from "./SettingsMap";
+import { largePageAction, Page, type PageProps } from "./SettingsRow";
 
 const LOGIN = new RegExp(LOGIN_PATTERN);
 
-const card = "min-w-0 rounded-xl border border-(--set-border) bg-(--set-card)";
-const textLink = "text-[13px] font-medium whitespace-nowrap text-(--set-accent-text) hover:underline";
-const quiet = "text-[12px] leading-[17px] text-(--set-muted)";
+const edge = "outline-1 outline-offset-[-0.5px] outline-(--set-border) outline-solid";
+const box = "rounded-lg border border-(--set-border) bg-(--set-card)";
+const quiet = "text-[14px] leading-[normal] font-medium text-(--set-muted)";
+const small = "text-[13px] leading-[normal] font-medium text-(--set-muted)";
+const heading = "text-[17px] leading-[normal] font-semibold text-(--set-text) md:text-[16px]";
+const textLink = "text-[14px] leading-[normal] font-semibold whitespace-nowrap text-(--set-accent-text) hover:underline";
+const rule = "before:absolute before:inset-x-0 before:top-0 before:h-px before:bg-(--set-border) first:before:hidden";
+const line = `relative flex min-h-[62px] items-start md:min-h-[59px] ${rule}`;
+const machineRows = "max-md:mt-[13px] max-md:rounded-[10px] max-md:bg-(--set-card) max-md:px-[13px] max-md:outline-1 max-md:outline-offset-[-0.5px] max-md:outline-(--set-border) max-md:outline-solid md:mr-[26px] md:ml-[25px] md:mt-[15px] md:border-t md:border-(--set-border)";
+const CARD = "md:rounded-[11px] md:bg-(--set-card) md:outline-1 md:outline-offset-[-0.5px] md:outline-(--set-border) md:outline-solid";
+const DEFAULT = "Project default";
+const OVERRIDES = "Available for project overrides";
+const REPLACES = "Selecting a machine with an existing token will replace its copy.";
+const machineName = "min-w-0 max-w-full truncate font-flow-mono text-[14px] leading-[normal] max-md:mt-2.5 md:mt-[19px] md:w-[177px] md:shrink-0";
+const machineWord = "text-[13px] leading-[normal] font-medium max-md:mt-[5px] md:mt-5 md:text-[14px]";
 
 type Pick = "missing" | "none" | string[];
 
@@ -81,6 +94,8 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
   const auto = state.synced && overview.data !== undefined && accounts.length === 0;
   const open: Draft | null = draft ?? (auto ? { id: seq, kind: "new", login: "", pick: "missing", chosen: {}, focus: false } : null);
 
+  const phone = !useMediaQuery(MD, true);
+  const backRow = !useMediaQuery(SETTINGS_MENU, true);
   const draftKey = open ? loginKey(open.login) : undefined;
   const chosen = open ? accounts.find((account) => account.key === draftKey) : (accounts.find((account) => account.key === selected) ?? accounts[0]);
   const key = open ? draftKey! : (chosen?.key ?? "");
@@ -113,8 +128,8 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
       return confirmed(target, account) ? "confirmed" : "none";
     });
   const note = (account: Account) => {
-    if (account.isDefault) return "Project default";
-    if (!added.has(account.key)) return "Available for project overrides";
+    if (account.isDefault) return DEFAULT;
+    if (!added.has(account.key)) return OVERRIDES;
     const reached = targets.some((target) => has(target, account));
     return reached ? "Added to the fleet" : "New account";
   };
@@ -131,36 +146,46 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
     },
   });
 
+  const alone = backRow && open !== null && accounts.length > 0;
+
   return (
     <Page
+      look="large"
+      headless={alone}
       title="Credentials"
-      intro="Choose an account, then select the machines that can use its token."
+      intro="Choose a service and account, then select the machines that can use its token."
       action={
-        <button type="button" className={pageAction} disabled={sending} onClick={() => open?.kind !== "new" && start("new", "", "missing")}>
-          <PlusIcon />
-          Add account
+        <button type="button" aria-label="Add account" className={`${largePageAction} md:w-[168px]`} disabled={sending} onClick={() => open?.kind !== "new" && start("new", "", "missing")}>
+          ＋ Add account
         </button>
       }
     >
       {waiting && <p className="text-sm text-(--set-muted)">Loading…</p>}
       {state.synced && !waiting && (
-        <div className="grid items-start gap-5 lg:grid-cols-[337px_minmax(0,1fr)]">
-          <div className="flex min-w-0 flex-col gap-5">
-            <Accounts entries={accounts.map(entry)} unread={open ? undefined : unread} disabled={sending} adding={open?.kind === "new" && !chosen ? { login: named.login, segments: segments(named, true) } : undefined} />
-            <div className={`${card} flex gap-3 p-4`}>
-              <span className="pt-0.5">
-                <KeyIcon />
-              </span>
-              <div className="flex min-w-0 flex-col gap-1">
-                <p className="text-[13px] font-medium text-(--set-text)">One entry, local copies</p>
-                <p className={quiet}>Each selected machine stores its own copy. New machines need the token entered again. Replacing a token on one machine leaves the others alone.</p>
+        <div className="grid items-start xl:grid-cols-[337px_minmax(0,1fr)] xl:gap-x-5">
+          {!alone && (
+            <div className="contents min-w-0 flex-col gap-[23px] md:flex">
+              <Accounts
+                entries={accounts.map(entry)}
+                unread={open ? undefined : unread}
+                disabled={sending}
+                phone={phone}
+                projects={!phone || open !== null || !chosen}
+                adding={open?.kind === "new" && !chosen ? { login: named.login, segments: segments(named, true) } : undefined}
+              />
+              <div className="order-last flex flex-col rounded-[10px] bg-(--set-raised) min-h-[210px] p-5 max-md:mt-5">
+                <KeyIcon className="text-(--set-accent-text)" />
+                <p className="mt-[15px] text-[16px] leading-[normal] font-semibold text-(--set-text)">One entry, local copies</p>
+                <p className="mt-4 pr-8 text-[14px] leading-[normal] text-(--set-muted)">Each selected machine stores its own copy. New machines need the token entered again. Replacing a token on one machine leaves the others alone.</p>
               </div>
             </div>
-          </div>
+          )}
           {open ? (
             <TokenForm
               key={open.id}
               titleRef={title}
+              phone={phone}
+              alone={alone}
               draft={open}
               rows={targets.map((target) => ({ ...target, has: already(target), picked: picked(target), outcome: sending ? transfer?.outcomes[target.id] : undefined }))}
               sending={sending}
@@ -192,6 +217,7 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
             chosen && (
               <Chosen
                 titleRef={title}
+                phone={phone}
                 account={chosen}
                 rows={targets.map((target) => ({ ...target, holds: confirmed(target, chosen), linked: has(target, chosen), missing: !target.lock && !has(target, chosen), outcome: transfer?.outcomes[target.id] }))}
                 transfer={transfer}
@@ -223,47 +249,56 @@ interface Entry {
   onOpen: () => void;
 }
 
-function Accounts({ entries, unread, adding, disabled }: { entries: Entry[]; unread?: string; adding?: { login: string; segments: Segment[] }; disabled: boolean }) {
+function Accounts({ entries, unread, adding, disabled, phone, projects }: { entries: Entry[]; unread?: string; adding?: { login: string; segments: Segment[] }; disabled: boolean; phone: boolean; projects: boolean }) {
   const id = useId();
   return (
-    <section aria-labelledby={id} className={`${card} overflow-hidden`}>
-      <h3 id={id} className="border-b border-(--set-border) px-4 py-3 text-[13px] leading-[normal] font-semibold text-(--set-text)">
+    <section aria-labelledby={id} className="flex min-w-0 flex-col md:rounded-[11px] md:bg-(--set-card) md:pt-[9px] md:outline-1 md:outline-offset-[-0.5px] md:outline-(--set-border) md:outline-solid xl:min-h-[445px]">
+      <h3 id={id} className={`${box} h-[42px] px-3 pt-2.5 text-[15px] leading-[normal] font-semibold text-(--set-text) max-md:w-[min(182px,calc(100%-126px))] md:mx-2.5`}>
         GitHub
       </h3>
-      <ul aria-label="GitHub accounts" className="divide-y divide-(--set-border)">
+      <ul aria-label="GitHub accounts" className="mt-[7px] flex flex-col gap-[9px] md:mx-[9px] md:mt-1.5 md:gap-2">
         {entries.map((entry) => (
-          <AccountRow {...entry} key={entry.key} disabled={disabled} />
+          <AccountRow {...entry} key={entry.key} disabled={disabled} phone={phone} />
         ))}
-        {adding && <AccountRow login={adding.login} note="New account" segments={adding.segments} count={0} current disabled={disabled} onOpen={() => {}} />}
+        {adding && <AccountRow login={adding.login} note="New account" segments={adding.segments} count={0} current disabled={disabled} phone={phone} onOpen={() => {}} />}
       </ul>
-      {unread !== undefined && <Unread reason={unread} className={`px-4 py-3 ${entries.length > 0 ? "border-t border-(--set-border)" : ""}`} />}
-      <div className="border-t border-(--set-border) px-4 py-3">
-        <Link to="/settings/$category" params={{ category: "projects" }} className={textLink}>
-          Project login settings →
-        </Link>
-      </div>
+      {unread !== undefined && <Unread reason={unread} className="py-3 md:px-4" />}
+      {projects && (
+        <div className="max-md:mt-3 md:mt-auto md:px-4 md:pt-[3px] md:pb-[17px]">
+          <Link to="/settings/$category" params={{ category: "projects" }} className={largeLinkButton}>
+            Project login settings →
+          </Link>
+        </div>
+      )}
     </section>
   );
 }
 
-function AccountRow({ login, note, segments, count, current, disabled, onOpen }: Omit<Entry, "key"> & { disabled: boolean }) {
+function AccountRow({ login, note, segments, count, current, disabled, phone, onOpen }: Omit<Entry, "key"> & { disabled: boolean; phone: boolean }) {
+  const shade = current ? "bg-[color-mix(in_srgb,var(--set-accent)_var(--set-menu-new),transparent)]" : "enabled:hover:bg-(--set-raised)";
+  const place = `absolute top-[29px] right-[21px] md:top-[39px] md:right-[19px] ${current ? "text-(--set-accent-text)" : "text-(--set-muted)"}`;
   return (
-    <li>
-      <button type="button" aria-current={current || undefined} disabled={disabled} onClick={onOpen} className={`flex w-full flex-col gap-2 px-4 py-3 text-left ${current ? "bg-(--set-accent-wash)" : "enabled:hover:bg-(--set-raised)"}`}>
-        <span className="flex w-full min-w-0 flex-col gap-0.5">
-          {login !== "" && <span className="truncate font-flow-mono text-[13px] font-medium text-(--set-text)">{login}</span>}
-          <span className={login === "" ? "text-[13px] font-medium text-(--set-text)" : quiet}>{note}</span>
+    <li className={`rounded-[10px] max-md:outline-1 max-md:outline-offset-[-0.5px] max-md:outline-(--set-border) max-md:outline-solid md:rounded-lg ${current ? "" : "max-md:bg-(--set-card)"}`}>
+      <button
+        type="button"
+        aria-current={current || undefined}
+        disabled={disabled}
+        onClick={onOpen}
+        className={`relative grid w-full grid-cols-[minmax(0,197px)_minmax(44px,1fr)] rounded-[inherit] pr-12 pb-[21px] pl-3.5 text-left max-md:pt-3 md:grid-cols-[minmax(0,191px)_minmax(0,1fr)] md:pt-[13px] md:pb-[19px] ${shade}`}
+      >
+        {login !== "" && <span className="min-w-0 pr-3 break-words font-flow-mono text-[15px] leading-5 font-semibold text-(--set-text) md:col-span-2 md:pr-0 md:text-[16px] md:leading-[21px]">{login}</span>}
+        <span className={login === "" ? "col-span-2 text-[15px] leading-5 font-semibold text-(--set-text) md:text-[16px] md:leading-[21px]" : phone ? "mt-px truncate text-[12px] leading-[normal] font-medium text-(--set-muted)" : `col-span-2 mt-[7px] ${small}`}>
+          {phone && note === DEFAULT ? "Default" : phone && note === OVERRIDES ? <span className="sr-only">{note}</span> : note}
         </span>
-        <span className="flex w-full items-center gap-3">
-          <span aria-hidden="true" className="flex h-1.5 min-w-0 flex-1 gap-1">
-            {segments.map((segment, at) => (
-              <span key={at} data-segment={segment} className={`min-w-0 flex-1 rounded-full ${SEGMENT[segment]}`} />
-            ))}
-          </span>
-          <span className="shrink-0 text-[12px] whitespace-nowrap text-(--set-muted) tabular-nums">
-            {count} of {segments.length}
-          </span>
+        <span aria-hidden="true" className="mt-[19px] flex h-[9px] w-[174px] max-w-full min-w-0 gap-1 md:mt-[17px]">
+          {segments.map((segment, at) => (
+            <span key={at} data-segment={segment} className={`min-w-0 flex-1 rounded-xs ${SEGMENT[segment]}`} />
+          ))}
         </span>
+        <span className={`mt-[13px] whitespace-nowrap md:mt-3 ${small}`}>
+          {count} of {segments.length}
+        </span>
+        {phone && current ? <CheckIcon size={18} className={place} /> : <LucideChevronRight className={`size-[18px] [&_path]:fill-current ${place}`} />}
       </button>
     </li>
   );
@@ -279,82 +314,124 @@ function statusOf({ lock, holds, outcome }: StatusRow): { word: string; mark: Ma
   return holds ? { word: "Token stored", mark: "stored" } : { word: "No token", mark: "none" };
 }
 
-function Chosen({ titleRef, account, rows, transfer, onOpen }: { titleRef: Ref<HTMLHeadingElement>; account: Account; rows: StatusRow[]; transfer: Transfer | undefined; onOpen: (pick: Pick) => void }) {
+function Chosen({ titleRef, phone, account, rows, transfer, onOpen }: { titleRef: Ref<HTMLHeadingElement>; phone: boolean; account: Account; rows: StatusRow[]; transfer: Transfer | undefined; onOpen: (pick: Pick) => void }) {
   const id = useId();
   const missing = rows.filter((row) => row.missing);
   const retry = rows.filter((row) => !row.lock && row.outcome?.kind === "failed").map((row) => row.id);
+  const held = rows.filter((row) => row.holds).length;
+  const wide = "max-md:w-full md:min-w-[193px]";
+  const actions = (
+    <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2 max-md:mt-5 md:mt-[3px]">
+      {account.isDefault && (
+        <Link to="/settings/$category" params={{ category: "projects" }} className={`${textLink} max-md:order-last`}>
+          Project defaults →
+        </Link>
+      )}
+      {retry.length > 0 ? (
+        <button type="button" className={`${largeFilledLinkButton} ${wide}`} onClick={() => onOpen(retry)}>
+          Retry failed {retry.length === 1 ? "machine" : "machines"}
+        </button>
+      ) : missing.length > 0 ? (
+        <button type="button" className={`${largeFilledLinkButton} ${wide}`} onClick={() => onOpen("missing")}>
+          Add token
+        </button>
+      ) : (
+        <button type="button" className={`${largeLinkButton} ${wide}`} onClick={() => onOpen("none")}>
+          Manage tokens
+        </button>
+      )}
+    </div>
+  );
   return (
-    <section aria-labelledby={id} className={card}>
-      <header className="flex flex-wrap items-center gap-x-4 gap-y-3 p-4">
-        <div className="flex min-w-0 flex-1 basis-48 flex-col gap-1">
-          <h3 id={id} ref={titleRef} tabIndex={-1} className="font-flow-mono text-[16px] outline-none leading-[normal] font-semibold break-words text-(--set-text)">
+    <section aria-labelledby={id} className={`min-w-0 max-md:mt-[23px] md:max-xl:mt-5 ${CARD}`}>
+      <header className="flex flex-wrap items-start gap-x-4 gap-y-3 md:pt-5 md:pr-[25px] md:pl-6">
+        <div className="min-w-0 flex-1 basis-52">
+          <h3 id={id} ref={titleRef} tabIndex={-1} className="font-flow-mono text-[21px] leading-7 font-semibold break-words text-(--set-text) outline-none max-md:sr-only">
             {account.login}
           </h3>
-          <p className={quiet}>
-            {rows.filter((row) => row.holds).length} of {rows.length} machines confirmed
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          {account.isDefault && (
-            <Link to="/settings/$category" params={{ category: "projects" }} className={textLink}>
-              Project defaults →
-            </Link>
-          )}
-          {retry.length > 1 ? (
-            <button type="button" className={accentButton} onClick={() => onOpen(retry)}>
-              Retry failed machines
-            </button>
-          ) : missing.length > 0 ? (
-            <button type="button" className={accentButton} onClick={() => onOpen("missing")}>
-              Add token
-            </button>
-          ) : (
-            <button type="button" className={plainButton} onClick={() => onOpen("none")}>
-              Manage tokens
-            </button>
+          {!phone && (
+            <p className={`mt-[11px] pl-px ${quiet}`}>
+              {held} of {rows.length} machines confirmed
+            </p>
           )}
         </div>
+        {!phone && actions}
       </header>
-      <Notice account={account} rows={rows} missing={missing} transfer={transfer} />
-      <div className="flex items-baseline justify-between gap-4 border-t border-(--set-border) px-4 pt-3 pb-2">
-        <h4 className="text-[13px] font-semibold text-(--set-text)">Machine access</h4>
-        <p className="text-[12px] text-(--set-muted)">Last reported status</p>
+      <Notice phone={phone} account={account} rows={rows} missing={missing} transfer={transfer} />
+      {phone && actions}
+      <div className="mt-[26px] flex items-baseline justify-between gap-4 md:mt-8 md:pr-[25px] md:pl-[26px]">
+        <h4 className={heading}>Machine access</h4>
+        {phone ? (
+          <p className={`w-[89px] shrink-0 ${quiet}`}>
+            {held} of {rows.length}
+            <span className="sr-only"> machines confirmed</span>
+          </p>
+        ) : (
+          <p className={`relative -top-px w-[183px] shrink-0 ${small}`}>Last reported status</p>
+        )}
       </div>
-      <ul aria-label="Machine access" className="divide-y divide-(--set-border) border-t border-(--set-border)">
+      <ul aria-label="Machine access" className={machineRows}>
         {rows.map((row) => {
           const { word, mark, reason } = statusOf(row);
           return (
-            <li key={row.id} aria-label={row.name} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
+            <li key={row.id} aria-label={row.name} className={`${line} flex-wrap pr-2 pl-[3px]`}>
               <Mark kind={mark} />
-              {row.linked ? (
-                <Link to="/settings/machines/$machine" params={{ machine: row.id }} className="min-w-0 flex-1 truncate font-flow-mono text-[13px] text-(--set-text) hover:underline">
-                  {row.name}
-                </Link>
-              ) : (
-                <span className="min-w-0 flex-1 truncate font-flow-mono text-[13px] text-(--set-text)">{row.name}</span>
+              <div className="flex min-w-0 flex-1 max-md:flex-col md:gap-2">
+                {row.linked ? (
+                  <Link to="/settings/machines/$machine" params={{ machine: row.id }} className={`${machineName} text-(--set-text) after:absolute after:inset-0 hover:underline`}>
+                    {row.name}
+                  </Link>
+                ) : (
+                  <span className={`${machineName} ${row.lock ? "text-(--set-muted)" : "text-(--set-text)"}`}>{row.name}</span>
+                )}
+                <span className={`${machineWord} ${WORD[mark]}`}>{word}</span>
+              </div>
+              {row.lock && <LucideLock className="mt-[21px] size-4 shrink-0 [&_path]:fill-current text-(--set-muted)" />}
+              {!row.lock && mark !== "failed" && row.linked && (
+                <span data-open-machine="" className="mt-[19px]">
+                  <LucideChevronRight className="size-[18px] [&_path]:fill-current shrink-0 text-(--set-muted)" />
+                </span>
               )}
-              <span className={`shrink-0 text-[12px] ${WORD[mark]}`}>{word}</span>
               {mark === "failed" && (
-                <button type="button" aria-label={`Retry ${row.name}`} className={plainButton} onClick={() => onOpen([row.id])}>
+                <button type="button" aria-label={`Retry ${row.name}`} className={`${textLink} relative z-10 mt-5 md:w-[41px] md:text-left`} onClick={() => onOpen([row.id])}>
                   Retry
                 </button>
               )}
-              {reason && <p role={mark === "unsure" ? "alert" : undefined} className={`basis-full pl-[30px] break-words ${quiet}`}>{reason}</p>}
+              {reason && (
+                <p role={mark === "unsure" ? "alert" : undefined} className={`basis-full pb-3 pl-[37px] break-words ${small}`}>
+                  {reason}
+                </p>
+              )}
             </li>
           );
         })}
       </ul>
-      <footer className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-(--set-border) px-4 py-3">
-        <p className={`min-w-0 flex-1 basis-56 ${quiet}`}>Offline machines cannot receive a token. Update older machines before trying again.</p>
-        <Link to="/settings/$category" params={{ category: "machines" }} className={textLink}>
-          Machine settings →
-        </Link>
+      <footer className="max-md:mt-5 md:mt-[7px]">
+        <p className={`md:mr-[26px] md:ml-[25px] md:border-t md:border-(--set-border) md:pt-6 ${quiet}`}>
+          {phone ? "Offline machines and machines that need an update cannot receive a token." : "Offline machines cannot receive a token. Update older machines before trying again."}
+        </p>
+        {phone ? (
+          <div className="mt-[26px] flex gap-2.5">
+            <Link to="/settings/$category" params={{ category: "machines" }} className={`${largeLinkButton} min-w-0 flex-[157_1_0]`}>
+              Machine settings
+            </Link>
+            <Link to="/settings/$category" params={{ category: "projects" }} className={`${largeLinkButton} min-w-0 flex-[191_1_0]`}>
+              Project logins
+            </Link>
+          </div>
+        ) : (
+          <div className="flex justify-end pt-[29px] pr-[25px] pb-[33px]">
+            <Link to="/settings/$category" params={{ category: "machines" }} className={`w-[168px] ${textLink}`}>
+              Machine settings →
+            </Link>
+          </div>
+        )}
       </footer>
     </section>
   );
 }
 
-function Notice({ account, rows, missing, transfer }: { account: Account; rows: StatusRow[]; missing: StatusRow[]; transfer: Transfer | undefined }) {
+function Notice({ phone, account, rows, missing, transfer }: { phone: boolean; account: Account; rows: StatusRow[]; missing: StatusRow[]; transfer: Transfer | undefined }) {
   const stored = rows.filter((row) => transfer?.run.includes(row.id) && saved(row.outcome)).length;
   const refused = rows.filter((row) => row.outcome?.kind === "failed");
   const failed = refused.map((row) => row.name);
@@ -369,7 +446,13 @@ function Notice({ account, rows, missing, transfer }: { account: Account; rows: 
   if (stored > 0)
     return (
       <Banner tone="saved" title={`Token saved on ${plural(stored, "machine")}`}>
-        {transfer?.skipped && "Offline and outdated machines were skipped."}
+        The token field was cleared.{transfer?.skipped && " Offline and outdated machines were skipped."}
+      </Banner>
+    );
+  if (missing.length > 0 && phone)
+    return (
+      <Banner tone="plain" title={`${plural(missing.length, "machine")} ${missing.length === 1 ? "needs" : "need"} a token`}>
+        Enter once. Each selected machine stores a copy.
       </Banner>
     );
   if (missing.length > 0)
@@ -388,16 +471,16 @@ function Notice({ account, rows, missing, transfer }: { account: Account; rows: 
 }
 
 const BANNER = {
-  plain: { box: "bg-(--set-raised)", role: undefined },
-  saved: { box: "bg-(--set-ok)/12", role: "status" },
-  failed: { box: "bg-(--set-err)/12", role: "alert" },
+  plain: { shade: "md:bg-(--set-raised)", role: undefined },
+  saved: { shade: "md:bg-(--set-raised)", role: "status" },
+  failed: { shade: "max-md:rounded-[9px] max-md:p-4 bg-[color-mix(in_srgb,var(--set-err)_var(--set-menu-wash),transparent)]", role: "alert" },
 } as const;
 
 function Banner({ tone, title, children }: { tone: keyof typeof BANNER; title: string; children: ReactNode }) {
   return (
-    <div role={BANNER[tone].role} className={`mx-4 mb-4 flex flex-col gap-0.5 rounded-lg px-3.5 py-3 break-words ${BANNER[tone].box}`}>
-      <p className="text-[13px] font-medium text-(--set-text)">{title}</p>
-      {children && <p className={quiet}>{children}</p>}
+    <div role={BANNER[tone].role} className={`break-words max-md:px-px md:mt-[29px] md:mr-6 md:ml-[23px] md:rounded-[9px] md:px-4 md:pt-[15px] md:pb-[27px] ${BANNER[tone].shade}`}>
+      <p className="text-[18px] leading-[normal] font-semibold text-(--set-text) md:text-[16px]">{title}</p>
+      <p className={`mt-[11px] md:mt-3.5 ${quiet} max-md:text-[13px]`}>{children}</p>
     </div>
   );
 }
@@ -411,8 +494,33 @@ function heard(outcome: Outcome | undefined) {
   return outcome.kind === "failed" || outcome.kind === "unconfirmed" ? "alert" : "status";
 }
 
+const FORM_WORD: Record<Outcome["kind"] | "stored" | "add" | "locked", string> = {
+  storing: "text-(--set-muted)",
+  saved: "text-(--set-ok-text)",
+  failed: "text-(--set-err)",
+  unconfirmed: "text-(--set-warn)",
+  stored: "text-(--set-ok-text)",
+  add: "text-(--set-accent-text)",
+  locked: "text-(--set-muted)",
+};
+
+function Back({ disabled, onBack }: { disabled: boolean; onBack: () => void }) {
+  const [row] = useState(() => document.getElementById("settings-back"));
+  return (
+    row &&
+    createPortal(
+      <button type="button" data-own-back="" disabled={disabled} className={`order-first disabled:opacity-50 ${backLook}`} onClick={onBack}>
+        <BackTo>Credentials</BackTo>
+      </button>,
+      row,
+    )
+  );
+}
+
 function TokenForm({
   titleRef,
+  phone,
+  alone,
   draft,
   rows,
   sending,
@@ -428,6 +536,8 @@ function TokenForm({
   onDone,
 }: {
   titleRef: Ref<HTMLHeadingElement>;
+  phone: boolean;
+  alone: boolean;
   draft: Draft;
   rows: FormRow[];
   sending: boolean;
@@ -443,7 +553,6 @@ function TokenForm({
   onDone: () => void;
 }) {
   const id = useId();
-  const phone = !useMediaQuery(MD, true);
   const [token, setToken] = useState("");
   const value = useRef<string | null>(null);
   useEffect(
@@ -487,7 +596,8 @@ function TokenForm({
   }
 
   return (
-    <section aria-labelledby={`${id}-title`} className={card}>
+    <section aria-labelledby={`${id}-title`} className={`min-w-0 md:max-xl:mt-5 ${alone ? "" : "max-md:mt-[23px]"} ${CARD}`}>
+      {alone && <Back disabled={sending} onBack={onCancel} />}
       <form
         className="flex flex-col"
         onSubmit={(e) => {
@@ -495,79 +605,114 @@ function TokenForm({
           if (ready) void send();
         }}
       >
-        <div className="flex flex-col gap-1 p-4">
-          <h3 id={`${id}-title`} ref={titleRef} tabIndex={-1} className={`text-[16px] outline-none leading-[normal] font-semibold break-words text-(--set-text) ${title === draft.login ? "font-flow-mono" : ""}`}>
+        <div className="md:px-6 md:pt-5">
+          <h3 id={`${id}-title`} ref={titleRef} tabIndex={-1} className={`break-words text-(--set-text) outline-none max-md:text-[25px] max-md:leading-[normal] md:text-[21px] md:leading-7 md:font-semibold ${title === draft.login ? "font-flow-mono" : "md:relative md:-top-px"}`}>
             {title}
           </h3>
-          <p className={quiet}>Enter the token once. Only checked machines will receive it.</p>
+          <p className={`max-md:mt-[19px] max-md:pl-px md:mt-[9px] ${quiet}`}>
+            {phone ? (
+              <>
+                Enter one token for the machines you select. <br />
+                New machines need a separate transfer.
+              </>
+            ) : (
+              "Enter the token once. Only checked machines will receive it."
+            )}
+          </p>
         </div>
-        <div className="grid gap-4 px-4 pb-4 md:grid-cols-2">
-          <div className="flex min-w-0 flex-col gap-1.5">
-            <label htmlFor={`${id}-login`} className="text-[12px] font-medium text-(--set-text)">
+        <div className="grid gap-x-4 max-md:mt-[26px] max-md:rounded-[11px] max-md:bg-(--set-card) max-md:p-[15px] max-md:pb-6 max-md:outline-1 max-md:outline-offset-[-0.5px] max-md:outline-(--set-border) max-md:outline-solid md:mt-[25px] md:grid-cols-[minmax(0,262fr)_minmax(0,416fr)] md:pr-[25px] md:pl-6">
+          <div className="min-w-0">
+            <label htmlFor={`${id}-login`} className={`block h-[22px] ${small}`}>
               GitHub login
             </label>
-            <SettingInput id={`${id}-login`} readOnly={draft.kind === "token" || sending} autoFocus={draft.focus && draft.kind === "new"} value={draft.login} onChange={(e) => onLogin(e.target.value)} />
+            <SettingInput large="plain" id={`${id}-login`} readOnly={draft.kind === "token" || sending} autoFocus={draft.focus && draft.kind === "new"} value={draft.login} onChange={(e) => onLogin(e.target.value)} />
             {bad && (
-              <p role="alert" className="text-[12px] text-(--set-err)">
+              <p role="alert" className="mt-1.5 text-[13px] text-(--set-err)">
                 A GitHub login is {LOGIN_RULE}.
               </p>
             )}
           </div>
-          <div className="flex min-w-0 flex-col gap-1.5">
-            <label htmlFor={`${id}-token`} className="text-[12px] font-medium text-(--set-text)">
+          <div className="min-w-0 max-md:mt-[21px]">
+            <label htmlFor={`${id}-token`} className={`block h-[22px] ${small}`}>
               Personal access token
             </label>
-            <SettingInput
-              id={`${id}-token`}
-              type="password"
-              autoComplete="new-password"
-              readOnly={sending}
-              autoFocus={draft.focus && draft.kind === "token"}
-              value={token}
-              onChange={(e) => {
-                onTouch();
-                setToken(e.target.value);
-              }}
-            />
+            <div className="relative">
+              <SettingInput
+                large="icon"
+                id={`${id}-token`}
+                type="password"
+                autoComplete="new-password"
+                readOnly={sending}
+                autoFocus={draft.focus && draft.kind === "token"}
+                value={token}
+                onChange={(e) => {
+                  onTouch();
+                  setToken(e.target.value);
+                }}
+              />
+              <LucideLock className="size-[17px] [&_path]:fill-current pointer-events-none absolute top-[13px] right-[15px] text-(--set-muted)" />
+            </div>
           </div>
-          <p className={`md:col-span-2 ${quiet}`}>Selecting a machine with an existing token will replace its copy.</p>
+          {!phone && <p className={`mt-[17px] pl-px md:col-span-2 ${small}`}>{REPLACES}</p>}
         </div>
-        <div className="flex items-baseline justify-between gap-4 border-t border-(--set-border) px-4 pt-3 pb-2">
-          <h4 className="text-[13px] font-semibold text-(--set-text)">Choose machines</h4>
-          <p className="text-[12px] text-(--set-muted) tabular-nums">{picked.length} selected</p>
+        <div className="mt-[31px] flex items-baseline justify-between gap-4 md:pr-[25px] md:pl-[26px]">
+          <h4 className={heading}>Choose machines</h4>
+          <p className={`relative w-[89px] shrink-0 md:-top-px md:w-[183px] ${small} max-md:text-[14px]`}>{picked.length} selected</p>
         </div>
-        <ul aria-label="Choose machines" className="divide-y divide-(--set-border) border-t border-(--set-border)">
-          {rows.map((row) => (
-            <li key={row.id} aria-label={row.name}>
-              <label className={`flex items-center gap-3 px-4 py-3 ${row.lock ? "" : "cursor-pointer"}`}>
-                {row.lock ? <LockIcon /> : <input type="checkbox" className="size-4 shrink-0 accent-(--set-accent)" disabled={sending} checked={row.picked} onChange={(e) => onPick(row.id, e.target.checked)} />}
-                <span className="min-w-0 flex-1 truncate font-flow-mono text-[13px] text-(--set-text)">{row.name}</span>
-                <span role={row.lock ? undefined : heard(row.outcome)} className="shrink-0 text-[12px] text-(--set-muted)">
-                  {row.lock ?? (row.outcome ? SENDING[row.outcome.kind] : row.has ? "Already stored" : "Add token")}
-                </span>
-              </label>
-            </li>
-          ))}
+        <ul aria-label="Choose machines" className={machineRows}>
+          {rows.map((row) => {
+            const aside = row.has && !row.picked;
+            const state = row.lock ? "locked" : (row.outcome?.kind ?? (row.has ? "stored" : "add"));
+            return (
+              <li key={row.id} aria-label={row.name} className={`relative ${rule}`}>
+                <label className={`flex min-h-[62px] items-start pr-2 pl-[3px] md:min-h-[59px] ${row.lock || sending ? "" : "cursor-pointer"}`}>
+                  {!row.lock && (
+                    <input
+                      type="checkbox"
+                      className={`absolute top-[17px] m-0 appearance-none rounded-md disabled:opacity-50 ${row.picked ? "bg-(--set-accent)" : "border border-(--set-border) bg-(--set-card)"} ${aside ? "right-[5px] size-[23px]" : "left-[3px] size-6"}`}
+                      disabled={sending}
+                      checked={row.picked}
+                      onChange={(e) => onPick(row.id, e.target.checked)}
+                    />
+                  )}
+                  {row.lock || aside ? <Mark kind={row.lock ? "locked" : "stored"} /> : <span className="relative mt-[17px] mr-[13px] flex size-6 shrink-0 items-center justify-center text-(--set-on-accent)">{row.picked && <CheckIcon size={16} className="pointer-events-none" />}</span>}
+                  <span className="flex min-w-0 flex-1 max-md:flex-col md:gap-2">
+                    <span className={`${machineName} ${row.lock ? "text-(--set-muted)" : "text-(--set-text)"}`}>{row.name}</span>
+                    <span role={row.lock ? undefined : heard(row.outcome)} className={`${machineWord} ${FORM_WORD[state]}`}>
+                      {row.lock ?? (row.outcome ? SENDING[row.outcome.kind] : row.has ? "Already stored" : "Add token")}
+                    </span>
+                  </span>
+                  {row.lock && (
+                    <span data-lock="" className="mt-[21px]">
+                      <LucideLock className="size-4 shrink-0 [&_path]:fill-current text-(--set-muted)" />
+                    </span>
+                  )}
+                  {row.picked && !phone && (
+                    <span aria-hidden="true" className={`mt-5 w-[75px] shrink-0 ${small}`}>
+                      Selected
+                    </span>
+                  )}
+                </label>
+              </li>
+            );
+          })}
         </ul>
-        {unread !== undefined && <Unread reason={unread} className="border-t border-(--set-border) px-4 py-3" />}
-        {!defaultRead && unread === undefined && <p className="border-t border-(--set-border) px-4 py-3 text-sm text-(--set-muted)">Loading…</p>}
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-3 border-t border-(--set-border) px-4 py-3">
-          <p className={`min-w-0 flex-1 basis-56 ${quiet}`}>The token field clears after this transfer.</p>
-          <div className="flex items-center gap-2">
-            <button type="button" className={`${plainButton} disabled:opacity-50`} disabled={sending} onClick={onCancel}>
-              Cancel
-            </button>
-            <button type="submit" className={accentButton} disabled={!ready}>
-              Add token on {plural(picked.length, "machine")}
-            </button>
-          </div>
+        {unread !== undefined && <Unread reason={unread} className="py-3 md:px-[25px]" />}
+        {!defaultRead && unread === undefined && <p className={`py-3 md:px-[25px] ${quiet}`}>Loading…</p>}
+        {phone && <p className={`mt-5 pr-8 pl-px ${quiet}`}>Checking an existing login replaces its token on that machine only.</p>}
+        <div className="flex items-start gap-x-[13px] gap-y-3 flex-wrap max-md:mt-7 md:mr-[26px] md:ml-[25px] md:mt-[7px] md:border-t md:border-(--set-border) md:pt-7 md:pb-[52px]">
+          <p className={`max-md:order-last max-md:basis-full md:mt-3.5 md:min-w-[150px] md:flex-1 ${small}`}>The token field clears after this transfer.</p>
+          <button type="button" className={`${largeLinkButton} w-[113px] shrink-0 md:w-[110px]`} disabled={sending} onClick={onCancel}>
+            Cancel
+          </button>
+          <button type="submit" className={`${largeFilledLinkButton} max-md:min-w-0 max-md:flex-1 md:min-w-[239px] md:shrink-0`} disabled={!ready}>
+            {phone ? "Add" : "Add token"} on {plural(picked.length, "machine")}
+          </button>
         </div>
       </form>
     </section>
   );
 }
-
-const DASH = "M5.3 8h5.4";
 
 type MarkKind = "stored" | "locked" | "none" | "failed" | "unsure";
 
@@ -579,28 +724,19 @@ const WORD: Record<MarkKind, string> = {
   unsure: "text-(--set-warn)",
 };
 
-const MARK: Record<MarkKind, { box: string; path?: string }> = {
-  stored: { box: "bg-(--set-ok)/15 text-(--set-ok-text)", path: TICK },
-  locked: { box: "bg-(--set-raised) text-(--set-muted)", path: DASH },
-  none: { box: "border-[1.5px] border-(--set-muted)" },
-  failed: { box: "bg-(--set-err)/15 text-(--set-err)", path: CROSS },
-  unsure: { box: "border-[1.5px] border-(--set-warn) text-(--set-warn)", path: DASH },
+const MARK: Record<MarkKind, { look: string; Icon?: typeof CheckIcon }> = {
+  stored: { look: "bg-[color-mix(in_srgb,var(--set-ok)_var(--set-menu-wash),transparent)] text-(--set-ok-text)", Icon: CheckIcon },
+  locked: { look: `bg-(--set-raised) text-(--set-muted) ${edge}`, Icon: MinusIcon },
+  none: { look: `bg-(--set-card) ${edge}` },
+  failed: { look: "bg-[color-mix(in_srgb,var(--set-err)_var(--set-menu-wash),transparent)] text-(--set-err)", Icon: XIcon },
+  unsure: { look: "text-(--set-warn) outline-1 outline-offset-[-0.5px] outline-(--set-warn) outline-solid", Icon: MinusIcon },
 };
 
 function Mark({ kind }: { kind: MarkKind }) {
-  const { box, path } = MARK[kind];
+  const { look, Icon } = MARK[kind];
   return (
-    <span aria-hidden="true" data-mark={kind} className={`flex size-[18px] shrink-0 items-center justify-center rounded-full ${box}`}>
-      {path && <StatusMark path={path} className="" />}
+    <span aria-hidden="true" data-mark={kind} className={`mt-[17px] mr-[13px] flex size-6 shrink-0 items-center justify-center rounded-full ${look}`}>
+      {Icon ? <Icon size={16} /> : <span className="size-1.5 rounded-full bg-(--set-border)" />}
     </span>
-  );
-}
-
-function LockIcon() {
-  return (
-    <svg data-lock="" aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-(--set-muted)">
-      <rect x="3.2" y="7" width="9.6" height="6.6" rx="1.4" />
-      <path d="M5.4 7V5a2.6 2.6 0 0 1 5.2 0v2" />
-    </svg>
   );
 }
