@@ -1210,6 +1210,15 @@ describe("a held run while a session a person started works in its workspace", (
     expect(c.lead?.terminal).toBe("t2");
   });
 
+  it.each(["session_waiting", "session_stuck", "session_failed"])("stays in Need you while a %s item is raised for the run's build session, until it is dismissed", (kind) => {
+    const exited = [workspace(ME, "w1", "fac/12-1"), terminal(ME, "t1", "w1", "exited", { version: 3 }), built];
+    const extra = { records: [...exited, ...second("working")], attention: [own("stuck"), item(`${kind}:s1`, { kind, terminal: "t1" })] };
+    const c = card(held("stuck", [], extra), RUN);
+    expect(c.column).toBe("need");
+    expect(c.reasons?.sort()).toEqual([`run_stuck:${RUN}`, `${kind}:s1`].sort());
+    expect(card(held("stuck", [], { ...extra, dismissed: [`${kind}:s1`] }), RUN).column).toBe("building");
+  });
+
   it.each<[SessionState, string, string]>([
     ["waiting_for_you", "session_waiting:s3@5", "t3"],
     ["stuck", "session_stuck:s3@5", "t3"],
