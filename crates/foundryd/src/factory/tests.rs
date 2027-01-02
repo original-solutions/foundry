@@ -2710,13 +2710,12 @@ impl crate::factory::github::Gh for Flaky {
 mod app_lacks_actions {
     use super::*;
 
-    async fn lacks(acts_as_app: bool, lacks_actions: bool) -> bool {
-        let (_dir, store) = open_store();
-        store
-            .lock()
-            .unwrap()
-            .apply_settings(settings_with(&[(1, LOGIN)]))
-            .unwrap();
+    fn serving(
+        store: &Arc<Mutex<Store>>,
+        clock: &Arc<FakeClock>,
+        acts_as_app: bool,
+        lacks_actions: bool,
+    ) -> Factory<FakeHost> {
         let hub = Hub::new();
         hub.lock().config = format!(
             "{}  gate_in_ci: true\n  required_checks: [test]\n",
@@ -2729,20 +2728,53 @@ mod app_lacks_actions {
             .lock()
             .unwrap()
             .insert(LOGIN.into(), Arc::new(Hiding::new(hub, shown())));
-        let clock = Arc::new(FakeClock::new());
         let freshness = Arc::new(Freshness::new(clock.clone()));
-        let service = Factory::new(store.clone(), me(), host, freshness, clock);
-        let running = tokio::spawn(service.serve());
-        let store2 = store.clone();
+        Factory::new(store.clone(), me(), host, freshness, clock.clone())
+    }
+
+    async fn first_pass(store: &Arc<Mutex<Store>>) {
+        let store = store.clone();
         tokio::task::spawn_blocking(move || {
             wait_for("the first pass", || {
-                status_of(&store2, project(1)).is_some_and(|status| status.holds)
+                status_of(&store, project(1)).is_some_and(|status| status.holds)
             })
         })
         .await
         .unwrap();
+    }
+
+    async fn lacks(acts_as_app: bool, lacks_actions: bool) -> bool {
+        let (_dir, store) = open_store();
+        store
+            .lock()
+            .unwrap()
+            .apply_settings(settings_with(&[(1, LOGIN)]))
+            .unwrap();
+        let clock = Arc::new(FakeClock::new());
+        let running = tokio::spawn(serving(&store, &clock, acts_as_app, lacks_actions).serve());
+        first_pass(&store).await;
         running.abort();
         status_of(&store, project(1)).unwrap().app_lacks_actions
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_later_pass_that_cannot_begin_still_says_it() {
+        let (dir, store) = open_store();
+        store
+            .lock()
+            .unwrap()
+            .apply_settings(settings_with(&[(1, LOGIN)]))
+            .unwrap();
+        let clock = Arc::new(FakeClock::new());
+        let service = serving(&store, &clock, true, true);
+        let running = tokio::spawn(service.serve());
+        first_pass(&store).await;
+        store_an_unreadable_record(dir.path());
+        let said = idle_said(&store, &clock).await;
+        running.abort();
+        let said = said.expect("passes that could not begin leave the project idle");
+        assert!(said.contains("the fleet could not be read"), "{said}");
+        assert!(status_of(&store, project(1)).unwrap().app_lacks_actions);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1994,6 +1994,39 @@ mod tests {
         }
 
         #[test]
+        fn a_renewed_token_brings_the_installations_new_answer() {
+            let wall = Wall::at(NOW);
+            let granted = Arc::new(AtomicU64::new(0));
+            let (now, grant) = (wall.clone(), granted.clone());
+            let github = Arc::new(FakeGitHub::new(move |call, _| match call {
+                "GET /app" => ok(200, SLUG),
+                PAGE_ONE => ok(200, INSTALLATIONS),
+                MINT_11 => ok(
+                    201,
+                    &format!(
+                        r#"{{"token":"ghs_1","expires_at":"{}","permissions":{{"actions":"{}"}}}}"#,
+                        format_ts(now.now() + HOUR),
+                        ["read", "write"][usize::from(grant.load(Ordering::SeqCst) == 1)]
+                    ),
+                ),
+                other => panic!("no answer for {other}"),
+            }));
+            let tokens = minter(holding(&[OWNER]), github.clone(), &wall);
+            tokens.token(OWNER).unwrap();
+            assert_eq!(tokens.writes_actions(OWNER), Some(false));
+
+            granted.store(1, Ordering::SeqCst);
+            tokens.token(OWNER).unwrap();
+            assert_eq!(github.count(MINT_11), 1);
+            assert_eq!(tokens.writes_actions(OWNER), Some(false));
+
+            wall.set(NOW + HOUR - 60_000);
+            tokens.token(OWNER).unwrap();
+            assert_eq!(github.count(MINT_11), 2);
+            assert_eq!(tokens.writes_actions(OWNER), Some(true));
+        }
+
+        #[test]
         fn a_review_token_minted_before_or_after_changes_no_answer() {
             let wall = Wall::at(NOW);
             let answers = |scoped_mint: u64| {
