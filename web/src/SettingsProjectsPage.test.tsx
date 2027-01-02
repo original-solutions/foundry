@@ -455,8 +455,8 @@ describe("the phone pages", () => {
     it("reads the config file's value when the file sets it", async () => {
       config({ review: "council", review_set: true });
       await show({ ...foundry, factory: own });
-      expect(await within(council()).findByText("Decides")).toBeDefined();
-      expect(within(council()).getByText("Set in .dw/config.yml")).toBeDefined();
+      expect(await within(council()).findByText("Set in .dw/config.yml")).toBeDefined();
+      expect(within(council()).getByText("Decides")).toBeDefined();
       expect(within(council()).getByText("The Advises saved here is not used. Use default clears it.")).toBeDefined();
       expect(screen.getByText("1 override · 5 inherited settings")).toBeDefined();
       expect(resetAll().disabled).toBe(false);
