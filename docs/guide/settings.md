@@ -213,7 +213,7 @@ Keep a seat on each built-in lens if the factory [merges on its own](factory.md#
 
 Update every machine in the fleet before you set a seat to Codex or Grok. Until then Foundry refuses the save and names the machine that is in the way, such as `studio runs an older Foundry, which cannot run Codex. Update it, or remove it from the fleet, then try again.` You can always set a seat back to Claude.
 
-A ChatGPT plan needs one thing more. It pays for a seat only on a machine whose Foundry supports that, and Foundry does not refuse the save for it. While a plan is the account that would pay, an older machine is passed over for the review, and the review could not run and is tried again when no other machine can take it. An older machine still takes work that an API key or an endpoint pays for.
+A ChatGPT plan needs one thing more. It pays for a seat only on a machine whose Foundry supports that, and Foundry does not refuse the save for it. On an older machine, a seat that the plan would pay for does not run, and the other seats review without it. The review could not run, and is tried again, only when no machine can run any seat. An older machine still takes work that an API key or an endpoint pays for.
 
 The same goes for a list that is not one seat per lens: Foundry refuses the save while a machine is too old for it, such as `studio runs an older Foundry, which cannot run a council that is not one seat per lens. Update it, or remove it from the fleet, then try again.` You can always go back to one seat per lens.
 
