@@ -147,11 +147,12 @@ export function Composer({
     const held = runsOn === undefined ? [] : next === "grok" ? grokAccounts(accounts, runsOn) : next === "codex" ? codexAccounts(runsOn, accounts, accountSettings) : [];
     return held.find((record) => record.identity === (next === "grok" ? draft.grokAccount : draft.codexAccount)) ?? defaultAccount(next, unpicked, starts);
   };
-  const pin = (next: SessionProvider): Pick<Draft, "provider" | "codexAccount" | "grokAccount" | "antigravityAccount"> => {
+  const holdLogin = (id: string, identity: string) => ({ antigravityAccounts: { ...draft.antigravityAccounts, [id]: identity } });
+  const pin = (next: SessionProvider): Pick<Draft, "provider" | "codexAccount" | "grokAccount" | "antigravityAccounts"> => {
     if (next === "antigravity") {
       const agent = on.agents.antigravity;
       const identity = agent && runsOn !== undefined && takesAntigravityAccounts(agent) ? loginOn(agent, runsOn).login?.identity : undefined;
-      return { provider: next, ...(identity === undefined || runsOn === undefined ? {} : { antigravityAccount: { machine: runsOn, identity } }) };
+      return { provider: next, ...(identity === undefined || runsOn === undefined ? {} : holdLogin(runsOn, identity)) };
     }
     const identity = accountOn(next)?.identity;
     return { provider: next, ...(identity === undefined ? {} : next === "grok" ? { grokAccount: identity } : { codexAccount: identity }) };
@@ -164,14 +165,18 @@ export function Composer({
   };
   const loginOn = (agent: AgentHeld, id: string) => {
     const logins = antigravityLogins(accounts, agent, id);
-    return { logins, login: antigravityLogin(logins, draft.antigravityAccount?.machine === id ? draft.antigravityAccount.identity : undefined) };
+    return { logins, login: antigravityLogin(logins, draft.antigravityAccounts?.[id]) };
   };
   const { logins, login } = antigravity && runsOn !== undefined ? loginOn(antigravity, runsOn) : { logins: [], login: undefined };
   const added = addedLogin(login);
   const picksLogin = antigravity !== undefined && (login === null || takesAntigravityAccounts(antigravity));
   const account = antigravity ? added : accountOn(provider);
-  const pinHolds = draft.provider !== undefined && (!antigravity || draft.antigravityAccount?.machine === runsOn);
+  const pinHolds = draft.provider !== undefined && (!antigravity || (runsOn !== undefined && draft.antigravityAccounts?.[runsOn] !== undefined));
   const pinned = pinHolds || runsOn === undefined ? {} : pin(provider);
+  const unheld = draft.provider === "antigravity" && "antigravityAccounts" in pinned;
+  useEffect(() => {
+    if (unheld) change(pinned);
+  });
   const antigravityBlocked = antigravity && antigravityRefusal(antigravity, runsOnName, login);
   const grokBlocked = grok && grokRefusal(grok, runsOnName, accountOn(provider));
   const refusal = antigravityBlocked ?? grokBlocked;
@@ -461,7 +466,7 @@ export function Composer({
                 <select
                   aria-label="Account"
                   value={login?.identity ?? ""}
-                  onChange={(e) => runsOn !== undefined && change({ provider, antigravityAccount: { machine: runsOn, identity: e.target.value } })}
+                  onChange={(e) => runsOn !== undefined && change({ provider, ...holdLogin(runsOn, e.target.value) })}
                   className={`${inlineField} max-w-48 truncate font-sans`}
                 >
                   {login === null && (
