@@ -10,7 +10,7 @@ use super::super::rules::Held as Raised;
 use super::super::run::Reviewed;
 use super::super::state::Past;
 use super::is_closed;
-use super::state::{held, review};
+use super::state::{blocks, held, review};
 use crate::clock::FakeClock;
 use crate::factory::github::read::review_state;
 use crate::factory::github::{Budgets, Gh, GhCli, IssueComment, OtherKind, Poster, TrackerError};
@@ -967,7 +967,7 @@ fn nothing_is_posted_when_the_secrets_cannot_be_read() {
 #[test]
 fn hostile_words_in_a_finding_leave_one_marker_and_one_state() {
     let gh = FakeGh::at(FIRST);
-    let state = super::super::state::blocks(&Past {
+    let state = blocks(&Past {
         round: 9,
         head: SECOND.to_owned(),
         ..Past::default()
@@ -1058,7 +1058,7 @@ fn the_token_reaches_gh_and_nothing_else() {
         format!(
             "#!/bin/sh\necho \"$@\" >> '{}'\nprintf %s \"$GH_TOKEN\" | wc -c >> '{}'\n\
              case \"$*\" in\n\
-             *issues/7/comments?*) echo '[]' ;;\n\
+             */7/comments?per*) echo '[]' ;;\n\
              *pulls/7/comments?*) echo '[]' ;;\n\
              *--method*) echo \"refused for $GH_TOKEN\" >&2; exit 1 ;;\n\
              *) echo {FIRST} ;;\n\
@@ -1136,9 +1136,10 @@ mod fits_one_comment {
     use super::super::super::finding::{Told, number};
     use super::super::super::quote::Texts;
     use super::super::super::rules::{Did, How, Left, settle};
-    use super::super::super::state::{blocks, blocks_without, read as read_body};
-    use super::super::{finding, new};
+    use super::super::super::state::{blocks_without, read as read_body};
+    use super::super::{finding, new, site};
     use super::*;
+    use crate::factory::github::gh::testing::fake_gh;
     use crate::factory::review::last_state_block;
 
     const LIMIT: usize = 65_536;
@@ -1426,6 +1427,9 @@ mod fits_one_comment {
     #[test]
     fn a_shortened_state_has_every_field_and_the_next_review_goes_on_from_it() {
         let mut past = with_fixed(4, 50);
+        for one in &mut past.findings[..3] {
+            one.earlier.changed = vec![site("src/moved.rs:7")];
+        }
         let full = blocks(&past);
         for count in 1..=4 {
             let cut = blocks_without(&past, count);
@@ -1438,6 +1442,7 @@ mod fits_one_comment {
                 let state: Value = serde_json::from_slice(&state).unwrap();
                 for (at, row) in state["findings"].as_array().unwrap().iter().enumerate() {
                     assert_eq!(row["sites"] == json!([]), at < count, "{at} {row}");
+                    assert!(at >= count || !row.to_string().contains("src/"), "{row}");
                 }
             }
         }
@@ -1464,6 +1469,12 @@ mod fits_one_comment {
 
         let cut = format!("{POSTED_MARKER}\nwords\n\n{}", blocks_without(&past, 3));
         let there = read_body(&cut).unwrap();
+        assert!(
+            there
+                .findings
+                .iter()
+                .all(|one| one.earlier.changed.is_empty())
+        );
         let checked = Checked {
             keep: vec![Keep {
                 from: vec!["n2".to_owned()],
@@ -1534,6 +1545,7 @@ mod fits_one_comment {
         assert_eq!(read(&gh), past);
         let said = said.unwrap_err().to_string();
         assert!(said.contains("do not fit"), "{said}");
+        assert!(said.contains("binary files"), "{said}");
     }
 
     #[test]
@@ -1586,6 +1598,61 @@ mod fits_one_comment {
                 assert_eq!(read(&gh).head, FIRST);
             }
         }
+    }
+
+    #[test]
+    fn a_retry_after_a_lost_answer_adds_the_warning_when_it_fits() {
+        let gh = FakeGh::at(SECOND);
+        gh.heads(&[FIRST]);
+        gh.0.lock().unwrap().lose_after = Some(3);
+        let (reviewed, past) = (two_findings(), Past::default());
+        let said = post(&gh, FIRST, &reviewed, &past);
+        assert!(matches!(said, Err(Failure::GitHub { .. })), "{said:?}");
+        let writes = gh.writes();
+
+        let posted = post(&gh, FIRST, &reviewed, &past).unwrap();
+
+        assert!(posted.moved);
+        let body = &gh.ours()[0].body;
+        assert!(body.contains("> The pull request moved"), "{body}");
+        assert!(size(body) <= LIMIT);
+        assert_eq!(gh.writes(), writes + 1);
+    }
+
+    #[test]
+    fn a_comment_of_wide_characters_reaches_gh_whole() {
+        let wide = |count: usize| Reviewed {
+            binary: vec!["界".repeat(count)],
+            ..review(&Past::default())
+        };
+        let now = Past::default().after(FIRST, &wide(1), &Prompts::built_in());
+        let reviewed = wide(1 + LIMIT - size(&whole_body(&now, &wide(1))));
+        let dir = tempfile::tempdir().unwrap();
+        let got = dir.path().join("got");
+        let program = fake_gh(
+            dir.path(),
+            &format!(
+                "case \"$*\" in\n\
+                 */7/comments?per*) echo '[]' ;;\n\
+                 *--method*) cat > '{}'; echo 5 ;;\n\
+                 *) echo {FIRST} ;;\n\
+                 esac",
+                got.display()
+            ),
+        );
+        let clock = Arc::new(FakeClock::new());
+        let gh =
+            GhCli::new(POSTER, TOKEN, clock, Budgets::default().of(POSTER)).with_program(&program);
+
+        let posted = on(&gh, &poster())
+            .post(FIRST, &reviewed, &Prompts::built_in(), &Past::default())
+            .unwrap();
+
+        assert!(posted.url.ends_with("#issuecomment-5"));
+        let body = std::fs::read_to_string(got).unwrap();
+        assert_eq!(size(&body), LIMIT);
+        assert!(body.len() > 131_072);
+        assert_eq!(body, whole_body(&now, &reviewed));
     }
 
     #[test]
