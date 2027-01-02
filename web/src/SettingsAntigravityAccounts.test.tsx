@@ -5,7 +5,7 @@ import { ANTIGRAVITY_ACCOUNTS_SINCE } from "./generated/limits";
 import type { AccountRecord, AgentHeld } from "./generated/wire";
 import { SettingsAccountAccess } from "./SettingsAccountAccess";
 import { SettingsAccounts } from "./SettingsAccounts";
-import { problemLines } from "./test-accounts";
+import { chooseAction, offers, menuWords, problemLines } from "./test-accounts";
 import { settings } from "./test-fixtures";
 import {
   accountOption,
@@ -159,6 +159,103 @@ describe("the Antigravity rows of Settings → AI accounts", () => {
   it("signs a signed out account in again from its cell", async () => {
     show({ accounts: [added("w5", "Work", { status: "signed_out" })] });
     fireEvent.click((await section()).getByLabelText("Work on name-w5: Signed out"));
+    expect(await screen.findByRole("dialog", { name: "Sign in as Work" })).toBeTruthy();
+  });
+});
+
+describe("what an Antigravity row offers", () => {
+  it("is a sign-in and Account access for an added account, and only Account access for the machine login", async () => {
+    show({ accounts: [added("w5", "Work")] });
+    const [own, work] = (await section()).getAllByRole("listitem");
+    expect(offers(own)).toEqual(["Account access"]);
+    expect(offers(work)).toEqual(["Sign in again", "Account access"]);
+    chooseAction(work, "Sign in again");
+    expect(await screen.findByRole("dialog", { name: "Sign in as Work" })).toBeTruthy();
+  });
+
+  it("is an added account from the button beside the rows", async () => {
+    show({ accounts: [] });
+    fireEvent.click((await section()).getByRole("button", { name: "Add account for Antigravity" }));
+    expect(within(await screen.findByTestId("add-account-modal")).getByText(OWN)).toBeTruthy();
+  });
+});
+
+describe("signing an added Antigravity account in again", () => {
+  it("asks that account's machine for that account, and offers no other machine", async () => {
+    const reads = show(
+      { accounts: [added("w5", "Work", { status: "signed_out" })] },
+      signInRoutes(() => ({ state: "pending" })),
+    );
+    fireEvent.click((await section()).getByLabelText("Work on name-w5: Signed out"));
+    const dialog = await screen.findByRole("dialog", { name: "Sign in as Work" });
+    expect(accountOptions("Machine").map((option) => option.textContent)).toEqual([expect.stringMatching(/^name-w5/)]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open terminal" }));
+    await screen.findByText("terminal t1 on w5");
+    const call = reads.find((made) => made.method === "POST" && made.url.endsWith("/accounts/sign-in"));
+    expect(call?.url).toBe("/api/machines/w5/accounts/sign-in");
+    expect(call?.body).toEqual({ provider: "antigravity", label: "Work" });
+  });
+});
+
+describe("Antigravity accounts on a phone", () => {
+  beforeEach(() => {
+    vi.stubGlobal("matchMedia", (media: string) => ({
+      matches: false,
+      media,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+  });
+
+  const openRow = async (label: string) => {
+    const list = await screen.findByRole("list", { name: "Antigravity accounts" });
+    fireEvent.keyDown(within(list).getByText(label).closest("button")!, { key: "Enter" });
+    await screen.findByRole("menu");
+  };
+
+  it("offer one sign-in for a signed out account, and it is for that account", async () => {
+    show({ accounts: [added("w5", "Work", { status: "signed_out" })] });
+    await openRow("Work");
+    expect(menuWords()).toEqual(["Sign in again on name-w5", "Account access"]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sign in again on name-w5" }));
+    expect(await screen.findByRole("dialog", { name: "Sign in as Work" })).toBeTruthy();
+  });
+
+  it("offer a ready account its sign-in again", async () => {
+    show({ accounts: [added("w5", "Work")] });
+    await openRow("Work");
+    expect(menuWords()).toEqual(["Sign in again", "Account access"]);
+  });
+
+  it("offer the machine login's sign-in on its machine", async () => {
+    show({ accounts: [added("w5", "Work")], w5: agy({ signed_in: false }) });
+    await openRow("Machine login");
+    expect(menuWords()).toEqual(["Sign in on name-w5", "Account access"]);
+  });
+
+  it("are signed in again and removed from Account access, where the machine login has no Remove", async () => {
+    const reads = show(
+      { accounts: [added("w5", "Work")], Shown: SettingsAccountAccess },
+      { "POST /api/machines/w5/accounts/w5%2Fwork/remove": () => json(200, {}) },
+    );
+    const list = await screen.findByRole("list", { name: "Antigravity machines" });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(3);
+    for (const own of rows.slice(0, 2)) {
+      expect(within(own).getByText("Machine login")).toBeTruthy();
+      expect(within(own).queryByRole("button", { name: /Remove/ })).toBeNull();
+    }
+    expect(within(rows[2]).getByText("Work")).toBeTruthy();
+    expect(within(rows[2]).getByRole("button", { name: "Sign in again" })).toBeTruthy();
+    fireEvent.click(within(rows[2]).getByRole("button", { name: "Remove" }));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(posts(reads)).toEqual(["/api/machines/w5/accounts/w5%2Fwork/remove"]));
+  });
+
+  it("offer Sign in for a signed out account in Account access", async () => {
+    show({ accounts: [added("w5", "Work", { status: "signed_out" })], Shown: SettingsAccountAccess });
+    const list = await screen.findByRole("list", { name: "Antigravity machines" });
+    fireEvent.click(within(list).getByRole("button", { name: "Sign in" }));
     expect(await screen.findByRole("dialog", { name: "Sign in as Work" })).toBeTruthy();
   });
 });

@@ -4,6 +4,7 @@ import { antigravityLogins } from "./accounts";
 import { emptyState, type MachineView } from "./fleet";
 import { ANTIGRAVITY_ACCOUNTS_SINCE } from "./generated/limits";
 import type { AccountRecord, AgentHeld } from "./generated/wire";
+import { SettingsAccountAccess } from "./SettingsAccountAccess";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { menuWords } from "./test-accounts";
 import { settings } from "./test-fixtures";
@@ -21,7 +22,7 @@ const machine: MachineView = { id: "w4", name: "name-w4", listed: true, status: 
 const agy: AgentHeld = { provider: "antigravity", version: "1.6.4", models: [{ model: "gemini-4-neon-low" }], signed_in: true, accounts: true };
 const work: AccountRecord = { id: "w", owner: "w4", provider: "antigravity", kind: "subscription", identity: "antigravity/w", email: "Work", directory: "/h/w", status: "ready" };
 
-const show = () => {
+const show = (Shown: typeof SettingsAccounts = SettingsAccounts) => {
   fakeDaemon({});
   const state = {
     ...emptyState,
@@ -31,7 +32,7 @@ const show = () => {
     held: { w4: { logins: [], skill: false, default: null, gateway: null, vims: null, agents: [agy] } },
     protocol: ANTIGRAVITY_ACCOUNTS_SINCE,
   };
-  return renderApp(withFleet(<SettingsAccounts {...pageProps({ state, machines: [machine], here: "w4" })} />), "/settings/accounts");
+  return renderApp(withFleet(<Shown {...pageProps({ state, machines: [machine], here: "w4" })} />), Shown === SettingsAccounts ? "/settings/accounts" : "/settings/accounts/access");
 };
 
 describe("Antigravity accounts while they are closed", () => {
@@ -55,5 +56,14 @@ describe("Antigravity accounts while they are closed", () => {
     fireEvent.keyDown(within(row).getByTestId("account-email").closest("button")!, { key: "Enter" });
     expect(within(screen.getByRole("menu")).queryByRole("separator")).toBeNull();
     expect(menuWords()).toEqual([]);
+  });
+
+  it("leave Account access with the machine by its name and nothing to remove", async () => {
+    await show(SettingsAccountAccess);
+    const card = within(await screen.findByRole("region", { name: "Antigravity" }));
+    expect(card.getByText("name-w4")).toBeDefined();
+    expect(card.queryByText("Machine login")).toBeNull();
+    expect(card.queryByText("Work")).toBeNull();
+    expect(card.queryByRole("button", { name: /Remove/ })).toBeNull();
   });
 });

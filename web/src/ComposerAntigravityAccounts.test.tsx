@@ -149,6 +149,39 @@ describe("the composer with Antigravity accounts", () => {
     expect(start().disabled).toBe(true);
   });
 
+  it("keeps the account it showed on another machine when only the model was picked there", async () => {
+    const calls = await show({ accounts: [added("m1", "Home"), added("m2", "Work")] });
+    await onAntigravity();
+    pick("Home");
+    on("m2");
+    expect(shown()).toBe("Machine login");
+    fireEvent.click(within(await screen.findByTestId("model-picker-popover")).getByRole("button", { name: "gemini-4-neon-high" }));
+    refresh({ there: signedOut, accounts: [added("m2", "Work")] });
+    expect(shown()).toBe("Machine login");
+    expect(start().disabled).toBe(true);
+    pick("Work");
+    expect(await sent(calls)).toMatchObject({ provider: "antigravity", model: "gemini-4-neon-high", account: "antigravity/m2-Work" });
+  });
+
+  it("keeps the picked account when only the model was picked after it", async () => {
+    const calls = await show({ accounts: [added("m1", "Work")] });
+    await onAntigravity();
+    pick("Work");
+    fireEvent.click(within(await screen.findByTestId("model-picker-popover")).getByRole("button", { name: "gemini-4-neon-high" }));
+    expect(await sent(calls)).toMatchObject({ model: "gemini-4-neon-high", account: "antigravity/m1-Work" });
+  });
+
+  it("blocks the start when the picked account's machine stops reporting accounts, until the machine login is picked", async () => {
+    await show({ accounts: [added("m1", "Work")] });
+    await onAntigravity();
+    pick("Work");
+    refresh({ here: { ...agy, accounts: undefined }, accounts: [added("m1", "Work")] });
+    expect(screen.getByText("No Antigravity account on studio.")).toBeDefined();
+    expect(start().disabled).toBe(true);
+    pick("Machine login");
+    expect(start().disabled).toBe(false);
+  });
+
   it("does not move to another login when the picked account is removed", async () => {
     await show({ accounts: [added("m1", "Work"), added("m1", "Personal")] });
     await onAntigravity();

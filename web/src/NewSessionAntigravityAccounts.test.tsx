@@ -159,6 +159,16 @@ describe("New Session with Antigravity accounts", () => {
     expect(startButton(dialog).disabled).toBe(true);
   });
 
+  it("blocks the start when the machine stops reporting accounts, until the machine login is picked", async () => {
+    const dialog = await opened({ agent: agy, accounts: [work] });
+    await pick(dialog, /^Work/);
+    refresh({ agent: { ...agy, accounts: undefined }, accounts: [work] });
+    expect(within(dialog).getByText("No Antigravity account on foundry-w4.")).toBeDefined();
+    expect(startButton(dialog).disabled).toBe(true);
+    await pick(dialog, /^Machine login/);
+    expect(startButton(dialog).disabled).toBe(false);
+  });
+
   it("does not move to another login when the picked account is removed", async () => {
     const dialog = await opened({ agent: agy, accounts: [work, personal] });
     await pick(dialog, /^Work/);

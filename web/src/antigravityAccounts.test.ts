@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { antigravityLogin, antigravityLogins, antigravityRefusal, defaultProvider, MACHINE_LOGIN, machineLoginTaken } from "./accounts";
+import { antigravityInUse, antigravityLogin, antigravityLogins, antigravityRefusal, defaultProvider, MACHINE_LOGIN, machineLoginTaken, type AgentFleet } from "./accounts";
+import { ANTIGRAVITY_SINCE } from "./generated/limits";
 import type { AccountRecord, AgentHeld } from "./generated/wire";
 
 vi.mock("./generated/limits", async (original) => ({ ...(await original<object>()), ANTIGRAVITY_ACCOUNTS_OPEN: true }));
@@ -21,6 +22,14 @@ describe("Antigravity accounts", () => {
     const starts = { on: { offered: [], missing: [], agents: { antigravity: agy } }, here: "m1", machine: "m2", name: "laptop", settings: undefined, gateway: undefined, attention: [] };
     expect(defaultProvider({ ...starts, accounts: [added("Work")] })).toBe("antigravity");
     expect(defaultProvider({ ...starts, accounts: [added("Work", "signed_out")] })).toBe("claude");
+  });
+
+  it("are in use once one is ready, also where the machine's own login is signed out", () => {
+    const fleet = (agent: AgentHeld, ...accounts: AccountRecord[]) => ({ synced: true, protocol: ANTIGRAVITY_SINCE, held: { m2: { agents: [agent] } }, accounts }) as unknown as AgentFleet & { accounts: AccountRecord[] };
+    const inUse = (read: ReturnType<typeof fleet>) => antigravityInUse(read, "m2", [{ id: "m2" }]);
+    expect(inUse(fleet(agy, added("Work")))).toBe(true);
+    expect(inUse(fleet(agy, added("Work", "signed_out")))).toBe(false);
+    expect(inUse(fleet({ ...agy, accounts: undefined }, added("Work")))).toBe(false);
   });
 
   it("are refused for an older CLI before anything else", () => {
