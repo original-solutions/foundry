@@ -1,4 +1,4 @@
-import { groupAccounts, olderThan, providerLabel, signedIn, type SessionProvider } from "./accounts";
+import { enabledOn, isKey, olderThan, providerLabel, signedIn, type SessionProvider } from "./accounts";
 import type { FleetState, MachineView } from "./fleet";
 import { CLAUDE_OLDEST_VERSION } from "./generated/limits";
 import type { MachineHeld } from "./generated/wire";
@@ -13,14 +13,21 @@ function runsClaude({ claude }: Partial<MachineHeld>): boolean {
   return /^\d+\.\d+\.\d+/.test(claude.version ?? "") && !olderThan(claude.version!, CLAUDE_OLDEST_VERSION);
 }
 
+const startableOn = (state: FleetState, machine: string, provider: SessionProvider) => enabledOn(state.accounts, state.settings.accounts, machine, provider).filter((account) => account.kind !== "unknown");
+
 function canRun(provider: SessionProvider, state: FleetState, machine: string): boolean {
   const held = state.held[machine];
   if (!held?.sandbox) return false;
-  const signed = () => groupAccounts(state.accounts, state.settings.accounts, undefined, provider).enabled.some((i) => i.signins.some((s) => s.machine === machine && signedIn(s.record)));
-  if (provider === "claude") return runsClaude(held) && (hasGateway(held) || held.claude_unnamed === true || signed());
+  const accounts = startableOn(state, machine, provider);
+  const first = accounts[0];
+  if (provider === "claude") {
+    const lastResort = !first || (isKey(first.kind ?? "subscription") && !state.settings.accounts?.providers?.claude?.order?.includes(first.identity));
+    return runsClaude(held) && (hasGateway(held) || (held.claude_unnamed === true && lastResort) || (!!first && signedIn(first)));
+  }
   const seat = held.agents?.find((agent) => agent.provider === provider)?.seat;
   if (!seat?.can && !seat?.account_only) return false;
-  return provider === "antigravity" || signed();
+  if (provider === "antigravity") return true;
+  return provider === "grok" ? accounts.some(signedIn) : !!first && signedIn(first);
 }
 
 export function runsOn(provider: SessionProvider, state: FleetState, machines: MachineView[]): string {
